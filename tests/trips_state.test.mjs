@@ -9,7 +9,8 @@ async function harness() {
   const $ = id => { if (!elements.has(id)) elements.set(id,element()); return elements.get(id); };
   const requests = [], alerts = [], rendered = {route:[]};
   let pauseOptimize = null;
-  const context = vm.createContext({console,Option:class{},document:{createElement:element},alert:message=>alerts.push(message),fetch:async(url,options)=>{
+  const context = vm.createContext({console,URLSearchParams,Option:class{},document:{createElement:element},alert:message=>alerts.push(message),fetch:async(url,options)=>{
+    if (url.startsWith('/api/trips/orders?')) return {ok:true,json:async()=>({ok:true,items:state.orders,selected:[],page:1,pages:1,total:state.orders.length})};
     const body = JSON.parse(options.body); requests.push({url,body});
     if (url === '/api/trips/execute') return {ok:true,json:async()=>({ok:true,updated:body.orderIds.length,orders:body.orderIds.map(id=>({id,status:'已送出'}))})};
     if (pauseOptimize) await pauseOptimize();
@@ -26,9 +27,9 @@ async function harness() {
   },{context});
   const mod = new vm.SourceTextModule(await readFile(new URL('../js/trips.js', import.meta.url),'utf8'),{context});
   await mod.link(spec=>spec.includes('core.js')?core:deps);await mod.evaluate();
-  const state = {customers:[],settings:{},authToken:'fixture',orders:['A','B'].map(id=>({id,orderNumber:`WO-${id}`,downstream:`Fixture ${id}`,address:`Address ${id}`,status:'未完成'}))};
+  const state = {customers:[],settings:{},authToken:'fixture',orders:['A','B'].map(id=>({id,orderNumber:`WO-${id}`,downstream:`Fixture ${id}`,address:`Address ${id}`,status:'未完成',_updatedAt:123}))};
   const render = ()=>mod.namespace.renderTrips(state);
-  mod.namespace.bindTripEvents(state,()=>{},render);render();
+  mod.namespace.bindTripEvents(state,()=>{},render);await mod.namespace.loadTripOrders(state);render();
   const check = (id,checked)=>$('tripOrdersTbody').listeners.change({target:{closest:selector=>selector.startsWith('input')?{checked,dataset:{tripOrderCheck:id}}:null}});
   return {state,requests,alerts,rendered,check,render,click:id=>$(id).listeners.click(),pause:fn=>{pauseOptimize=fn;}};
 }
@@ -45,6 +46,7 @@ test('changing from A to B invalidates A and only a confirmed B can execute', as
   const execute = h.requests.find(request=>request.url.endsWith('execute'));
   assert.deepEqual(Array.from(confirm.body.stops,row=>row.id),['B']);
   assert.deepEqual(Array.from(execute.body.orderIds),['B']);
+  assert.equal(execute.body.expectedVersions.B, 123);
 });
 
 test('a late optimization response cannot restore an obsolete selection', async () => {

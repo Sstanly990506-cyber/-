@@ -2,7 +2,7 @@ import { createOrderDragPreview } from './orders-drag.js?v=20261016-drag-preview
 import { bindOrderDeleteHold } from './orders-delete-hold.js?v=20261017-mobile-delete-1';
 import { $, getTodayText } from './shared.js?v=20261126-workflow-1';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { syncOrderToReceivables, moveOrder, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261126-workflow-1';
+import { syncOrderToReceivables, moveOrder, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261128-operations-1';
 import { calculateOrderQuote, classifyOrderPricingTier, coatingTypeCode, normalizeCustomerTierBounds, normalizePricingTier, toTaiInch } from './pricing.js';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { COATING_LABELS, formatRuleSize, isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';

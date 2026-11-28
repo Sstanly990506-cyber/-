@@ -48,7 +48,7 @@ if app is not None:
 
     @app.after_request
     def private_ai_response(response):
-        if request.path.startswith(('/api/local-ai/', '/api/admin/')) or request.path == '/api/orders/draft-key':
+        if request.path.startswith(('/api/local-ai/', '/api/admin/', '/api/inventory/', '/api/trips/')) or request.path == '/api/orders/draft-key':
             response.headers['Cache-Control'] = 'no-store'
             response.headers['X-Content-Type-Options'] = 'nosniff'
         return response

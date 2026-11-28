@@ -183,6 +183,59 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(records.all_records('receivables')[0]['orderId'],'o1')
         self.assertEqual(records.all_records('audits')[0]['after'],'已送出')
 
+    def test_paid_balance_survives_reopening_and_order_deletion_is_rejected(self):
+        self.save(self.order())
+        receipt = records.all_records('receivables')[0]
+        records.upsert_record('receivables', receipt['id'], {**receipt, 'received': 300})
+        for status in ('未完成', '已完成'):
+            self.save({**records.get_record('orders', 'o1'), 'status': status})
+            current = records.get_record('receivables', receipt['id'])
+            self.assertEqual((current['amount'], current['received']), (1000, 300))
+        with self.assertRaises(service.ApiError) as caught:
+            service.delete_entity_payload('fixture', 'orders', 'o1')
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(records.get_record('receivables', receipt['id'])['received'], 300)
+
+    def test_dispatch_rolls_back_all_orders_when_one_changes_before_commit(self):
+        for number in (1, 2):
+            self.save({**self.order(record_id=f'o{number}'), 'orderNumber': f'WO-{number}', 'status': '未完成'})
+        versions = {rid: records.get_record('orders', rid)['_updatedAt'] for rid in ('o1', 'o2')}
+        def commit_with_race(*args, **kwargs):
+            order = records.get_record('orders', 'o2')
+            records.write_record_batch([('orders', 'o2', {**order, 'address': '新地址'})])
+            return records.write_record_batch(*args, **kwargs)
+        with patch.object(service, 'write_record_batch', side_effect=commit_with_race):
+            with self.assertRaises(service.ApiError) as caught:
+                service.execute_trip_payload('fixture', {'orderIds': ['o1', 'o2'], 'expectedVersions': versions})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(records.get_record('orders', 'o1')['status'], '未完成')
+        self.assertEqual(records.get_record('orders', 'o2')['status'], '未完成')
+        self.assertFalse(records.all_records('receivables'))
+
+    def test_inventory_import_matches_off_page_items_and_exports_all_search_matches(self):
+        records.write_record_batch([
+            ('inventory', f'i{i:03}', {'material': f'材料{i}', 'category': '薄膜', 'unit': 'kg', 'stock': 5, 'safetyStock': 0})
+            for i in range(260)
+        ])
+        item = {'material': '材料259', 'category': '薄膜', 'unit': 'kg', 'stock': 2, 'safetyStock': 0}
+        result = service.inventory_import_payload('fixture', {'items': [item]})
+        self.assertEqual(result['imported'], 1)
+        self.assertEqual(records.get_record('inventory', 'i259')['stock'], 2)
+        for page, expected in ((1, 250), (2, 10)):
+            result = service.inventory_export_payload('fixture', '薄膜', page)
+            self.assertEqual(result['total'], 260)
+            self.assertEqual(len(result['items']), expected)
+
+    def test_dispatch_list_filters_status_and_keeps_known_selection_across_pages(self):
+        records.write_record_batch([
+            ('orders', f'o{i:03}', {'orderNumber': f'DEL-{i:03}', 'status': '已送出' if i == 101 else '未完成'})
+            for i in range(102)
+        ])
+        result = service.trip_orders_payload('fixture', 2, '', 'o001')
+        self.assertEqual(result['total'], 101)
+        self.assertEqual([row['id'] for row in result['items']], ['o100'])
+        self.assertEqual([row['id'] for row in result['selected']], ['o001'])
+
     def test_stale_delete_cannot_remove_recent_order_or_receivable(self):
         self.save(self.order())
         first=records.get_record('orders','o1')

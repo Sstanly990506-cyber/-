@@ -302,6 +302,7 @@
               <p id="customerSmartHint" class="sub"></p>
               <button id="saveCustomerBtn" class="btn primary" type="submit">新增客戶</button>
               <button id="cancelCustomerEditBtn" class="btn" type="button" hidden>取消編輯</button>
+              <p id="customerSaveStatus" class="sub" role="status"></p>
             </form>
           </article>
 
@@ -348,6 +349,10 @@
           <h3>待配送工單（已送出不再顯示）</h3>
           <div class="filter-row">
             <button class="btn" type="button" id="tripClearBtn">清空已選</button>
+            <input id="tripOrderSearch" type="search" aria-label="搜尋待配送工單" placeholder="搜尋待配送工單" />
+            <button id="tripOrdersPrev" class="btn" type="button" disabled>上一頁</button>
+            <button id="tripOrdersNext" class="btn" type="button" disabled>下一頁</button>
+            <span id="tripOrdersPageStatus" class="sub" role="status"></span>
           </div>
           <p>已選工單：<strong id="tripStopsCount">0</strong>（<span id="tripStopsTypeSummary">送貨 0 / 載貨 0</span>）</p>
           <div class="table-wrap">
@@ -450,13 +455,14 @@
                 <option value="stock-desc">庫存量（高→低）</option>
                 <option value="safety-asc">安全庫存差（最危險優先）</option>
               </select>
-              <button class="btn" type="button" id="inventoryExportBtn">匯出 CSV</button>
+              <button class="btn" type="button" id="inventoryExportBtn">匯出搜尋結果 CSV</button>
               <label class="btn" for="inventoryImportFile">匯入 CSV</label>
               <input id="inventoryImportFile" type="file" accept=".csv" class="hidden" />
             </div>
+            <p id="inventoryOperationStatus" class="sub" role="status"></p>
             <div class="kpi-grid kpi-grid-2">
-              <div class="kpi"><span>品項數</span><strong id="inventoryItemsCount">0</strong></div>
-              <div class="kpi"><span>低庫存</span><strong id="inventoryLowCount">0</strong></div>
+              <div class="kpi"><span>本頁品項</span><strong id="inventoryItemsCount">0</strong></div>
+              <div class="kpi"><span>本頁低庫存</span><strong id="inventoryLowCount">0</strong></div>
             </div>
             <p id="inventoryStockValue" class="sub">合計 0</p>
             <div class="table-wrap">

@@ -117,30 +117,49 @@ def _migrate_local_once():
         _write_local(records)
 
 
-def list_records(entity, page=1, page_size=100, query=''):
+def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False):
     ensure_record_storage()
     if entity not in ENTITY_FIELDS:
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     query = str(query or '').strip().lower()
+    search_fields = (('orderNumber', 'upstream', 'downstream', 'address', 'status') if for_dispatch
+                     else ('material', 'name', 'category', 'note') if entity == 'inventory' else ())
     if storage.DATABASE_URL:
         with storage.get_db_connection() as conn:
             with conn.cursor() as cur:
                 params = [entity]
                 where = 'entity = %s AND deleted = FALSE'
+                if for_dispatch:
+                    where += " AND COALESCE(NULLIF(btrim(data_json->>'status'), ''), '未完成') IN ('未完成', '已完成')"
                 if query:
-                    where += ' AND data_json::text ILIKE %s'; params.append(f'%{query}%')
+                    if search_fields:
+                        where += ' AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS fields(field) WHERE strpos(lower(data_json->>field), %s) > 0)'
+                        params.extend((list(search_fields), query))
+                    else:
+                        where += ' AND strpos(lower(data_json::text), %s) > 0'
+                        params.append(query)
                 cur.execute(f'SELECT COUNT(*) AS count FROM app_records WHERE {where}', params)
                 total = int((cur.fetchone() or {}).get('count') or 0)
                 cur.execute(f'''SELECT record_id, data_json, updated_at FROM app_records WHERE {where}
-                    ORDER BY updated_at DESC LIMIT %s OFFSET %s''', [*params, page_size, (page - 1) * page_size])
+                    ORDER BY updated_at DESC, record_id LIMIT %s OFFSET %s''', [*params, page_size, (page - 1) * page_size])
                 rows = cur.fetchall() or []
         items = [dict(row['data_json']) | {'id': row['record_id'], '_updatedAt': int(row['updated_at'])} for row in rows]
     else:
         with RECORDS_LOCK:
             source = _load_local().get(entity, {})
-        rows = [(rid, value) for rid, value in source.items() if not value.get('deleted') and (not query or query in json.dumps(value.get('data') or {}, ensure_ascii=False).lower())]
-        rows.sort(key=lambda item: int(item[1].get('updatedAt') or 0), reverse=True)
+        def matches(row):
+            if not query:
+                return True
+            data = row.get('data') or {}
+            if search_fields:
+                return any(query in str(data.get(key) or '').lower() for key in search_fields)
+            return query in json.dumps(data, ensure_ascii=False).lower()
+        rows = [(rid, value) for rid, value in source.items() if not value.get('deleted') and matches(value)]
+        if for_dispatch:
+            rows = [(rid, value) for rid, value in rows
+                    if (str(value['data'].get('status') or '').strip() or '未完成') in {'未完成', '已完成'}]
+        rows.sort(key=lambda item: (-int(item[1].get('updatedAt') or 0), item[0]))
         total = len(rows); rows = rows[(page - 1) * page_size:page * page_size]
         items = [dict(value.get('data') or {}) | {'id': rid, '_updatedAt': int(value.get('updatedAt') or 0)} for rid, value in rows]
     return {'ok': True, 'entity': entity, 'items': items, 'page': page, 'pageSize': page_size, 'total': total, 'pages': (total + page_size - 1) // page_size}
@@ -236,6 +255,21 @@ def dashboard_counts(entities, today):
     return result
 
 
+def get_records_by_ids(entity, ids):
+    if not ids:
+        return []
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_db_connection() as conn, conn.cursor() as cur:
+            cur.execute('SELECT record_id, data_json, updated_at FROM app_records WHERE entity=%s AND record_id=ANY(%s) AND NOT deleted', (entity, list(ids)))
+            return [{**row['data_json'], 'id': row['record_id'], '_updatedAt': int(row['updated_at'])}
+                    for row in cur.fetchall()]
+    with RECORDS_LOCK:
+        table = _load_local().get(entity, {})
+    return [{**row['data'], 'id': rid, '_updatedAt': int(row['updatedAt'])}
+            for rid in ids if (row := table.get(rid)) and not row.get('deleted')]
+
+
 def get_record(entity, record_id):
     ensure_record_storage()
     if storage.DATABASE_URL:
@@ -257,7 +291,7 @@ class DuplicateOrderNumber(RecordConflict):
     """A different order already uses this visible order number."""
 
 
-def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False):
+def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False, unique_inventory=False):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -288,6 +322,16 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                        for (e, rid), row in current.items()):
                     raise DuplicateOrderNumber(f'工單編號已存在：{number}，請使用其他編號。')
 
+        if unique_inventory:
+            for entity, record_id, data in prepared:
+                if entity != 'inventory':
+                    continue
+                material = str(data.get('material') or data.get('name') or '').strip()
+                if any(key[0] == 'inventory' and key[1] != record_id and not row.get('deleted')
+                       and str(row['data'].get('material') or row['data'].get('name') or '').strip() == material
+                       for key, row in current.items()):
+                    raise RecordConflict(f'庫存品項「{material}」已存在或有重複，請先核對清單。')
+
     if storage.DATABASE_URL:
         with storage.get_db_connection() as conn:
             with conn.transaction():
@@ -309,8 +353,15 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                             cur.execute("SELECT record_id, data_json, updated_at FROM app_records WHERE entity='orders' AND deleted=FALSE AND btrim(data_json->>'orderNumber')=%s", (str(data['orderNumber']).strip(),))
                             for row in cur.fetchall():
                                 current[('orders', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
+                    if unique_inventory:
+                        materials = [str(data.get('material') or data.get('name') or '').strip() for entity, _, data in prepared if entity == 'inventory']
+                        cur.execute("SELECT record_id, data_json, updated_at FROM app_records WHERE entity='inventory' AND deleted=FALSE AND COALESCE(NULLIF(btrim(data_json->>'material'), ''), btrim(data_json->>'name'))=ANY(%s)", (materials,))
+                        for row in cur.fetchall():
+                            current[('inventory', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
                     validate(current)
                     for entity, record_id, data in prepared:
+                        if unique_inventory and len(prepared) > 1:
+                            tick += 1
                         cur.execute("""INSERT INTO app_records(entity,record_id,data_json,updated_at,deleted)
                             VALUES (%s,%s,%s,%s,FALSE) ON CONFLICT(entity,record_id) DO UPDATE
                             SET data_json=EXCLUDED.data_json,updated_at=EXCLUDED.updated_at,deleted=FALSE""",
@@ -323,6 +374,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             tick = max([tick, *(int(row.get('updatedAt') or 0) + 1 for rows in records.values() for row in rows.values())])
             validate({(entity, rid): row for entity, rows in records.items() for rid, row in rows.items()})
             for entity, record_id, data in prepared:
+                if unique_inventory and len(prepared) > 1:
+                    tick += 1
                 records.setdefault(entity,{})[record_id]={'data':data,'updatedAt':tick,'deleted':False}
             for entity, record_id in deletes:
                 row=records.setdefault(entity,{}).setdefault(record_id,{'data':{}})
@@ -588,7 +641,7 @@ def changes_since(since, limit=1000):
         with storage.get_db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute('''SELECT entity, record_id, data_json, updated_at, deleted FROM app_records
-                    WHERE updated_at > %s ORDER BY updated_at ASC LIMIT %s''', (since, limit))
+                    WHERE updated_at > %s ORDER BY updated_at ASC FETCH FIRST %s ROWS WITH TIES''', (since, limit))
                 rows = cur.fetchall() or []
         changes = [{'entity': row['entity'], 'id': row['record_id'], 'data': row['data_json'], 'updatedAt': int(row['updated_at']), 'deleted': bool(row['deleted'])} for row in rows]
     else:
@@ -598,9 +651,12 @@ def changes_since(since, limit=1000):
             for rid, value in values.items():
                 if int(value.get('updatedAt') or 0) > since:
                     changes.append({'entity': entity, 'id': rid, 'data': value.get('data') or {}, 'updatedAt': int(value.get('updatedAt') or 0), 'deleted': bool(value.get('deleted'))})
-        changes.sort(key=lambda row: row['updatedAt']); changes = changes[:limit]
+        changes.sort(key=lambda row: row['updatedAt'])
+        if len(changes) > limit:
+            last = changes[limit - 1]['updatedAt']
+            changes = [row for row in changes if row['updatedAt'] <= last]
     cursor = max([since, *[row['updatedAt'] for row in changes]])
-    return {'ok': True, 'changes': changes, 'cursor': cursor, 'hasMore': len(changes) == limit}
+    return {'ok': True, 'changes': changes, 'cursor': cursor, 'hasMore': len(changes) >= limit}
 
 
 def report_summary():

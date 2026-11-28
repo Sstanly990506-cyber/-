@@ -387,7 +387,7 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     order_keyword = _extract_customer_order_keyword(text)
     if order_keyword:
         return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id, destination_type=destination_type, event_id=event_id)
-    if normalized in {'工單排程', '排程', '我的工單', '工單進度'} or _is_order_question(normalized) or _extract_order_status(normalized):
+    if normalized in {'工單排程', '排程', '我的工單', '工單進度'} or _is_order_question(normalized) or _extract_order_status(normalized) or _has_any(normalized, ('品名', '產品名稱')):
         status = _extract_order_status(normalized) or '未完成'
         page_match = re.search(r'第(\d+)頁', normalized)
         return _reply_customer_orders(customer_name, status=status, page=int(page_match.group(1)) if page_match else 1)
@@ -414,12 +414,20 @@ class CustomerOrderReply(str):
 
 def _extract_customer_order_keyword(text):
     value = _strip_bot_prefix(text)
-    # Work-order numbers can interleave letters and digits (e.g. 26A05P0127).
-    explicit = re.search(r'(?:工單|訂單|單號|編號)\s*[:：#]?\s*([A-Za-z][A-Za-z0-9_-]{2,})(?![A-Za-z0-9_-])', value, re.IGNORECASE)
-    if explicit:
-        return explicit.group(1)
-    match = re.search(r'(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{3,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*(?![A-Za-z0-9_-])', value)
-    return match.group(0) if match else ''
+    # Ignore dates. Only accept a code on its own or next to a work-order label.
+    value = re.sub(r'(?<!\d)\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}日?(?!\d)', ' ', value)
+    token = r'(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*'
+    standalone = re.fullmatch(token, value.strip(' ：:#，,。?？'))
+    if standalone and len(standalone[0]) >= 3:
+        return standalone[0]
+    # A code after a label must end before a separator, or a recognized inquiry suffix.
+    labeled = re.finditer(r'(?:工單|訂單)(?:單號|編號)?|(?:單號|編號)', value)
+    for label in labeled:
+        match = re.match(rf'\s*[:：#]?\s*({token})(?=$|[\s,，。?？：:]|目前|現在|進度|狀態|好了|完成了)', value[label.end():])
+        if match and len(match[1]) >= 3:
+            return match[1]
+    match = re.search(rf'(?<![A-Za-z0-9_-])({token})\s*(?:工單|訂單|(?:現在|目前)?(?:的)?(?:進度|狀態|好了嗎|做完了嗎))', value)
+    return match[1] if match and len(match[1]) >= 3 else ''
 
 
 def _customer_order_created_key(row):
@@ -1017,8 +1025,12 @@ def _is_delivery_question(normalized):
 
 
 def _extract_order_status(normalized):
+    if _has_any(normalized, ('未送出', '尚未出貨', '還沒送出', '未出貨')):
+        return '未完成'
     if _has_any(normalized, ('已送出', '已出貨', '送出了', '送過去')):
         return '已送出'
+    if _has_any(normalized, ('未完成', '還沒完成', '尚未完成', '還沒做完', '尚未做完', '沒做完')):
+        return '未完成'
     if _has_any(normalized, ('已完成', '完成的', '做完的')):
         return '已完成'
     if _is_pending_order_question(normalized):

@@ -1,5 +1,6 @@
-﻿import { $, money, downloadCsv, escapeHtml } from './shared.js';
+import { $, money, downloadCsv, escapeHtml } from './shared.js';
 
+import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { parseInventoryCsv } from './csv.js?v=20261015-audit-fixes-1';
 
 function buildItem(state) {
@@ -25,15 +26,11 @@ function toSafeNumber(value, fallback = 0) {
   return Number.isFinite(num) ? num : fallback;
 }
 
-function getVisibleInventoryItems(state) {
-  const keyword = ($('inventorySearch')?.value || '').trim().toLowerCase();
+function sortInventoryItems(items) {
   const sortBy = $('inventorySort')?.value || 'updatedAt-desc';
-  const source = [...(state.inventoryItems || [])].filter((item) => {
-    if (!keyword) return true;
-    return [item.material, item.category, item.note].join(' ').toLowerCase().includes(keyword);
-  });
+  const source = [...items];
   source.sort((a, b) => {
-    if (sortBy === 'material-asc') return String(a.material || '').localeCompare(String(b.material || ''), 'zh-Hant');
+    if (sortBy === 'material-asc') return String(a.material || a.name || '').localeCompare(String(b.material || b.name || ''), 'zh-Hant');
     if (sortBy === 'stock-asc') return toSafeNumber(a.stock) - toSafeNumber(b.stock);
     if (sortBy === 'stock-desc') return toSafeNumber(b.stock) - toSafeNumber(a.stock);
     if (sortBy === 'safety-asc') {
@@ -41,7 +38,7 @@ function getVisibleInventoryItems(state) {
       const riskB = toSafeNumber(b.stock) - toSafeNumber(b.safetyStock);
       return riskA - riskB;
     }
-    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    return Number(b._updatedAt || 0) - Number(a._updatedAt || 0);
   });
   return source;
 }
@@ -49,16 +46,23 @@ function getVisibleInventoryItems(state) {
 export function renderInventory(state) {
   const body = $('inventoryTbody');
   const items = state.inventoryItems || [];
-  const visible = getVisibleInventoryItems(state);
-  if ($('inventoryItemsCount')) $('inventoryItemsCount').textContent = String(items.length);
-  if ($('inventoryLowCount')) $('inventoryLowCount').textContent = String(items.filter((item) => Number(item.stock || 0) <= Number(item.safetyStock || 0)).length);
-  if ($('inventoryStockValue')) $('inventoryStockValue').textContent = `總量 ${money(items.reduce((sum, item) => sum + Number(item.stock || 0), 0))}`;
+  const keyword = ($('inventorySearch')?.value || '').trim().toLowerCase();
+  const visible = sortInventoryItems(items.filter(item =>
+    [item.material || item.name, item.category, item.note].some(value => String(value || '').toLowerCase().includes(keyword))));
+  const totals = new Map();
+  for (const item of visible) {
+    const unit = item.unit || 'kg';
+    totals.set(unit, (totals.get(unit) || 0) + toSafeNumber(item.stock));
+  }
+  if ($('inventoryItemsCount')) $('inventoryItemsCount').textContent = String(visible.length);
+  if ($('inventoryLowCount')) $('inventoryLowCount').textContent = String(visible.filter((item) => Number(item.stock || 0) <= Number(item.safetyStock || 0)).length);
+  if ($('inventoryStockValue')) $('inventoryStockValue').textContent = ([...totals].map(([unit, amount]) => `${money(amount)} ${unit}`).join(' / ') || '—');
   if (!body) return;
   body.innerHTML = visible.map((item) => {
     const low = Number(item.stock || 0) <= Number(item.safetyStock || 0);
     const danger = Number(item.stock || 0) <= Number(item.safetyStock || 0) * 0.5;
     return `<tr>
-      <td><span class="${danger ? 'stock-danger' : low ? 'stock-warning' : ''}">${escapeHtml(item.material || '-')}</span></td>
+      <td><span class="${danger ? 'stock-danger' : low ? 'stock-warning' : ''}">${escapeHtml(item.material || item.name || '-')}</span></td>
       <td>${escapeHtml(item.category || '-')}</td>
       <td>${money(item.stock)} ${escapeHtml(item.unit || '')}</td>
       <td>${money(item.safetyStock)} ${escapeHtml(item.unit || '')}</td>
@@ -70,65 +74,131 @@ export function renderInventory(state) {
   }).join('');
 }
 
-export function bindInventoryEvents(state, saveState, renderAll) {
-  $('inventoryForm')?.addEventListener('submit', (e) => {
-    e.preventDefault();
+export function bindInventoryEvents(state, saveRecord, reloadInventory) {
+  const status = $('inventoryOperationStatus');
+  const form = $('inventoryForm');
+  const submit = form?.querySelector('button[type=submit]');
+  const exportButton = $('inventoryExportBtn');
+  const fileInput = $('inventoryImportFile');
+  const busy = createBusyAction();
+  let editVersion = 0;
+  let newId;
+  let working = false;
+  let accountId = state.accountId;
+
+  async function request(url, token, items) {
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}`, ...(items && { 'Content-Type': 'application/json' }) },
+      cache: 'no-store',
+      ...(items && { method: 'POST', body: JSON.stringify({ items }) }),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+    return data;
+  }
+  function clearForm() {
+    clearInventoryForm();
+    editVersion = 0;
+    newId = null;
+  }
+  function run(button, task, pending) {
+    if (working) return;
+    const owner = state.accountId;
+    const token = state.authToken;
+    const current = () => state.accountId === owner && state.authToken === token;
+    working = true;
+    return busy({ button, controls: [...form.elements, fileInput, exportButton], task: async () => {
+      status.textContent = pending;
+      try { await task(token, current); }
+      catch (error) { if (current()) status.textContent = error.message; }
+      finally { working = false; }
+    } });
+  }
+  window.addEventListener('app:auth-changed', () => {
+    if (state.accountId === accountId) return;
+    accountId = state.accountId;
+    clearForm();
+    fileInput.value = '';
+    $('inventorySearch').value = '';
+    status.textContent = '';
+  });
+  form?.addEventListener('submit', event => {
+    event.preventDefault();
+    if (working) return;
     const item = buildItem(state);
     if (!item.material) return alert('請輸入材料名稱。');
-    const idx = state.inventoryItems.findIndex((row) => row.id === item.id);
-    if (idx >= 0) state.inventoryItems[idx] = item;
-    else state.inventoryItems.unshift(item);
-    saveState();
-    clearInventoryForm();
-    renderAll();
+    if (!$('inventoryItemId').value) {
+      newId ||= item.id;
+      item.id = newId;
+    }
+    run(submit, async (_token, current) => {
+      if (await saveRecord('inventoryItems', item, editVersion) && current()) {
+        clearForm();
+        status.textContent = '庫存品項已儲存。';
+      }
+    }, '正在儲存品項…');
   });
-
-  $('inventoryClearBtn')?.addEventListener('click', clearInventoryForm);
+  $('inventoryClearBtn')?.addEventListener('click', clearForm);
   $('inventorySearch')?.addEventListener('input', () => renderInventory(state));
   $('inventorySort')?.addEventListener('change', () => renderInventory(state));
 
-  $('inventoryExportBtn')?.addEventListener('click', () => {
-    const rows = [['品項', '分類', '庫存', '單位', '安全庫存', '備註', '更新時間']];
-    getVisibleInventoryItems(state).forEach((item) => rows.push([item.material, item.category, item.stock, item.unit, item.safetyStock, item.note, item.updatedAt]));
-    downloadCsv('inventory-items.csv', rows);
+  exportButton?.addEventListener('click', () => {
+    const query = $('inventorySearch')?.value || '';
+    run(exportButton, async (token, current) => {
+      const matches = new Map();
+      let page = 1, pages = 1;
+      do {
+        const args = new URLSearchParams({ page, q: query });
+        const data = await request('/api/inventory/export?' + args, token);
+        if (!current()) return;
+        for (const item of data.items) matches.set(item.id, item);
+        pages = data.pages;
+      } while (++page <= pages);
+      const items = sortInventoryItems(matches.values());
+      const rows = [['品項', '分類', '庫存', '單位', '安全庫存', '備註', '更新時間']];
+      items.forEach(item => rows.push([item.material || item.name, item.category, item.stock, item.unit, item.safetyStock, item.note, item.updatedAt]));
+      downloadCsv('inventory-items.csv', rows);
+      status.textContent = `已匯出所有符合搜尋條件的 ${items.length} 筆品項。`;
+    }, '正在準備所有符合條件的品項…');
+  });
+  fileInput?.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (!file || working) return;
+    run(null, async (token, current) => {
+      try {
+        const rows = parseInventoryCsv(await file.text());
+        if (!current()) return;
+        if (!rows.length) throw new Error('檔案沒有庫存資料。');
+        const preview = rows.slice(0, 5).map(row => `${row.material}：${row.stock} ${row.unit}`).join('\n');
+        if (!window.confirm(`準備匯入 ${rows.length} 個品項，系統會搜尋所有頁面的同名品項。
+${preview}`)) {
+          status.textContent = '已取消匯入。';
+          return;
+        }
+        if (new Blob([JSON.stringify({ items: rows })]).size > 4_490_000) {
+          throw new Error('庫存檔案超過網站的上傳上限，請分成較小的檔案。');
+        }
+        const data = await request('/api/inventory/import', token, rows);
+        if (!current()) return;
+        status.textContent = `已匯入 ${data.imported} 筆庫存。`;
+        try { await reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || ''); }
+        catch { if (current()) status.textContent += ' 列表載入失敗，請重新搜尋。'; }
+      } finally { fileInput.value = ''; }
+    }, '正在檢查庫存檔案…');
   });
 
-  $('inventoryImportFile')?.addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    let rows;
-    try { rows = parseInventoryCsv(text); }
-    catch (error) { e.target.value = ''; return alert(`${error.message}\n未匯入任何資料。`); }
-    if (!rows.length) { e.target.value = ''; return alert('檔案沒有庫存資料。'); }
-    const preview = rows.slice(0, 5).map(row => `${row.material}：${row.stock} ${row.unit}`).join('\n');
-    if (!window.confirm(`準備匯入 ${rows.length} 個品項；同名品項將更新庫存。\n${preview}${rows.length > 5 ? '\n…' : ''}\n確定匯入？`)) { e.target.value = ''; return; }
-    rows.forEach((row) => {
-      const existing = state.inventoryItems.find((item) => (item.material || '').trim() === row.material);
-      const payload = {
-        id: existing?.id || crypto.randomUUID(),
-        ...row,
-        updatedAt: new Date().toLocaleString(),
-      };
-      if (existing) Object.assign(existing, payload);
-      else state.inventoryItems.unshift(payload);
-    });
-    e.target.value = '';
-    saveState();
-    renderAll();
-  });
-
-  $('inventoryTbody')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-edit-inventory]');
-    if (!btn) return;
-    const item = state.inventoryItems.find((row) => row.id === btn.dataset.editInventory);
+  $('inventoryTbody')?.addEventListener('click', event => {
+    if (working) return;
+    const btn = event.target.closest('button[data-edit-inventory]');
+    const item = state.inventoryItems.find(row => row.id === btn?.dataset.editInventory);
     if (!item) return;
     $('inventoryItemId').value = item.id;
-    $('inventoryMaterial').value = item.material || '';
+    editVersion = item._updatedAt;
+    $('inventoryMaterial').value = item.material || item.name || '';
     $('inventoryCategory').value = item.category || '';
-    $('inventoryStock').value = item.stock || '';
+    $('inventoryStock').value = item.stock ?? '';
     $('inventoryUnit').value = item.unit || '';
-    $('inventorySafetyStock').value = item.safetyStock || '';
+    $('inventorySafetyStock').value = item.safetyStock ?? '';
     $('inventoryNote').value = item.note || '';
   });
 }

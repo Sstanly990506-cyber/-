@@ -647,6 +647,30 @@ async function pushChanges() {
   refreshDashboardInBackground();
 }
 
+export async function saveRecordConfirmed(key, record, expectedVersion) {
+  const version = sessionVersion;
+  const result = await requestWithTimeout(`/api/data/${ENTITY_MAP[key]}/${encodeURIComponent(record.id)}`, {
+    method: 'PUT', headers: headers(true),
+    body: JSON.stringify({ ...cleanRecord(record), _expectedVersion: expectedVersion }),
+  }, '儲存逾時，請先核對列表再試。');
+  if (version !== sessionVersion) return false;
+  if (!result?.ok || result.id !== record.id || !Number.isSafeInteger(result.updatedAt)) {
+    throw new Error('目前無法確認儲存結果，請先核對列表。');
+  }
+  const index = state[key].findIndex(item => item.id === record.id);
+  const latest = state[key][index];
+  if (!latest || Number(latest._updatedAt || 0) <= result.updatedAt) {
+    const saved = { ...record, _updatedAt: result.updatedAt };
+    if (index < 0) state[key].unshift(saved);
+    else state[key][index] = saved;
+    snapshots[key] ||= new Map();
+    snapshots[key].set(record.id, JSON.stringify(saved));
+  }
+  refresh();
+  refreshDashboardInBackground();
+  return true;
+}
+
 // A form draft is sent independently and is never inserted into the global
 // mutable state until confirmed. Other saveState() calls cannot replay it.
 function canSaveOrders() {
@@ -660,7 +684,7 @@ function canSaveOrders() {
 const orderSavesInFlight = new Set();
 const ORDER_SAVE_TIMEOUT_MS = 20000;
 
-async function requestOrderWithTimeout(url, options, timeoutMessage = '工單儲存逾時，請先核對結果。') {
+async function requestWithTimeout(url, options, timeoutMessage = '工單儲存逾時，請先核對結果。') {
   const controller = new AbortController();
   let timer;
   try {
@@ -735,7 +759,7 @@ export function saveOrderConfirmed(payload, expectedVersion) {
     setUi('儲存中', '工單', false);
     let result;
     try {
-      result = await requestOrderWithTimeout(`/api/data/orders/${encodeURIComponent(order.id)}`, {
+      result = await requestWithTimeout(`/api/data/orders/${encodeURIComponent(order.id)}`, {
         method: 'PUT', headers: headers(true), body: JSON.stringify({ ...sent, _expectedVersion: expected }),
       });
       if (!result?.ok || result.id !== order.id || !Number.isSafeInteger(result.updatedAt) || result.updatedAt <= expected) throw new Error('伺服器回覆不完整。');
@@ -767,7 +791,7 @@ export async function readOrderForReview(id) {
   const wasListed = snapshots.orders?.has(id);
   let result;
   try {
-    result = await requestOrderWithTimeout(`/api/data/orders/${encodeURIComponent(id)}`,
+    result = await requestWithTimeout(`/api/data/orders/${encodeURIComponent(id)}`,
       { headers: headers(), cache: 'no-store' }, '讀取工單逾時，請再核對一次。');
   } catch (error) {
     if (version !== sessionVersion) throw new Error('登入已變更，請重新核對。');

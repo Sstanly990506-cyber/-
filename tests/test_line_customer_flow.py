@@ -45,6 +45,15 @@ class CustomerFlowTests(unittest.TestCase):
         with patch('api.line_tasks.record_group_issue',return_value=False):
             response=self.query('請問 999999 工單狀態？')
         self.assertIn('網站提醒未建立',response)
+    def test_negative_completion_phrase_uses_pending_and_date_or_product_do_not_create_tasks(self):
+        for question in ('未完成的工單有哪些？', '還沒完成的工單有哪些？',
+                         '請問 2026/11/28 的工單進度如何？', '請問品名 10045玉米的工單進度如何？'):
+            with self.subTest(question=question), patch('api.line_tasks.record_group_issue') as task:
+                reply = self.query(question)
+                self.assertIn('260200 / 新品乙 / 未完成', reply)
+                self.assertNotIn('完成項目', reply)
+                task.assert_not_called()
+
     def test_choose_completed_and_sent_without_mixing_statuses(self):
         complete=self.query('已完成工單');sent=self.query('已送出工單')
         self.assertIn('完成項目',complete);self.assertNotIn('新品乙',complete);self.assertNotIn('送出項目',complete)

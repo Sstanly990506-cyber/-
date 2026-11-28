@@ -52,6 +52,25 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(sorted(statuses),[200,409])
         self.assertEqual(len(records.all_records('receivables')),1)
 
+    def test_dispatch_and_inventory_filters_and_version_guards_in_postgres(self):
+        first = self.save('o1', 'RUN-101', status='未完成', downstream='送貨客戶')
+        self.save('o2', 'RUN-102', status='已送出', downstream='送貨客戶')
+        found = service.trip_orders_payload('fixture', query='送貨客戶', selected='o2')
+        self.assertEqual([row['id'] for row in found['items']], ['o1'])
+        self.assertEqual(found['selected'], [])
+        dispatched = service.execute_trip_payload('fixture', {'orderIds': ['o1'], 'expectedVersions': {'o1': first['updatedAt']}})
+        self.assertEqual(dispatched['updated'], 1)
+        self.assertEqual(records.get_record('orders', 'o1')['status'], '已送出')
+        records.upsert_record('inventory', 'film', {'name': 'Old film', 'stock': 5})
+        service.inventory_import_payload('fixture', {'items': [
+            {'material': 'Old film', 'stock': 3, 'safetyStock': 0},
+            {'material': 'New film', 'stock': 10, 'safetyStock': 2},
+        ]})
+        exported = service.inventory_export_payload('fixture', query='film')
+        self.assertEqual(exported['total'], 2)
+        self.assertEqual(records.get_record('inventory', 'film')['stock'], 3)
+        self.assertEqual(records.changes_since(first['updatedAt'], 1)['hasMore'], True)
+
     def test_stale_write_and_renumber_preserve_money(self):
         self.save('o1');stale=records.get_record('orders','o1')
         self.save('o1',totalPrice=1500,_expectedVersion=stale['_updatedAt'])

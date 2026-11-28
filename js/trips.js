@@ -4,13 +4,16 @@ import { optimizeTrip, evaluateRoute, buildGoogleMapsUrl, validateBusinessRoute 
 import { formatDistance, formatDuration, renderCustomerOptions, renderResult, renderManualRoute } from './trips/ui.js?v=20261015-audit-fixes-1';
 
 let manualStops = [];
-let selectedOrderIds = new Set();
 let orderStopTypes = {};
 let manualRoute = [];
 let lastResult = null;
 let manualRouteConfirmed = false;
 let plannedSignature = null;
 let routeRevision = 0;
+let tripPool = { items: [], page: 1, pages: 1, total: 0 };
+let selectedOrders = new Map();
+let tripListRequest = 0;
+let tripExecuting = false;
 
 function stopSignature(state) {
   return JSON.stringify(allStops(state));
@@ -50,12 +53,40 @@ function findCustomer(state, keyword) {
     || state.customers.find((c) => (c.name || '').toLowerCase().includes(key));
 }
 
-function getTripOrders(state) {
-  return state.orders.filter(canExecuteOrder);
-}
-
-function canExecuteOrder(order) {
-  return String(order.status || '未完成').trim() !== '已送出';
+export async function loadTripOrders(state, page = 1) {
+  if (!state.authToken) return;
+  const token = state.authToken;
+  const request = ++tripListRequest;
+  const status = $('tripOrdersPageStatus');
+  if (status) status.textContent = '正在載入待配送工單…';
+  const query = new URLSearchParams({
+    page, q: $('tripOrderSearch')?.value.trim() || '', selected: [...selectedOrders.keys()].join(','),
+  });
+  try {
+    const response = await fetch(`/api/trips/orders?${query}`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || '讀取失敗');
+    if (token !== state.authToken || request !== tripListRequest) return;
+    tripPool = data;
+    // Selection belongs to this trip, even when a selected row is on another page.
+    for (const row of [...data.items, ...data.selected]) {
+      if (selectedOrders.has(row.id)) selectedOrders.set(row.id, row);
+    }
+    const freshIds = new Set(data.selected.map(row => row.id));
+    const unavailable = query.get('selected').split(',').filter(id => selectedOrders.has(id) && !freshIds.has(id));
+    for (const id of unavailable) {
+      selectedOrders.delete(id);
+      delete orderStopTypes[id];
+    }
+    if (status) status.textContent = `第 ${data.page} / ${Math.max(1, data.pages)} 頁・共 ${data.total} 筆${unavailable.length ? `，${unavailable.length} 筆原選取工單已不在待配送清單` : ''}`;
+    renderAll(state);
+  } catch (error) {
+    if (token === state.authToken && request === tripListRequest && status) {
+      status.textContent = `待配送清單載入失敗：${error.message}。可重新搜尋或開啟車趟頁面。`;
+    }
+  }
 }
 
 function getOrderStopType(orderId, state) {
@@ -67,8 +98,7 @@ function typeLabel(type) {
 }
 
 function selectedOrderStops(state) {
-  return getTripOrders(state)
-    .filter((o) => selectedOrderIds.has(o.id))
+  return [...selectedOrders.values()]
     .map((o) => ({
       id: o.id,
       name: o.downstream || o.upstream || o.orderNumber || '未命名站點',
@@ -76,6 +106,7 @@ function selectedOrderStops(state) {
       type: getOrderStopType(o.id, state),
       relatedOrderId: o.orderNumber || '',
       note: 'from-order-pool',
+      version: o._updatedAt,
     }));
 }
 
@@ -88,20 +119,17 @@ function renderOrdersPool(state) {
   if (!body) return;
   body.innerHTML = '';
   const types = getEnabledTripTypes(state);
-  const orders = getTripOrders(state);
-  selectedOrderIds.forEach((id) => {
-    const order = orders.find((item) => item.id === id);
-    if (!order || !canExecuteOrder(order)) selectedOrderIds.delete(id);
-  });
-  Object.keys(orderStopTypes).forEach((id) => {
-    if (!orders.some((o) => o.id === id)) delete orderStopTypes[id];
-  });
+  const orders = tripPool.items;
+  const prev = $('tripOrdersPrev');
+  const next = $('tripOrdersNext');
+  if (prev) prev.disabled = tripPool.page <= 1;
+  if (next) next.disabled = tripPool.page >= tripPool.pages;
   if (!orders.length) {
     body.innerHTML = '<tr><td colspan="6">目前沒有尚未送出的工單</td></tr>';
     return;
   }
   orders.forEach((order) => {
-    const checked = selectedOrderIds.has(order.id) ? 'checked' : '';
+    const checked = selectedOrders.has(order.id) ? 'checked' : '';
     const status = String(order.status || '未完成').trim();
     const tr = document.createElement('tr');
     tr.innerHTML = `
@@ -125,7 +153,9 @@ function renderSelectedStops(state) {
   body.innerHTML = '';
   const stops = allStops(state);
   stops.forEach((s, idx) => {
-    const canDelete = s.note === 'from-order-pool' ? '' : `<button class="btn" data-del-stop="${escapeHtml(s.id)}">刪除</button>`;
+    const canDelete = s.note === 'from-order-pool'
+      ? `<button class="btn" data-unselect-trip-order="${escapeHtml(s.id)}">取消勾選</button>`
+      : `<button class="btn" data-del-stop="${escapeHtml(s.id)}">刪除</button>`;
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${idx + 1}</td><td>${escapeHtml(s.name)}</td><td>${escapeHtml(typeLabel(s.type))}</td><td>${escapeHtml(s.relatedOrderId || '-')}</td><td>${escapeHtml(s.address || '-')}</td><td>${canDelete}</td>`;
     body.append(tr);
@@ -158,7 +188,7 @@ function renderAll(state) {
   $('tripRouteCard')?.classList.toggle('hidden', hideManualRoute);
 
   if (hideOrderPool) {
-    selectedOrderIds = new Set();
+    selectedOrders.clear();
     orderStopTypes = {};
   }
   if (hideManualRoute) {
@@ -239,11 +269,13 @@ async function confirmManualRoute(state) {
 }
 
 async function executeSelectedOrders(state, renderAllApp) {
-  const selectedOrders = getTripOrders(state)
-    .filter((order) => selectedOrderIds.has(order.id) && canExecuteOrder(order));
-  if (!selectedOrders.length) return alert('請勾選一筆「未完成」或「已完成」的工單後再執行車趟。已送出的工單不能重複送出。');
+  if (tripExecuting) return;
+  const orders = [...selectedOrders.values()];
+  if (!orders.length) return alert('請勾選一筆「未完成」或「已完成」的工單後再執行車趟。已送出的工單不能重複送出。');
   if (!manualRoute.length || !manualRouteConfirmed || plannedSignature !== stopSignature(state)) return alert('請先產生路線，並按「確認手動路線」後再執行。');
 
+  tripExecuting = true;
+  const token = state.authToken;
   const button = $('tripExecuteBtn');
   const originalText = button?.textContent || '執行車趟並標記已送出';
   if (button) {
@@ -255,9 +287,17 @@ async function executeSelectedOrders(state, renderAllApp) {
     const response = await fetch('/api/trips/execute', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}) },
-      body: JSON.stringify({ orderIds: selectedOrders.map((order) => order.id) }),
+      body: JSON.stringify({
+        orderIds: orders.map(order => order.id),
+        expectedVersions: Object.fromEntries(orders.map(order => [order.id, order._updatedAt])),
+      }),
     });
     const data = await response.json().catch(() => null);
+    if (token !== state.authToken) return;
+    if (response.status === 409) {
+      invalidateRoute();
+      await loadTripOrders(state, tripPool.page);
+    }
     if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
 
     if (!data.updated) {
@@ -267,24 +307,20 @@ async function executeSelectedOrders(state, renderAllApp) {
       throw new Error(`沒有可標記為已送出的工單${details.length ? `（${details.join('、')}）` : ''}`);
     }
 
-    const updatedById = new Map((data.orders || []).map((order) => [order.id, order]));
-    state.orders.forEach((order) => {
-      const updated = updatedById.get(order.id);
-      if (updated) Object.assign(order, updated);
-    });
-
     manualStops = [];
-    selectedOrderIds = new Set();
+    selectedOrders.clear();
     orderStopTypes = {};
     lastResult = null;
     manualRoute = [];
     manualRouteConfirmed = false;
     plannedSignature = null;
     renderAllApp();
+    void loadTripOrders(state, tripPool.page);
     alert(`車趟已執行，${data.updated} 筆工單已改成「已送出」。`);
   } catch (error) {
-    alert(`執行車趟失敗：${error.message}`);
+    if (token === state.authToken) alert(`未能完成車趟：${error.message}。請核對待配送清單後再試。`);
   } finally {
+    tripExecuting = false;
     const currentButton = $('tripExecuteBtn');
     if (currentButton) {
       currentButton.disabled = false;
@@ -298,6 +334,25 @@ export function renderTrips(state) {
 }
 
 export function bindTripEvents(state, _saveState, renderAllApp) {
+  let identity = state.accountId;
+  globalThis.window?.addEventListener('app:auth-changed', () => {
+    if (identity === state.accountId) return;
+    identity = state.accountId;
+    tripListRequest += 1;
+    tripPool = { items: [], page: 1, pages: 1, total: 0 };
+    manualStops = [];
+    selectedOrders.clear();
+    orderStopTypes = {};
+    invalidateRoute();
+    if ($('tripOrderSearch')) $('tripOrderSearch').value = '';
+  });
+  let searchTimer;
+  $('tripOrderSearch')?.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadTripOrders(state), 250);
+  });
+  $('tripOrdersPrev')?.addEventListener('click', () => loadTripOrders(state, tripPool.page - 1));
+  $('tripOrdersNext')?.addEventListener('click', () => loadTripOrders(state, tripPool.page + 1));
   const fillAddress = () => {
     const c = findCustomer(state, $('tripCustomerName').value);
     $('tripCustomerAddress').value = c?.address || '';
@@ -330,13 +385,33 @@ export function bindTripEvents(state, _saveState, renderAllApp) {
 
     const cb = e.target.closest('input[data-trip-order-check]');
     if (!cb) return;
-    if (cb.checked) selectedOrderIds.add(cb.dataset.tripOrderCheck);
-    else selectedOrderIds.delete(cb.dataset.tripOrderCheck);
+    const id = cb.dataset.tripOrderCheck;
+    if (cb.checked) {
+      if (selectedOrders.size >= 200) {
+        cb.checked = false;
+        return alert('每趟最多選擇 200 張工單。');
+      }
+      const order = tripPool.items.find(row => row.id === id);
+      if (!order) return;
+      selectedOrders.set(id, order);
+    } else {
+      selectedOrders.delete(id);
+      delete orderStopTypes[id];
+    }
     invalidateRoute();
     renderAll(state);
   });
 
   $('tripStopsTbody')?.addEventListener('click', (e) => {
+    const deselect = e.target.closest('button[data-unselect-trip-order]');
+    if (deselect) {
+      const id = deselect.dataset.unselectTripOrder;
+      selectedOrders.delete(id);
+      delete orderStopTypes[id];
+      invalidateRoute();
+      renderAll(state);
+      return;
+    }
     const del = e.target.closest('button[data-del-stop]');
     if (!del) return;
     manualStops = manualStops.filter((s) => s.id !== del.dataset.delStop);
@@ -356,7 +431,7 @@ export function bindTripEvents(state, _saveState, renderAllApp) {
 
   $('tripClearBtn')?.addEventListener('click', () => {
     manualStops = [];
-    selectedOrderIds = new Set();
+    selectedOrders.clear();
     orderStopTypes = {};
     invalidateRoute();
     renderAll(state);
