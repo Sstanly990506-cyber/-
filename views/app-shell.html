@@ -11,10 +11,10 @@
       <section id="loginView" class="panel card">
         <h1 id="appLoginTitle">三青實業有限公司內部系統</h1>
         <form id="loginForm" class="form-grid compact" action="javascript:void(0)">
-          <label>帳號<input id="username" required /></label>
-          <label>密碼<input id="password" type="password" required /></label>
+          <label>帳號<input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+          <label>密碼<input id="password" type="password" autocomplete="current-password" required /></label>
           <label><span><input id="rememberLogin" type="checkbox" /> 記住登入（最多 12 小時，僅限私人裝置）</span></label>
-          <button class="btn primary" type="submit">登入</button>
+          <button class="btn primary" type="submit" data-idle-text="登入" disabled>載入中…</button>
         </form>
       </section>
 
@@ -71,7 +71,8 @@
         <div class="orders-layout">
           <aside class="card side-menu">
             <button class="btn side-btn active" type="button" data-order-screen="list">工單列表</button>
-            <button class="btn side-btn" type="button" data-order-screen="form">新增工單</button>
+            <button id="resumeOrderForm" class="btn side-btn" type="button" data-order-screen="form">新增工單</button>
+            <button id="startBlankOrder" class="btn side-btn" type="button" hidden>另開新工單</button>
           </aside>
 
           <article id="ordersListScreen" class="card">
@@ -80,7 +81,7 @@
                 <h3>工單列表</h3>
                 <p class="sub"><span id="ordersListSummary">共 0 筆工單</span></p>
               </div>
-              <input id="orderSearch" placeholder="搜尋工單編號 / 客戶 / 地址 / 狀態" />
+              <input id="orderSearch" aria-label="搜尋工單" placeholder="搜尋工單編號 / 品名 / 客戶 / 地址 / 狀態" />
             </div>
             <div class="filter-row" id="orderStatusFilters"></div>
             <div class="table-wrap orders-table-wrap">
@@ -92,7 +93,7 @@
           </article>
 
           <article id="ordersFormScreen" class="card hidden">
-            <h3>新增 / 編輯工單</h3>
+            <h3 id="orderFormHeading">新增工單</h3>
             <section id="aiOrderRecognizer" class="ai-order-recognizer">
               <div>
                 <strong>AI 識別工單</strong>
@@ -189,6 +190,12 @@
               </div>
               <p id="orderSaveStatus" class="sub order-field-wide" role="status" aria-live="polite"></p>
             </form>
+            <form id="orderReviewPanel" class="order-review" aria-labelledby="orderReviewHeading" hidden>
+              <h4 id="orderReviewHeading" tabindex="-1">核對工單差異</h4>
+              <p data-order-review-description></p>
+              <div data-order-review-fields></div>
+              <button class="btn primary" type="submit">套用至表單</button>
+            </form>
           </article>
         <div id="ordersPricingScreen" class="hidden">
           <article class="card">
@@ -282,18 +289,19 @@
         </header>
         <div class="split">
           <article class="card">
-            <h3>新增客戶</h3>
+            <h3 id="customerFormTitle">新增客戶</h3>
             <form id="customerForm" class="form-grid compact">
-              <label>客戶名稱<input id="customerName" /></label>
+              <label>客戶名稱<input id="customerName" required /></label>
               <label>統一編號<input id="customerTaxId" inputmode="numeric" maxlength="8" placeholder="8 碼統編" /></label>
-              <label>電話<input id="customerPhone" /></label>
-              <label>傳真<input id="customerFax" placeholder="例如：2223-4568" /></label>
+              <label>電話<input id="customerPhone" type="tel" /></label>
+              <label>傳真<input id="customerFax" type="tel" placeholder="例如：2223-4568" /></label>
               <label>地址<input id="customerAddress" /></label>
               <label>角色
                 <select id="customerRole"></select>
               </label>
               <p id="customerSmartHint" class="sub"></p>
-              <button class="btn primary" type="submit">新增客戶</button>
+              <button id="saveCustomerBtn" class="btn primary" type="submit">新增客戶</button>
+              <button id="cancelCustomerEditBtn" class="btn" type="button" hidden>取消編輯</button>
             </form>
           </article>
 
@@ -383,11 +391,12 @@
             <button class="btn" data-back>返回導航</button>
           </div>
         </header>
+        <p id="opsCountScope" class="sub"></p>
         <div class="kpi-grid">
           <div class="kpi"><span>待處理工單</span><strong id="opsPendingCount">0</strong></div>
           <div class="kpi"><span>逾期待處理</span><strong id="opsDelayedCount">0</strong></div>
           <div class="kpi"><span>資料待補</span><strong id="opsMissingDataCount">0</strong></div>
-          <div class="kpi"><span>今日完成</span><strong id="opsDoneTodayCount">0</strong></div>
+          <div class="kpi"><span>今日更新的已完成工單</span><strong id="opsDoneTodayCount">0</strong></div>
           <div class="kpi"><span>待確認金額</span><strong id="opsWaitingRevenue">NT$ 0</strong></div>
         </div>
         <div class="split">
@@ -986,15 +995,23 @@
             </form>
           </article>
           <article class="card settings-category-section" data-settings-section="maintenance" hidden>
-            <h3>系統維護</h3>
-            <p class="sub">備份會包含營運資料與設定，不包含登入密碼、財務密碼或伺服器金鑰。還原與清空都需要管理員確認。</p>
+            <h3>備份與還原</h3>
+            <p class="sub">備份包含營運資料與系統設定。帳號及密碼另行保存。</p>
+            <button class="btn" type="button" id="downloadBackupBtn">下載目前備份</button>
+            <h4>從備份檔還原</h4>
+            <label>選擇備份檔<input id="restoreBackupFile" type="file" accept="application/json,.json" /></label>
+            <p id="backupPreview" role="status" aria-live="polite">選擇檔案後可先核對備份日期與資料筆數。</p>
+            <button class="btn primary" type="button" id="restoreBackupBtn" disabled>確認還原備份</button>
+            <h4>還原前的復原檔</h4>
+            <p class="sub">每次還原前會自動保存當時的資料。可下載最近三次的復原檔。</p>
             <div class="actions">
-              <button class="btn primary" type="button" id="downloadBackupBtn">下載備份</button>
-              <label class="btn" for="restoreBackupFile">選擇備份檔</label>
-              <input id="restoreBackupFile" type="file" accept="application/json,.json" class="hidden" />
-              <button class="btn" type="button" id="restoreBackupBtn">還原備份</button>
-              <button class="btn danger" type="button" id="clearTestDataBtn">清空測試資料</button>
+              <button class="btn" type="button" id="refreshRestorePoints">查看復原檔</button>
+              <select id="restorePointSelect" aria-label="選擇還原前的復原檔" hidden></select>
+              <button class="btn" type="button" id="downloadRestorePoint" hidden>下載復原檔</button>
             </div>
+            <p id="restorePointStatus" class="sub" role="status"></p>
+            <hr />
+            <button class="btn danger" type="button" id="clearTestDataBtn">清空全部營運資料</button>
           </article>
         </div>
       </section>

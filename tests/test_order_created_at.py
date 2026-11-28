@@ -121,14 +121,14 @@ class PostgresCreatedAtTests(unittest.TestCase):
         self.addCleanup(cleanup)
         for obj, name, value in [
             (storage, 'DATABASE_URL', url), (storage, 'STORAGE_READY', True),
-            (records, 'RECORD_STORAGE_READY', True),
+            (records, 'RECORD_STORAGE_READY', False),
             (service, 'verify_session_token', lambda token: {'username': 'fixture', 'role': 'admin'}),
         ]:
             p = patch.object(obj, name, value); p.start(); self.addCleanup(p.stop)
         with storage.get_db_connection() as conn:
-            conn.execute('''CREATE TABLE app_records(entity TEXT NOT NULL, record_id TEXT NOT NULL,
-                data_json JSONB NOT NULL, updated_at BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                PRIMARY KEY(entity, record_id))''')
+            conn.execute('CREATE TABLE app_state(id INTEGER PRIMARY KEY, state_json JSONB NOT NULL, updated_at BIGINT NOT NULL)')
+            conn.execute('INSERT INTO app_state VALUES(1,%s,1)', (storage.Jsonb(storage.DEFAULT_APP_STATE),))
+        records.ensure_record_storage()
 
     def test_postgres_create_update_copy_move_and_restore(self):
         def save(rid, number, **changes):

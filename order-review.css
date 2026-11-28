@@ -1,0 +1,16 @@
+.order-review { margin-top: 1rem; }
+.order-review[hidden] { display: none; }
+.order-review h4 { margin: 0; }
+.order-review fieldset {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem;
+  margin: .75rem 0; padding: .65rem; border: 1px solid currentColor; border-radius: .65rem;
+  min-width: 0;
+}
+.order-review legend { font-weight: 700; padding: 0 .3rem; }
+.order-review label {
+  display: flex; align-items: center; gap: .45rem; min-height: 44px; padding: .3rem;
+  cursor: pointer; overflow-wrap: anywhere;
+}
+.order-review label:has(:checked) { outline: 2px solid currentColor; border-radius: .35rem; }
+.order-review input[type=radio] { width: 1.1rem; height: 1.1rem; min-height: 0; flex: none; }
+.order-review small { display: block; font-weight: 600; }

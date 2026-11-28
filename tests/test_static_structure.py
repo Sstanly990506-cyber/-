@@ -186,7 +186,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('initialPages', store)
         self.assertIn('loadEntityPagesInBackground(missingKeys)', store)
         self.assertIn('bootstrap: data.bootstrap', main)
-        self.assertIn('concurrency=2', store)
+        self.assertRegex(store, r'loadEntityPagesInBackground\(keys,\s*concurrency\s*=\s*2\)')
         self.assertNotIn('await Promise.all(keys.map', store)
 
     def test_login_submit_is_guarded_against_double_clicks(self):
@@ -259,12 +259,14 @@ class StaticStructureTests(unittest.TestCase):
 
     def test_order_pricing_helpers_are_split_out(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
-        ai_ui = (ROOT / 'js' / 'orders-ai.js').read_text(encoding='utf-8')
         pricing_ui = (ROOT / 'js' / 'orders-pricing.js').read_text(encoding='utf-8')
-        self.assertIn("from './orders-pricing.js'", orders)
-        self.assertIn('export function pricingTierLabel', pricing_ui)
-        self.assertIn('export function isCustomerTierPriceRule', pricing_ui)
-        self.assertLess(len(orders.splitlines()), 1095)
+        imported = re.search(r"import \{([^}]+)\} from '\./orders-pricing\.js(?:\?[^']*)?'", orders)
+        self.assertIsNotNone(imported)
+        for helper in ('formatRuleSize', 'pricingTierLabel', 'isCustomerTierPriceRule', 'isCustomerPricingConfigRule'):
+            with self.subTest(helper=helper):
+                self.assertIn(helper, imported.group(1))
+                self.assertIn(f'export function {helper}(', pricing_ui)
+                self.assertNotIn(f'function {helper}(', orders)
 
     def test_admin_security_forms_are_present(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
@@ -396,7 +398,8 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('openPriceRulesFromOrderBtn', view)
         self.assertIn('priceRuleCustomerMatches', view)
         self.assertNotIn('side-btn" type="button" data-order-screen="pricing"', view)
-        self.assertIn('data-order-screen="form">返回新增工單', view)
+        pricing_screen = view[view.index('id="ordersPricingScreen"'):view.index('id="customersView"')]
+        self.assertRegex(pricing_screen, r'<button[^>]*data-order-screen="form"[^>]*>返回[^<]*</button>')
         self.assertIn('id="priceRuleMatrix"', view)
         self.assertIn('data-price-tier="BIG"', view)
         self.assertIn('data-price-tier="REGULAR"', view)
@@ -502,8 +505,8 @@ class StaticStructureTests(unittest.TestCase):
         self.assertNotIn('data-label="客人"', render_block)
         self.assertNotIn('order-preview-customer', render_block)
         self.assertIn('colspan="5"', render_block)
-        self.assertIn('data-copy-order', orders)
-        self.assertIn('雙擊複製', orders)
+        self.assertIn('data-drag-order=', render_block)
+        self.assertIn('data-order-menu=', render_block)
         self.assertIn('data-quick-status="已送出"', orders)
         self.assertIn('data-quick-status="已完成"', orders)
         self.assertIn("settings.quickActions?.['已送出'] !== false", orders)
@@ -516,8 +519,9 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('#customersView table { min-width: 720px; }', styles)
         self.assertIn('@keyframes orderRowEnter', styles)
         self.assertIn('@keyframes orderRowComplete', styles)
-        self.assertIn('.orders-table { min-width: 560px; table-layout: fixed; }', styles)
-        self.assertIn('.orders-table thead { display: table-header-group; }', styles)
+        responsive = (ROOT / 'responsive.css').read_text(encoding='utf-8')
+        self.assertRegex(responsive, r'\.orders-table thead\s*\{[^}]*display:\s*none')
+        self.assertRegex(responsive, r'\.orders-table \.order-preview-row\s*\{[^}]*display:\s*grid')
         self.assertIn('const displayTotal=', store)
 
     def test_navigation_and_order_list_have_light_motion(self):
@@ -532,27 +536,16 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('prefers-reduced-motion: reduce', styles)
         self.assertIn('highlightedOrderId = order.id', orders)
         self.assertIn('is-just-completed', orders)
-        self.assertIn('pendingOrderMove = movement', orders)
-        self.assertIn('order-moving-up', orders)
-        self.assertIn('@keyframes orderMoveFromBelow', styles)
-        self.assertIn('@keyframes orderMoveFromAbove', styles)
+        responsive = (ROOT / 'responsive.css').read_text(encoding='utf-8')
+        self.assertIn('createOrderDragPreview(', orders)
+        self.assertIn('finished.preview.drop(', orders)
+        self.assertIn('.order-drag-preview.is-dropping', responsive)
+        self.assertRegex(responsive, r'(?s)@media \(prefers-reduced-motion: reduce\).*?\.order-drag-preview[^{}]*\{[^}]*transition:\s*none')
 
     def test_completing_an_order_opens_the_print_view(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
         self.assertIn("quickBtn.dataset.quickStatus === '已完成'", orders)
         self.assertIn('if (shouldPrint) openOrderExportWindowFromModule(order);', orders)
-
-    def test_orders_can_be_deleted_and_enter_moves_between_fields(self):
-        view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
-        orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
-        service = (ROOT / 'api' / 'service.py').read_text(encoding='utf-8')
-        self.assertIn('data-delete-order', orders)
-        self.assertIn('確定要刪除工單', orders)
-        self.assertIn('id="saveOrderBtn"', view)
-        self.assertIn('ORDER_ENTRY_FIELD_IDS', orders)
-        self.assertIn('bindOrderEnterNavigation', orders)
-        self.assertIn("event.key !== 'Enter'", orders)
-        self.assertIn('event.isComposing', orders)
 
     def test_order_size_notation_supports_tai_inches_and_configurable_presets(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
@@ -564,31 +557,29 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('parseSizeNotation', pricing)
         self.assertIn('台寸', pricing)
         self.assertIn('橘', pricing)
-        self.assertIn("from './size-notation.js'", orders)
+        self.assertRegex(orders, r"import \{ applySizeNotation \} from '\./size-notation\.js(?:\?[^']*)?'")
         self.assertIn('applySizeNotation', (ROOT / 'js' / 'size-notation.js').read_text(encoding='utf-8'))
         self.assertIn('sizeNotation:', orders)
         self.assertIn('settingsPricingSizePresets', settings)
 
     def test_order_preview_rows_open_for_edit(self):
-        view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
-        store = (ROOT / 'js' / 'store.js').read_text(encoding='utf-8')
-        self.assertIn('使用「上移／下移」調整順序', view)
-        self.assertIn("e.target.closest('[data-copy-order], [data-order-move], button') ? null", orders)
+        self.assertIn('tr.dataset.edit = order.id', orders)
         self.assertIn("e.target.closest('tr[data-edit]')", orders)
-        self.assertIn('openOrderForEdit(state, row.dataset.edit)', orders)
-        self.assertIn("sortOrder:o.sortOrder===null", store)
+        self.assertIn('scheduleRowEdit(row,', orders)
+        self.assertIn('openOrderForEdit(state, id)', orders)
 
-    def test_legacy_order_actions_are_no_longer_shown_in_preview(self):
+    def test_preview_actions_offer_move_and_menu(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
+        menu = (ROOT / 'js' / 'orders-delete-hold.js').read_text(encoding='utf-8')
         render_block = orders[orders.index('export function renderOrders'):orders.index('export function clearOrderForm')]
         self.assertNotIn('data-delete-order', render_block)
-        self.assertIn('data-order-move', render_block)
-        self.assertIn('data-copy-order', render_block)
-        self.assertIn('moveOrderByStep(state', orders)
-        self.assertIn('data-copy-order', orders)
-        self.assertIn("addEventListener('dblclick'", orders)
-        self.assertIn('copyOrderAsNew', orders)
+        self.assertNotIn('data-order-move', render_block)
+        self.assertIn('data-drag-order=', render_block)
+        self.assertIn('data-order-menu=', render_block)
+        self.assertIn("button[data-order-menu]", menu)
+        self.assertIn("remove.textContent = '刪除工單'", menu)
+        self.assertIn("cancel.textContent = '取消'", menu)
 
     def test_ai_order_recognition_fills_existing_form(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
@@ -649,7 +640,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn("addEventListener('blur', () => updateMissingCustomerPrompt", order_customers)
         self.assertIn('bindMissingCustomerEvents(state, saveState, renderAll)', orders)
         self.assertIn('.order-missing-customer', styles)
-        self.assertIn('autocomplete="off" placeholder="通常是工單最上方最大字的公司"', view)
+        self.assertRegex(view, r'<input(?=[^>]*id="billingCustomerInput")(?=[^>]*autocomplete="off")[^>]*>')
         self.assertNotIn('id="billingCustomerInput" list=', view)
         self.assertNotIn('id="upstreamInput" list=', view)
         self.assertNotIn('id="downstreamInput" list=', view)
@@ -673,9 +664,11 @@ class StaticStructureTests(unittest.TestCase):
     def test_orders_can_be_deleted_and_enter_moves_between_fields(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
-        service = (ROOT / 'api' / 'service.py').read_text(encoding='utf-8')
-        self.assertIn('data-delete-order', orders)
-        self.assertIn('確定要刪除工單', orders)
+        self.assertIn('bindOrderDeleteHold(orderBody', orders)
+        delete = orders[orders.index('function requestDeleteOrder('):orders.index('bindOrderDeleteHold(orderBody')]
+        self.assertIn('window.confirm(', delete)
+        self.assertIn('刪除此工單', delete)
+        self.assertLess(delete.index('window.confirm('), delete.index('state.orders.splice('))
         self.assertIn('id="saveOrderBtn"', view)
         self.assertIn('ORDER_ENTRY_FIELD_IDS', orders)
         self.assertIn('bindOrderEnterNavigation', orders)
@@ -683,20 +676,15 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('event.isComposing', orders)
 
     def test_orders_can_be_reordered_and_copied_as_new(self):
-        view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
         store = (ROOT / 'js' / 'store.js').read_text(encoding='utf-8')
-        self.assertIn('data-order-move', orders)
-        self.assertIn('moveOrderByStep(state', orders)
-        self.assertNotIn('data-order-drag-handle', orders)
-        self.assertIn('data-copy-order', orders)
-        self.assertIn("addEventListener('dblclick'", orders)
-        self.assertIn('copyOrderAsNew', orders)
-        self.assertIn("$('orderNumber').value = ''", orders)
-        self.assertIn("$('orderNumber')?.focus()", orders)
-        self.assertIn('使用「上移／下移」調整順序', view)
-        self.assertIn('autocomplete="off"', view)
-        self.assertIn("sortOrder:o.sortOrder===null", store)
+        self.assertIn('moveOrder(finished.id, finished.targetId, finished.after)', orders)
+        self.assertIn('sortOrder:normalizeSortOrder(o.sortOrder)', store)
+        self.assertIn('copyOrderAsNew(state, orderId)', orders)
+        copy = orders[orders.index('function copyOrderAsNew('):orders.index('function applyRecognizedOrder(')]
+        self.assertIn('clearOrderForm()', copy)
+        self.assertIn("$('orderNumber').value = ''", copy)
+        self.assertIn("$('orderNumber')?.focus()", copy)
 
     def test_ai_recognition_has_vercel_runtime_limits(self):
         vercel = (ROOT / 'vercel.json').read_text(encoding='utf-8')

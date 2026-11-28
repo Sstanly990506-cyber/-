@@ -1,8 +1,4 @@
 /* Shared data and controls, with layouts tuned for each screen size. */
-.orders-table th:nth-child(1), .orders-table td:nth-child(1) { width: 34%; }
-.orders-table th:nth-child(2), .orders-table td:nth-child(2) { width: 22%; }
-.orders-table th:nth-child(3), .orders-table td:nth-child(3) { width: 18%; }
-.orders-table th:nth-child(4), .orders-table td:nth-child(4) { width: 26%; }
 .orders-table td { overflow-wrap: anywhere; }
 .order-number-copy { cursor: pointer; }
 .form-grid > label { min-width: 0; }

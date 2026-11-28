@@ -1,5 +1,5 @@
-import { $, COMPANY_INFO, money, downloadCsv, getTodayText, escapeHtml } from './shared.js?v=20261116-settings-1';
-import { getOrderReceivableKey, isRecordDirty } from './store.js?v=20261117-order-drafts-1';
+import { $, COMPANY_INFO, money, downloadCsv, getTodayText, escapeHtml } from './shared.js?v=20261126-workflow-1';
+import { getOrderReceivableKey, isRecordDirty } from './store.js?v=20261126-workflow-1';
 import { toTaiInch } from './pricing.js';
 import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js';
 
@@ -524,9 +524,9 @@ function renderFinanceQuickActions(state, reportA) {
 
 
 function buildTodayAlerts(state, reportA) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayText();
   const unpaidToday = state.payables.filter((p) => (p.date || '').slice(0, 10) === today && Number(p.amount || 0) > Number(p.paid || 0));
-  const auditToday = state.audits.filter((a) => String(a.changedAt || '').includes(today));
+  const auditToday = state.audits.filter((a) => Number.isFinite(Date.parse(a.changedAt)) && getTodayText(new Date(a.changedAt)) === today);
   const dueLimit = new Date();
   dueLimit.setDate(dueLimit.getDate() + 1);
   const dueSoon = reportA.filter((r) => r.remain > 0 && r.date && new Date(r.date) <= dueLimit);

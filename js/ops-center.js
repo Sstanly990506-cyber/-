@@ -1,19 +1,17 @@
-import { $, money, escapeHtml } from './shared.js';
-
-function olderThan(dateText, days) {
-  if (!dateText) return false;
-  const date = new Date(dateText);
-  if (Number.isNaN(date.getTime())) return false;
-  return (Date.now() - date.getTime()) / 86400000 >= days;
-}
+import { $, daysSinceBusinessDate, getTodayText, money, escapeHtml } from './shared.js?v=20261126-workflow-1';
 
 export function renderOpsCenter(state) {
   const warningDays = Number(state.settings?.orderWarningDays || 3);
-  const pendingOrders = state.orders.filter((o) => !['已完成', '已取消'].includes(o.status || '未完成'));
-  const delayedOrders = pendingOrders.filter((order) => olderThan(order.orderDate, warningDays));
+  const pendingOrders = state.orders.filter((o) => !['已完成', '已送出', '已取消'].includes(o.status || '未完成'));
+  const today = getTodayText();
+  const delayedOrders = pendingOrders.filter(order => order.orderDate && daysSinceBusinessDate(order.orderDate, today) >= warningDays);
   const missingDataOrders = pendingOrders.filter((order) => !order.address || Number(order.totalPrice || 0) <= 0);
-  const today = new Date().toISOString().slice(0, 10);
-  const doneToday = state.orders.filter((o) => (o.updatedAt || '').includes(today) && (o.status || '') === '已完成');
+  const doneToday = state.orders.filter(order => {
+    if (order.status !== '已完成') return false;
+    const timestamp = order._updatedAt || Date.parse(order.updatedAt);
+    return Number.isFinite(timestamp) && getTodayText(timestamp) === today;
+  });
+  $('opsCountScope').textContent = `以下統計依目前已載入的 ${state.orders.length} 筆工單計算。`;
   const waitingRevenue = pendingOrders.reduce((sum, order) => sum + Number(order.totalPrice || 0), 0);
 
   if ($('opsPendingCount')) $('opsPendingCount').textContent = String(pendingOrders.length);

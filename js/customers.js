@@ -30,10 +30,10 @@ function fillCustomerForm(customer) {
 }
 
 function normalizePhone(phone = '') {
-  const digits = phone.replace(/\D/g, '');
-  const local = digits.startsWith('02') ? digits.slice(2) : digits;
-  if (local.length === 8) return `${local.slice(0, 4)}-${local.slice(4)}`;
-  return phone.trim();
+  const value = phone.trim();
+  if (/^02\d{8}$/.test(value)) return value.replace(/^(02)(\d{4})(\d{4})$/, '$1-$2-$3');
+  if (/^\d{8}$/.test(value)) return value.replace(/^(\d{4})(\d{4})$/, '$1-$2');
+  return value;
 }
 
 function normalizeTaxId(taxId = '') {
@@ -62,6 +62,10 @@ function updateCustomerSmartHint(state) {
   }
 
   const existed = state.customers.find((c) => (c.name || '').trim().toLowerCase() === name.toLowerCase());
+  if (existed && existed.id === $('customerForm').dataset.editingCustomerId) {
+    hint.textContent = '';
+    return;
+  }
   if (existed) {
     hint.textContent = `客戶「${name}」已存在（目前${existed.active === false ? '停用' : '啟用'}）。`;
     return;
@@ -144,10 +148,31 @@ export function renderCustomers(state) {
 }
 
 export function bindCustomerEvents(state, saveState, renderAll) {
-  $('customerForm')?.addEventListener('submit', (e) => {
+  const form = $('customerForm');
+  function setEditing(id = '') {
+    if (id) form.dataset.editingCustomerId = id;
+    else delete form.dataset.editingCustomerId;
+    $('customerFormTitle').textContent = id ? '編輯客戶' : '新增客戶';
+    $('saveCustomerBtn').textContent = id ? '儲存修改' : '新增客戶';
+    $('cancelCustomerEditBtn').hidden = !id;
+  }
+  function clearForm() {
+    form.reset();
+    setEditing();
+    renderCustomerRoleOptions(state);
+    updateCustomerSmartHint(state);
+  }
+  $('cancelCustomerEditBtn')?.addEventListener('click', clearForm);
+  let previousAccountId = state.accountId;
+  window.addEventListener('app:auth-changed', () => {
+    if (state.accountId !== previousAccountId && $('customerForm')) clearForm();
+    previousAccountId = state.accountId;
+  });
+  form?.addEventListener('submit', (e) => {
     e.preventDefault();
     const editingId = e.target.dataset.editingCustomerId || '';
-    const name = $('customerName').value.trim() || '未命名客戶';
+    const name = $('customerName').value.trim();
+    if (!name) { $('customerName').focus(); return alert('請輸入客戶名稱。'); }
     const role = $('customerRole').value || getCustomerRoles(state)[0];
     const taxId = normalizeTaxId($('customerTaxId')?.value.trim() || '');
     const phone = normalizePhone($('customerPhone').value.trim());
@@ -157,7 +182,8 @@ export function bindCustomerEvents(state, saveState, renderAll) {
 
     const duplicate = state.customers.find((c) => c.id !== editingId && (c.name || '').trim().toLowerCase() === name.toLowerCase());
     if (duplicate) {
-      if (duplicate.active === false) {
+      if (!editingId && duplicate.active === false) {
+        if (!window.confirm(`客戶「${name}」已停用。確定要重新啟用，並套用這次填寫的資料嗎？`)) return;
         duplicate.active = true;
         duplicate.role = role || duplicate.role;
         duplicate.taxId = taxId || duplicate.taxId;
@@ -165,8 +191,7 @@ export function bindCustomerEvents(state, saveState, renderAll) {
         duplicate.fax = fax || duplicate.fax;
         duplicate.address = address || duplicate.address;
         saveState();
-        e.target.reset();
-        updateCustomerSmartHint(state);
+        clearForm();
         renderAll();
         return alert(`已重新啟用既有客戶：${name}`);
       }
@@ -175,21 +200,18 @@ export function bindCustomerEvents(state, saveState, renderAll) {
 
     if (editingId) {
       const target = state.customers.find((c) => c.id === editingId);
-      if (!target) return;
+      if (!target) return alert('目前列表已找不到這位客戶，請先確認搜尋條件或重新載入，再編輯資料。');
       target.name = name;
       target.role = role;
       target.taxId = taxId;
       target.phone = phone;
       target.fax = fax;
       target.address = address;
-      delete e.target.dataset.editingCustomerId;
     } else {
       state.customers.push({ id: crypto.randomUUID(), name, role, taxId, phone, fax, address, active: true });
     }
     saveState();
-    e.target.reset();
-    renderCustomerRoleOptions(state);
-    updateCustomerSmartHint(state);
+    clearForm();
     renderAll();
   });
 
@@ -201,8 +223,9 @@ export function bindCustomerEvents(state, saveState, renderAll) {
     if (editBtn) {
       const customer = state.customers.find((c) => c.id === editBtn.dataset.editCustomer);
       if (!customer) return;
-      $('customerForm').dataset.editingCustomerId = customer.id;
+      setEditing(customer.id);
       fillCustomerForm(customer);
+      $('customerName').focus();
       updateCustomerSmartHint(state);
       return;
     }

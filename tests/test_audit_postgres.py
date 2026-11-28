@@ -25,14 +25,14 @@ class PostgresAuditTests(unittest.TestCase):
         self.addCleanup(cleanup)
         for target, name, value in (
             (storage,'DATABASE_URL',self.url), (storage,'STORAGE_READY',True),
-            (records,'RECORD_STORAGE_READY',True),
+            (records,'RECORD_STORAGE_READY',False),
             (service,'verify_session_token',lambda token: {'username':'fixture','role':'admin'}),
         ):
             p=patch.object(target,name,value);p.start();self.addCleanup(p.stop)
         with storage.get_db_connection() as conn:
-            conn.execute('''CREATE TABLE app_records(entity TEXT NOT NULL,record_id TEXT NOT NULL,data_json JSONB NOT NULL,updated_at BIGINT NOT NULL,deleted BOOLEAN NOT NULL DEFAULT FALSE,PRIMARY KEY(entity,record_id))''')
             conn.execute('CREATE TABLE app_state(id INTEGER PRIMARY KEY,state_json JSONB NOT NULL,updated_at BIGINT NOT NULL)')
             conn.execute('INSERT INTO app_state VALUES(1,%s,1)',(storage.Jsonb({'settings':{'appTitle':'Original'}}),))
+        records.ensure_record_storage()
 
     def save(self, rid, number='WO-1', **changes):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
@@ -70,8 +70,13 @@ class PostgresAuditTests(unittest.TestCase):
         with storage.get_db_connection() as conn:conn.execute("ALTER TABLE app_records ADD CONSTRAINT fixture_failure CHECK(record_id <> 'fail')")
         with self.assertRaises(storage.PsycopgError):records.restore_records(broken,{'settings':{'appTitle':'Bad'}})
         self.assertEqual(records.export_records(),backup)
+        self.assertEqual(service.restore_points_payload('fixture')['points'], [])
         self.assertEqual(storage.read_state()['settings']['appTitle'],'Original')
-        records.restore_records(backup,{'settings':{'appTitle':'Restored'}})
+        result = records.restore_records(backup,{'settings':{'appTitle':'Restored'}})
+        point = service.restore_points_payload('fixture', result['restorePointId'])['backup']
+        self.assertEqual(point['settings']['appTitle'], 'Original')
+        self.assertEqual(point['records'], backup)
+        self.assertEqual(service.restore_points_payload('fixture')['points'][0]['id'], result['restorePointId'])
         self.assertEqual(storage.read_state()['settings']['appTitle'],'Restored')
 
     def test_dashboard_sql_counts_all_pages_and_only_unlocked_finance(self):

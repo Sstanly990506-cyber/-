@@ -1,7 +1,7 @@
-import { $, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261116-settings-1';
+import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
 import { initializePresence } from './presence.js?v=20261023-collaboration-1';
-import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261116-settings-1';
+import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261126-workflow-1';
 import {
   state,
   configureStore,
@@ -13,21 +13,21 @@ import {
   setAuthToken,
   getIntegrityReport,
   appendSystemEvent,
-} from './store.js?v=20261117-order-drafts-1';
-import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261023-collaboration-1';
-import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange } from './orders.js?v=20261117-order-drafts-1';
-import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261117-order-drafts-1';
-import { renderFinance, bindFinanceEvents } from './finance.js?v=20261117-order-drafts-1';
+} from './store.js?v=20261126-workflow-1';
+import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261126-workflow-1';
+import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange } from './orders.js?v=20261126-workflow-1';
+import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261126-workflow-1';
+import { renderFinance, bindFinanceEvents } from './finance.js?v=20261126-workflow-1';
 import { renderAudits, bindAuditEvents } from './audit.js?v=20261003-system-audit-1';
 import { renderTrips, bindTripEvents } from './trips.js?v=20261015-audit-fixes-1';
-import { renderOpsCenter, bindOpsCenterEvents } from './ops-center.js?v=20260714-trip-route-text-1';
+import { renderOpsCenter, bindOpsCenterEvents } from './ops-center.js?v=20261126-workflow-1';
 import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261015-audit-fixes-1';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261117-order-drafts-1';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261126-workflow-1';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261117-order-drafts-1';
-import { initializeLocalAi } from './local-ai.js?v=20261117-order-drafts-1';
+const APP_BUILD = '20261126-workflow-1';
+import { initializeLocalAi } from './local-ai.js?v=20261126-workflow-1';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;
 let internalViewsMounted = true;
@@ -163,8 +163,8 @@ function enterAuthenticatedSession(account, token, bootstrap) {
   state.userRole = account.role || 'viewer';
   state.allowedViews = Array.isArray(account.allowedViews) ? account.allowedViews : null;
   setAuthToken(token, account.id);
-  if (bootstrap) hydrateBootstrap(bootstrap, '登入預載');
   mountInternalViews();
+  if (bootstrap) hydrateBootstrap(bootstrap, '登入預載', false);
   const prefix = state.settings?.welcomePrefix || '你好';
   $('welcomeText').textContent = `${prefix}，${state.user}（${state.userRole}）`;
   const landing = state.settings?.defaultLandingView || 'dashboardView';
@@ -295,35 +295,28 @@ async function startAuthenticatedSync() {
   await pullServerState();
 }
 
-function daysFrom(dateText) {
-  if (!dateText) return 0;
-  const d = new Date(dateText);
-  if (Number.isNaN(d.getTime())) return 0;
-  return Math.floor((Date.now() - d.getTime()) / 86400000);
-}
-
 function buildSystemAlerts() {
   const alerts = [];
-  const openOrders = state.orders.filter((o) => !['已完成', '已取消'].includes(o.status || '未完成'));
+  const openOrders = state.orders.filter((o) => !['已完成', '已送出', '已取消'].includes(o.status || '未完成'));
 
   const orderWarningDays = Number(state.settings?.orderWarningDays || 3);
   const receivableOverdueDays = Number(state.settings?.receivableOverdueDays || 30);
   const payableWarningDays = Number(state.settings?.payableWarningDays || 14);
 
-  openOrders.filter((o) => daysFrom(o.orderDate) >= orderWarningDays).slice(0, 5)
-    .forEach((o) => alerts.push({ level: 'warning', module: '工單', text: `工單 ${o.orderNumber || '-'} 已待處理 ${daysFrom(o.orderDate)} 天（門檻 ${orderWarningDays} 天）` }));
+  openOrders.filter((o) => daysSinceBusinessDate(o.orderDate) >= orderWarningDays).slice(0, 5)
+    .forEach((o) => alerts.push({ level: 'warning', module: '工單', text: `工單 ${o.orderNumber || '-'} 已超過交貨日期 ${daysSinceBusinessDate(o.orderDate)} 天（門檻 ${orderWarningDays} 天）` }));
 
   openOrders.filter((o) => !o.address || Number(o.totalPrice || 0) <= 0).slice(0, 5)
     .forEach((o) => alerts.push({ level: 'info', module: '工單', text: `工單 ${o.orderNumber || '-'} 建議補齊${!o.address ? '地址' : ''}${!o.address && Number(o.totalPrice || 0) <= 0 ? '、' : ''}${Number(o.totalPrice || 0) <= 0 ? '總價' : ''}` }));
 
   state.receivables
     .map((r) => ({ ...r, remain: Math.max(0, Number(r.amount || 0) - Number(r.received || 0)) }))
-    .filter((r) => r.remain > 0 && daysFrom(r.date) >= receivableOverdueDays).slice(0, 5)
-    .forEach((r) => alerts.push({ level: 'critical', module: '財經', text: `應收逾期 ${daysFrom(r.date)} 天：${r.customer || '-'} / ${r.orderNumber || '-'} / 未收 ${r.remain.toLocaleString()}` }));
+    .filter((r) => r.remain > 0 && daysSinceBusinessDate(r.date) >= receivableOverdueDays).slice(0, 5)
+    .forEach((r) => alerts.push({ level: 'critical', module: '財經', text: `應收逾期 ${daysSinceBusinessDate(r.date)} 天：${r.customer || '-'} / ${r.orderNumber || '-'} / 未收 ${r.remain.toLocaleString()}` }));
 
   state.payables
     .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }))
-    .filter((p) => p.unpaid > 0 && daysFrom(p.date) >= payableWarningDays).slice(0, 5)
+    .filter((p) => p.unpaid > 0 && daysSinceBusinessDate(p.date) >= payableWarningDays).slice(0, 5)
     .forEach((p) => alerts.push({ level: 'warning', module: '財經', text: `應付待付款：${p.vendor || '-'} / ${p.item || '-'} / 未付 ${p.unpaid.toLocaleString()}` }));
 
   const inactiveNames = new Set(state.customers.filter((c) => c.active === false).map((c) => (c.name || '').trim()));
@@ -335,8 +328,8 @@ function buildSystemAlerts() {
   const inventoryWarnings = state.inventoryItems.filter((item) => Number(item.stock || 0) <= Number(item.safetyStock || 0));
   inventoryWarnings.slice(0, 5).forEach((item) => alerts.push({ level: 'warning', module: '庫存', text: `${item.material || '-'} 庫存偏低：${item.stock || 0} / 安全量 ${item.safetyStock || 0}` }));
 
-  const today = new Date().toISOString().slice(0, 10);
-  const priceChangesToday = state.audits.filter((a) => a.field === '總價' && String(a.changedAt || '').includes(today));
+  const today = getTodayText();
+  const priceChangesToday = state.audits.filter((a) => a.field === '總價' && Number.isFinite(Date.parse(a.changedAt)) && getTodayText(new Date(a.changedAt)) === today);
   if (priceChangesToday.length >= 3) alerts.push({ level: 'critical', module: '稽核', text: `今日總價異動 ${priceChangesToday.length} 筆` });
 
   const integrity = getIntegrityReport();
@@ -397,14 +390,19 @@ function renderDashboard() {
     }
   });
 
-  applyRoleUi();
 }
+
+let appliedUiSettings = '';
 
 function renderAll() {
   if (!state.user) return;
   mountInternalViews();
-  applyUiSettings(state);
-  applyRoleUi();
+  const uiSettings = JSON.stringify([state.user, state.userRole, state.allowedViews, state.settings]);
+  if (appliedUiSettings !== uiSettings) {
+    applyUiSettings(state);
+    applyRoleUi();
+    appliedUiSettings = uiSettings;
+  }
   if (activeViewId && activeViewId !== 'loginView' && !hasViewPermission(activeViewId)) {
     views.forEach((viewId) => $(viewId)?.classList.add('hidden'));
     $('dashboardView')?.classList.remove('hidden');
@@ -668,17 +666,6 @@ window.addEventListener('app:finance-locked', () => {
   if (state.user) showView('dashboardView');
 });
 
-function bootstrapFailed(err) {
-  console.error(err);
-  const message = `系統初始化失敗：${err?.message || err}`;
-  console.error(message);
-  $('loginForm')?.addEventListener('submit', (e) => {
-    if (window.__appBootstrapped) return;
-    e.preventDefault();
-    alert(`${message}\n請先按 Ctrl + F5 強制重新整理；若仍失敗，再檢查 /api/health。`);
-  });
-}
-
 try {
   initializeLocalAi({
     onDemoLogin: async ({ account, token, bootstrap }) => {
@@ -697,6 +684,9 @@ try {
   });
   configureStore({
     refreshFn: renderAll, syncUiFn: applySyncUi,
+    initialPageFn: (key) => {
+      if (key === 'orders' && activeViewId === 'ordersView' && state.orderScreen === 'list') renderAll();
+    },
     dashboardRefreshFn: () => { if (activeViewId === 'dashboardView') renderDashboard(); },
   });
   initializePresence({state,getView:()=>activeViewId});
@@ -723,6 +713,7 @@ try {
   window.__appBootstrapped = true;
   unmountInternalViews();
   showView('loginView');
+  setLoginBusy(false);
   restoreRememberedSession();
 
   setInterval(() => {
@@ -730,5 +721,5 @@ try {
   }, 60000);
 } catch (err) {
   window.__appBootstrapped = false;
-  bootstrapFailed(err);
+  throw err;
 }

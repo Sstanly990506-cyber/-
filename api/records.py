@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from threading import Lock
 
-from api import storage
+from api import backup_archive, storage
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -56,6 +56,7 @@ def ensure_record_storage():
                         entity TEXT NOT NULL, record_id TEXT NOT NULL, data_json JSONB NOT NULL,
                         updated_at BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
                         PRIMARY KEY (entity, record_id))''')
+                    backup_archive.ensure_table(cur)
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_updated_idx ON app_records(entity, updated_at)')
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_deleted_idx ON app_records(entity, deleted)')
                 conn.commit()
@@ -252,6 +253,10 @@ class RecordConflict(ValueError):
     """The caller's snapshot is no longer current."""
 
 
+class DuplicateOrderNumber(RecordConflict):
+    """A different order already uses this visible order number."""
+
+
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
@@ -273,13 +278,15 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             tick = max(tick, actual + 1)
         if unique_orders:
             for entity, record_id, data in prepared:
+                if entity == 'orders' and (current.get((entity, record_id)) or {}).get('deleted'):
+                    raise RecordConflict('這張工單已刪除，請保留草稿並核對工單。')
                 number = str(data.get('orderNumber') or '').strip()
                 if entity != 'orders' or not number:
                     continue
                 if any(e == 'orders' and rid != record_id and not row.get('deleted')
                        and str(row['data'].get('orderNumber') or '').strip() == number
                        for (e, rid), row in current.items()):
-                    raise RecordConflict(f'工單編號已存在：{number}，請使用其他編號。')
+                    raise DuplicateOrderNumber(f'工單編號已存在：{number}，請使用其他編號。')
 
     if storage.DATABASE_URL:
         with storage.get_db_connection() as conn:
@@ -458,11 +465,14 @@ def export_records(entities=None):
 
 
 def validate_backup_records(records_by_entity):
-    if not isinstance(records_by_entity, dict) or set(ENTITY_FIELDS) - set(records_by_entity):
+    # These two categories were added after version 1 backups first shipped.
+    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations'}
+    if not isinstance(records_by_entity, dict) or not required.issubset(records_by_entity):
         raise ValueError('備份缺少資料分類，請使用完整匯出的備份檔。')
+    if set(records_by_entity) - set(ENTITY_FIELDS):
+        raise ValueError('此備份含有無法辨識的資料分類。')
     prepared = []
-    for entity in ENTITY_FIELDS:
-        rows = records_by_entity[entity]
+    for entity, rows in records_by_entity.items():
         if not isinstance(rows, list):
             raise ValueError(f'備份的 {entity} 格式錯誤，未還原任何資料。')
         seen = set()
@@ -480,12 +490,38 @@ def validate_backup_records(records_by_entity):
     return prepared
 
 
-def restore_records(records_by_entity, state_updates=None):
+def _snapshot_postgres(cur, state):
+    rows = {name: [] for name in ENTITY_FIELDS}
+    cur.execute('SELECT entity,record_id,data_json FROM app_records WHERE deleted=FALSE ORDER BY entity,record_id')
+    for row in cur.fetchall():
+        if row['entity'] in rows:
+            rows[row['entity']].append({**row['data_json'], 'id': row['record_id']})
+    return backup_archive.make_backup(state, rows, _now())
+
+
+def _snapshot_local(records, state):
+    rows = {name: [{**value['data'], 'id': record_id} for record_id, value in records.get(name, {}).items()
+                   if not value.get('deleted')] for name in ENTITY_FIELDS}
+    return backup_archive.make_backup(state, rows, _now())
+
+
+def export_backup():
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_db_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+            cur.execute('SELECT state_json FROM app_state WHERE id=1')
+            return _snapshot_postgres(cur, cur.fetchone()['state_json'])
+    with RECORDS_LOCK, storage.LOCAL_FILE_LOCK:
+        return _snapshot_local(_load_local(), storage.load_local_state_file())
+
+
+def restore_records(records_by_entity, state_updates=None, request_id=None):
     ensure_record_storage()
     prepared = validate_backup_records(records_by_entity)
     if state_updates is not None:
         json.dumps(state_updates, allow_nan=False)
-    selected = list(ENTITY_FIELDS.keys())
+    selected = list(records_by_entity)
     restored = {entity: 0 for entity in selected}
     tick = _now()
     if storage.DATABASE_URL:
@@ -495,6 +531,9 @@ def restore_records(records_by_entity, state_updates=None):
                     cur.execute('LOCK TABLE app_records IN SHARE ROW EXCLUSIVE MODE')
                     cur.execute('SELECT MAX(updated_at) AS latest FROM app_records')
                     tick = max(tick, int((cur.fetchone() or {}).get('latest') or 0) + 1)
+                    cur.execute('SELECT state_json, updated_at FROM app_state WHERE id=1 FOR UPDATE')
+                    previous = cur.fetchone()
+                    point_id = backup_archive.save(_snapshot_postgres(cur, previous['state_json']), cur, request_id)
                     cur.execute('SELECT entity, record_id FROM app_records WHERE entity = ANY(%s)', (selected,))
                     for row in cur.fetchall():
                         tick += 1
@@ -507,8 +546,6 @@ def restore_records(records_by_entity, state_updates=None):
                             (entity, record_id, storage.Jsonb(payload), tick))
                         restored[entity] += 1
                     if state_updates is not None:
-                        cur.execute('SELECT state_json, updated_at FROM app_state WHERE id=1 FOR UPDATE')
-                        previous = cur.fetchone()
                         state_tick = max(tick, int(previous['updated_at']) + 1)
                         payload = {**previous['state_json'], **state_updates, 'syncTick': state_tick}
                         cur.execute('UPDATE app_state SET state_json=%s, updated_at=%s WHERE id=1', (storage.Jsonb(payload), state_tick))
@@ -516,6 +553,8 @@ def restore_records(records_by_entity, state_updates=None):
         with RECORDS_LOCK, storage.LOCAL_FILE_LOCK:
             records = _load_local()
             tick = max([tick, *(int(row.get('updatedAt') or 0) + 1 for rows in records.values() for row in rows.values())])
+            previous = storage.load_local_state_file()
+            backup = _snapshot_local(records, previous)
             for entity in selected:
                 for row in records.setdefault(entity, {}).values():
                     tick += 1
@@ -524,11 +563,11 @@ def restore_records(records_by_entity, state_updates=None):
                 tick += 1
                 records[entity][record_id] = {'data': payload, 'deleted': False, 'updatedAt': tick}
                 restored[entity] += 1
-            paths = [RECORDS_PATH] + ([storage.LOCAL_STATE_PATH] if state_updates is not None else [])
+            paths = [backup_archive.archive_path(), RECORDS_PATH] + ([storage.LOCAL_STATE_PATH] if state_updates is not None else [])
             originals = {path: path.read_bytes() if path.exists() else None for path in paths}
             try:
+                point_id = backup_archive.save(backup, request_id=request_id)
                 if state_updates is not None:
-                    previous = storage.load_local_state_file()
                     state_tick = max(tick, int(previous.get('syncTick') or 0) + 1)
                     storage.write_local_state_file({**previous, **state_updates, 'syncTick': state_tick, 'serverUpdatedAt': state_tick})
                 _write_local(records)
@@ -539,7 +578,7 @@ def restore_records(records_by_entity, state_updates=None):
                     else:
                         path.write_bytes(content)
                 raise
-    return {'ok': True, 'restored': restored, 'updatedAt': tick}
+    return {'ok': True, 'restored': restored, 'updatedAt': tick, 'restorePointId': point_id}
 
 
 def changes_since(since, limit=1000):
@@ -572,7 +611,7 @@ def report_summary():
     inventory = list_records('inventory', 1, 500)['items']
     return {'ok': True, 'summary': {
         'ordersLoaded': len(orders),
-        'pendingOrders': sum(1 for row in orders if row.get('status') != '已完成'),
+        'pendingOrders': sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),
         'receivableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('received') or 0)) for row in receivables),
         'payableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('paid') or 0)) for row in payables),
         'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),

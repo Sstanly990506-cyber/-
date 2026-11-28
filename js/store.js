@@ -1,4 +1,4 @@
-import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261116-settings-1';
+import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261126-workflow-1';
 
 const ENTITY_MAP = {
   customers:'customers',
@@ -86,6 +86,7 @@ export const state = {
 };
 
 let onRefresh = () => {};
+let onInitialPage = () => {};
 let onSyncUi = () => {};
 let onDashboardRefresh = () => {};
 let syncTimer = null;
@@ -123,6 +124,7 @@ async function jsonRequest(url, options = {}) {
     if (data?.financeLocked && requestVersion === sessionVersion) { state.financeUntil = 0; window.dispatchEvent(new Event('app:finance-locked')); }
     const error = new Error(data?.error || `HTTP ${res.status}`);
     error.conflict = !!data?.conflict;
+    error.duplicateOrderNumber = res.status === 409 && data?.duplicateOrderNumber === true;
     error.httpStatus = res.status;
     throw error;
   }
@@ -331,7 +333,8 @@ function refreshDashboardInBackground() {
   });
 }
 
-export function configureStore({ refreshFn, syncUiFn, dashboardRefreshFn = () => {} }) {
+export function configureStore({ refreshFn, syncUiFn, dashboardRefreshFn = () => {}, initialPageFn = () => {} }) {
+  onInitialPage = initialPageFn;
   onRefresh = refreshFn;
   onSyncUi = syncUiFn;
   onDashboardRefresh = dashboardRefreshFn;
@@ -344,9 +347,9 @@ export function initializeStore() {
     state.settings = getDefaultSettings();
   }
 
-  const now = new Date();
-  state.reportRange.start = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-  state.reportRange.end = now.toISOString().slice(0, 10);
+  const today = getTodayText();
+  state.reportRange.start = today.slice(0, 8) + '01';
+  state.reportRange.end = today;
   setUi('已儲存', '等待登入');
 }
 
@@ -443,7 +446,8 @@ function bindServerSearch() {
   }
 }
 
-async function loadEntityPagesInBackground(keys,concurrency=2) {
+async function loadEntityPagesInBackground(keys, concurrency = 2) {
+  let complete = true;
   let cursor = 0;
   const version = sessionVersion;
 
@@ -453,13 +457,19 @@ async function loadEntityPagesInBackground(keys,concurrency=2) {
       cursor += 1;
       try {
         await loadEntityPage(key, 1, '', false);
+        if (version === sessionVersion && state.pagination[key]) {
+          onInitialPage(key);
+          if (PAGER_ANCHORS[key]) renderPager(key, PAGER_ANCHORS[key]);
+        }
       } catch (err) {
+        complete = false;
         console.warn(`背景載入 ${key} 失敗`, err);
       }
     }
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, keys.length) }, worker));
+  return complete;
 }
 
 function applyInitialPages(initialPages = {}) {
@@ -485,7 +495,7 @@ function dataKeysForAccount() {
   return ROLE_KEYS[state.userRole] || [];
 }
 
-export function hydrateBootstrap(base = {}, source = '登入預載') {
+export function hydrateBootstrap(base = {}, source = '登入預載', refreshUi = true) {
   state.settingsVersion = base.settingsVersion ?? null;
   state.dashboardSummary = base.dashboardSummary || null;
   state.glossOptions = base.glossOptions || ['PVA光', 'PVB光/油', '耐磨', '壓光', '其他'];
@@ -497,7 +507,8 @@ export function hydrateBootstrap(base = {}, source = '登入預載') {
   applyInitialPages(base.initialPages || {});
   normalizeStateData();
   for (const entity of Object.keys(base.initialPages || {})) snapshot(REVERSE_ENTITY[entity] || entity);
-  refresh();
+  if (refreshUi) refresh();
+  else queueMicrotask(renderAllPagers);
   bindServerSearch();
 
   const loadedKeys = new Set(
@@ -507,11 +518,12 @@ export function hydrateBootstrap(base = {}, source = '登入預載') {
   if (missingKeys.length) {
     const version = sessionVersion;
     setUi('載入中', '背景資料', false);
-    loadEntityPagesInBackground(missingKeys).then(() => {
+    loadEntityPagesInBackground(missingKeys).then((complete) => {
       if (version !== sessionVersion) return;
       normalizeStateData();
       refresh();
-      setUi('已儲存', '分頁資料庫');
+      if (complete) setIdleSyncUi('分頁資料庫');
+      else setUi('部分資料未載入', '請檢查連線後重新整理', false);
     });
   } else {
     setUi('已儲存', source);
@@ -648,7 +660,7 @@ function canSaveOrders() {
 const orderSavesInFlight = new Set();
 const ORDER_SAVE_TIMEOUT_MS = 20000;
 
-async function requestOrderWithTimeout(url, options) {
+async function requestOrderWithTimeout(url, options, timeoutMessage = '工單儲存逾時，請先核對結果。') {
   const controller = new AbortController();
   let timer;
   try {
@@ -657,7 +669,7 @@ async function requestOrderWithTimeout(url, options) {
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           controller.abort();
-          reject(new Error('工單儲存逾時，請先核對結果。'));
+          reject(new Error(timeoutMessage));
         }, ORDER_SAVE_TIMEOUT_MS);
       }),
     ]);
@@ -666,7 +678,7 @@ async function requestOrderWithTimeout(url, options) {
   }
 }
 
-function recordOrderConfirmation(row) {
+function updateOrderSnapshot(row) {
   const incoming = normalizeOrder(row);
   const id = incoming.id;
   snapshots.orders ||= new Map();
@@ -686,6 +698,10 @@ function recordOrderConfirmation(row) {
   snapshots.orders.set(id, JSON.stringify(incoming));
   if (index >= 0) state.orders[index] = merged;
   else state.orders.unshift(merged);
+}
+
+function recordOrderConfirmation(row) {
+  updateOrderSnapshot(row);
   refresh();
   setIdleSyncUi('工單已確認');
   refreshDashboardInBackground();
@@ -713,6 +729,9 @@ export function saveOrderConfirmed(payload, expectedVersion) {
     const sent = cleanRecord(order);
     delete sent.createdAt;
     delete sent._expectedVersion;
+    // Form edits never update a saved order's position, even for an unranked
+    // legacy row. The reorder endpoint owns changes to existing positions.
+    if (expected > 0) delete sent.sortOrder;
     setUi('儲存中', '工單', false);
     let result;
     try {
@@ -739,27 +758,62 @@ export function saveOrderConfirmed(payload, expectedVersion) {
   return operation.finally(() => orderSavesInFlight.delete(saveKey));
 }
 
-// Explicit, read-only reconciliation; a missing or different record is never
-// retried automatically and must be reviewed by the user.
-export async function verifyOrderSave(payload, expectedVersion) {
+const orderReviews = new WeakMap();
+
+export async function readOrderForReview(id) {
   const version = sessionVersion;
   if (!canSaveOrders()) throw new Error('請先登入有工單權限的帳號。');
-  if (!payload?.id || !Number.isSafeInteger(Number(expectedVersion)) || Number(expectedVersion) < 0) throw new Error('工單資料或版本不完整。');
-  let missing = false;
-  const result = await jsonRequest(`/api/data/orders/${encodeURIComponent(payload.id)}`, { headers: headers(), cache: 'no-store' }).catch(error => {
-    if (error.httpStatus === 404) { missing = true; return null; }
+  if (!id) throw new Error('缺少工單資料，請重新核對。');
+  const wasListed = snapshots.orders?.has(id);
+  let result;
+  try {
+    result = await requestOrderWithTimeout(`/api/data/orders/${encodeURIComponent(id)}`,
+      { headers: headers(), cache: 'no-store' }, '讀取工單逾時，請再核對一次。');
+  } catch (error) {
+    if (version !== sessionVersion) throw new Error('登入已變更，請重新核對。');
+    if (error.httpStatus === 404) return null;
     throw error;
-  });
-  if (version !== sessionVersion) throw new Error('登入已變更，請重新核對。');
-  if (missing) return { status: 'missing' };
+  }
+  if (version !== sessionVersion || !canSaveOrders()) throw new Error('登入或工單權限已變更，請重新核對。');
   const item = result?.item;
-  if (!result?.ok || !item) throw new Error('無法確認伺服器回覆。');
-  if (item.id !== payload.id || !Number.isSafeInteger(item._updatedAt)) throw new Error('無法確認伺服器回覆。');
+  if (!result?.ok || item?.id !== id || !Number.isSafeInteger(item._updatedAt) || item._updatedAt <= 0) {
+    throw new Error('無法確認伺服器回覆。');
+  }
+  orderReviews.set(item, { version, original: JSON.stringify(item), wasListed });
+  return item;
+}
+
+function canApplyReview(item) {
+  const review = orderReviews.get(item);
+  if (!review || review.version !== sessionVersion || !canSaveOrders() || review.original !== JSON.stringify(item)) return false;
+  const baseline = JSON.parse(snapshots.orders?.get(item.id) || 'null');
+  const live = state.orders.find(row => row.id === item.id);
+  if (!baseline) return !live && !review.wasListed;
+  return live && !isRecordDirty('orders', live) && baseline._updatedAt <= item._updatedAt;
+}
+
+// Adopt only the server row actually displayed for comparison. Local form
+// values remain outside shared state until the next conditional PUT succeeds.
+export function acceptReviewedOrder(item) {
+  if (!canApplyReview(item)) {
+    const error = new Error('核對期間工單或登入狀態已變更，請重新比對。');
+    error.conflict = true;
+    throw error;
+  }
+  updateOrderSnapshot(item);
+  return item._updatedAt;
+}
+
+export async function verifyOrderSave(payload, expectedVersion) {
+  const version = sessionVersion;
+  if (!payload?.id || !Number.isSafeInteger(Number(expectedVersion)) || Number(expectedVersion) < 0) throw new Error('工單資料或版本不完整。');
+  const item = await readOrderForReview(payload.id);
+  if (version !== sessionVersion) throw new Error('登入已變更，請重新核對。');
+  if (!item) return { status: 'missing' };
   const ignored = new Set(['_updatedAt', '_expectedVersion', 'createdAt', 'sortOrder', 'updatedAt']);
   const matches = Object.keys(payload).filter(key => !ignored.has(key)).every(key => JSON.stringify(item[key]) === JSON.stringify(payload[key]));
   if (matches && item._updatedAt > Number(expectedVersion)) {
-    const live = state.orders.find(row => row.id === payload.id);
-    if (live && isRecordDirty('orders', live)) return { status: 'different', item };
+    if (!canApplyReview(item)) return { status: 'different', item };
     recordOrderConfirmation(item);
     return { status: 'saved', item };
   }

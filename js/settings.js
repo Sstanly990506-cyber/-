@@ -1,4 +1,4 @@
-import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261116-settings-1';
+import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 
 function ensureSettings(state) {
@@ -750,8 +750,8 @@ export function bindSettingsEvents(state, saveState, renderAll) {
   };
 
   const clearTestData = async () => {
-    const confirmText = '清空測試資料';
-    const input = window.prompt(`這會清掉工單、客戶、收付款、庫存、稽核、通知和 AI 修正紀錄。\n帳號、財務密碼與系統設定會保留。\n\n如果確定要清空，請輸入：${confirmText}`);
+    const confirmText = '清空全部營運資料';
+    const input = window.prompt(`將清除全部營運資料，包括正式工單、客戶、財務、價格規則及 LINE 綁定。\n帳號、財務密碼與系統設定會保留。\n\n如果確定要清空，請輸入：${confirmText}`);
     if (input !== confirmText) return;
     const res = await fetch('/api/admin/clear-test-data', {
       method: 'POST',
@@ -763,15 +763,103 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     return data;
   };
 
-  const readBackupFile = async (file) => {
-    if (!file) throw new Error('請先選擇備份檔。');
-    const text = await file.text();
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new Error('備份檔不是有效 JSON。');
-    }
+  const maintenanceRequest = async (url, payload) => {
+    const response = await fetch(url, {
+      method: payload ? 'POST' : 'GET',
+      headers: adminHeaders(!!payload),
+      cache: 'no-store',
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    });
+    if (response.status === 413) throw new Error('檔案超過網站可傳輸的大小，請聯絡系統管理員。');
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
   };
+
+  const fileInput = $('restoreBackupFile');
+  const preview = $('backupPreview');
+  const restoreButton = $('restoreBackupBtn');
+  const pointSelect = $('restorePointSelect');
+  const pointStatus = $('restorePointStatus');
+  const downloadPoint = $('downloadRestorePoint');
+  const entityLabels = {
+    orders: '工單', customers: '客戶', receivables: '應收', payables: '應付', inventory: '庫存',
+    priceRules: '價格規則', audits: '稽核', events: '通知', aiCorrections: 'AI 修正', lineDestinations: 'LINE 綁定',
+  };
+  let selectedBackup = null;
+  let previewRevision = 0;
+  const clearPreview = () => {
+    ++previewRevision;
+    selectedBackup = null;
+    if (restoreButton) restoreButton.disabled = true;
+  };
+  const backupDate = value => {
+    if (!value) return '日期未記錄';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '日期未記錄' : date.toLocaleString('zh-TW');
+  };
+  fileInput?.addEventListener('change', async () => {
+    clearPreview();
+    const file = fileInput.files?.[0];
+    const revision = previewRevision;
+    if (!file) { preview.textContent = '請選擇備份檔。'; return; }
+    preview.textContent = '正在檢查備份…';
+    try {
+      let backup;
+      try { backup = JSON.parse(await file.text()); }
+      catch { throw new Error('請選擇有效的 JSON 備份檔。'); }
+      if (revision !== previewRevision) return;
+      // Reserve room for the confirmation and request ID in the Vercel request.
+      if (new Blob([JSON.stringify({ backup })]).size > 4_490_000) {
+        throw new Error('資料超過網站單次上傳上限，請由系統管理員協助還原。');
+      }
+      const info = await maintenanceRequest('/api/admin/restore-preview', { backup });
+      if (revision !== previewRevision) return;
+      const counts = Object.entries(entityLabels).map(([key, label]) =>
+        key in info.counts ? `${label} ${info.counts[key]} 筆` : `${label}維持現況`);
+      preview.textContent = [
+        `備份日期：${backupDate(info.exportedAt)}`, counts.join('、'),
+        `一般設定${info.settings ? '將還原' : '維持現況'}，上光選項${info.glossOptions ? '將還原' : '維持現況'}。`,
+      ].join('。');
+      selectedBackup = { backup, requestId: info.requestId };
+      restoreButton.disabled = false;
+    } catch (err) {
+      if (revision === previewRevision) preview.textContent = `無法還原：${err.message}`;
+    }
+  });
+  if (fileInput) window.addEventListener('app:auth-changed', () => {
+    clearPreview();
+    fileInput.value = '';
+    preview.textContent = '選擇檔案後可先核對備份日期與資料筆數。';
+    pointSelect.replaceChildren();
+    pointSelect.hidden = downloadPoint.hidden = true;
+    pointStatus.textContent = '';
+  });
+
+  bindBusyClick('refreshRestorePoints', async () => {
+    const token = state.authToken;
+    try {
+      const data = await maintenanceRequest('/api/admin/restore-points');
+      if (state.authToken !== token) return;
+      pointSelect.replaceChildren(...data.points.map(point => new Option(backupDate(point.exportedAt), point.id)));
+      pointSelect.hidden = downloadPoint.hidden = !data.points.length;
+      pointStatus.textContent = data.points.length ? '' : '目前沒有還原前的復原檔。';
+    } catch (error) {
+      if (state.authToken === token) pointStatus.textContent = `讀取復原檔失敗：${error.message}`;
+    }
+  });
+  bindBusyClick('downloadRestorePoint', async () => {
+    const token = state.authToken;
+    const id = pointSelect.value;
+    if (!id) return;
+    try {
+      const data = await maintenanceRequest(`/api/admin/restore-points?id=${encodeURIComponent(id)}`);
+      if (state.authToken !== token) return;
+      downloadJson(`sanqing-before-restore-${data.backup.exportedAt}.json`, data.backup);
+    } catch (error) {
+      if (state.authToken === token) pointStatus.textContent = `下載失敗：${error.message}`;
+    }
+  });
 
   $('createAccountForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -830,10 +918,10 @@ export function bindSettingsEvents(state, saveState, renderAll) {
       const result = await clearTestData();
       if (!result) return;
       const total = Object.values(result.cleared || {}).reduce((sum, count) => sum + Number(count || 0), 0);
-      alert(`測試資料已清空，共清除 ${total} 筆。系統會重新整理畫面。`);
+      alert(`營運資料已清空，共清除 ${total} 筆。系統會重新整理畫面。`);
       window.location.reload();
     } catch (err) {
-      alert(`清空測試資料失敗：${err.message}`);
+      alert(`清空營運資料失敗：${err.message}`);
     }
   });
 
@@ -850,23 +938,25 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     }
   });
 
-  bindBusyClick('restoreBackupBtn', async () => {
+  let restoring = false;
+  restoreButton?.addEventListener('click', async () => {
+    if (!selectedBackup || restoring) return;
+    const confirmText = '還原備份';
+    if (window.prompt(`即將用預覽中的資料覆蓋現有紀錄。系統會先自動建立復原檔。\n請輸入「${confirmText}」以繼續。`) !== confirmText) return;
+    const selection = selectedBackup;
+    restoring = fileInput.disabled = restoreButton.disabled = true;
+    restoreButton.textContent = '正在還原…';
     try {
-      const backup = await readBackupFile($('restoreBackupFile')?.files?.[0]);
-      const confirmText = '還原備份';
-      const input = window.prompt(`還原會覆蓋目前工單、客戶、財經、庫存、稽核、通知與 AI 修正紀錄。\n帳號與財務密碼會保留。\n\n如果確定要還原，請輸入：${confirmText}`);
-      if (input !== confirmText) return;
-      const res = await fetch('/api/admin/restore', {
-        method: 'POST',
-        headers: adminHeaders(true),
-        body: JSON.stringify({ confirm: confirmText, backup }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      alert('備份已還原，系統會重新整理畫面。');
+      await maintenanceRequest('/api/admin/restore', { ...selection, confirm: confirmText });
+      if (selectedBackup !== selection) return;
+      alert('備份已還原。可在「系統維護與備份」下載還原前的復原檔。');
       window.location.reload();
     } catch (err) {
-      alert(`還原備份失敗：${err.message}`);
+      if (selectedBackup === selection) preview.textContent = `未能確認還原結果：${err.message}。可按「查看復原檔」核對。`;
+    } finally {
+      restoring = fileInput.disabled = false;
+      restoreButton.disabled = !selectedBackup;
+      restoreButton.textContent = '確認還原備份';
     }
   });
 

@@ -739,10 +739,13 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('帳號', result['message'])
 
     def test_admin_can_download_backup_without_passwords(self):
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.read_state', return_value={'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA']}), patch('api.service.export_records', return_value={'orders': []}):
+        state = {'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA'], 'passwordHash': 'private'}
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), \
+                patch('api.records.ensure_record_storage'), patch('api.storage.DATABASE_URL', ''), \
+                patch('api.storage.load_local_state_file', return_value=state), patch('api.records._load_local', return_value={}):
             result = backup_payload('token')
         self.assertEqual(result['backup']['settings']['appTitle'], 'A')
-        self.assertEqual(result['backup']['records'], {'orders': []})
+        self.assertEqual(result['backup']['records']['orders'], [])
         self.assertNotIn('password', str(result['backup']).lower())
 
     def test_admin_can_read_capacity_payload(self):

@@ -55,7 +55,15 @@ const DEFAULT_SETTINGS = {
 
 export const $ = (id) => document.getElementById(id);
 export const money = (n) => Number(n || 0).toLocaleString();
-export const getTodayText = () => new Date().toISOString().slice(0, 10);
+const taipeiDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+export const getTodayText = (instant = new Date()) => taipeiDate.format(instant);
+export function daysSinceBusinessDate(dateText, today = getTodayText()) {
+  const day = String(dateText || '').slice(0, 10);
+  const difference = Date.parse(today) - Date.parse(day);
+  return Number.isFinite(difference) ? Math.floor(difference / 86400000) : 0;
+}
 export const getDefaultSettings = () => JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
 export const formatTs = (ts) => ts ? new Date(ts).toLocaleTimeString() : '已儲存';
 

@@ -116,6 +116,47 @@ class AuditFixTests(unittest.TestCase):
             with self.assertRaises(OSError):records.restore_records(backup,{'settings':{'appTitle':'Changed'}})
         self.assertEqual(records.RECORDS_PATH.read_bytes(),before)
         self.assertEqual(storage.LOCAL_STATE_PATH.read_bytes(),state_before)
+        self.assertEqual(service.restore_points_payload('fixture')['points'], [])
+
+    def test_legacy_backup_preview_recovery_and_repeated_confirm(self):
+        # The original version 1 exporter did not emit the two later categories.
+        self.save(self.order())
+        records.upsert_record('priceRules', 'rule', {'rate': 20})
+        records.upsert_record('lineDestinations', 'dest', {'name': 'fixture'})
+        original = service.backup_payload('fixture')['backup']
+        incoming = copy.deepcopy(original)
+        incoming['records'].pop('priceRules')
+        incoming['records'].pop('lineDestinations')
+        incoming['records']['orders'][0]['note'] = 'restored'
+        payload = {'backup': incoming}
+        preview = service.restore_preview_payload('fixture', payload)
+        self.assertEqual(preview['exportedAt'], original['exportedAt'])
+        self.assertEqual(preview['counts']['orders'], 1)
+        self.assertNotIn('lineDestinations', preview['counts'])
+        self.assertEqual(service.restore_points_payload('fixture')['points'], [])
+        self.assertEqual(records.get_record('orders', 'o1')['note'], 'original')
+        payload.update(confirm='還原備份', requestId=preview['requestId'])
+        result = service.restore_backup_payload('fixture', payload)
+        self.assertEqual(records.get_record('orders', 'o1')['note'], 'restored')
+        self.assertEqual(records.get_record('priceRules', 'rule')['rate'], 20)
+        self.assertEqual(records.get_record('lineDestinations', 'dest')['name'], 'fixture')
+        snapshot = service.restore_points_payload('fixture', result['restorePointId'])['backup']
+        self.assertEqual(snapshot['records'], original['records'])
+        with self.assertRaisesRegex(service.ApiError, '這次還原已完成'):
+            service.restore_backup_payload('fixture', payload)
+        self.assertEqual(len(service.restore_points_payload('fixture')['points']), 1)
+        service.restore_backup_payload('fixture', {'confirm': '還原備份', 'backup': snapshot})
+        self.assertEqual(service.backup_payload('fixture')['backup']['records'], original['records'])
+
+    def test_restore_points_and_preview_require_an_administrator(self):
+        with patch.object(service, 'verify_session_token', return_value={'role': 'ops'}):
+            for action, args in [(service.restore_preview_payload, ({},)),
+                                 (service.restore_points_payload, ()),
+                                 (service.restore_points_payload, ('bad-id',)),
+                                 (service.restore_backup_payload, ({},))]:
+                with self.subTest(action=action, args=args), self.assertRaises(service.ApiError) as error:
+                    action('fixture', *args)
+                self.assertEqual(error.exception.status, 403)
 
     def test_dashboard_counts_all_pages_and_excludes_finished_sent_cancelled(self):
         with patch.object(records,'_now',return_value=100):

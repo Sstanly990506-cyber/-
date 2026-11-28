@@ -1,7 +1,7 @@
 window.__appBootstrapped = false;
 
-const APP_ASSET_VERSION = '20261117-order-drafts-1';
-const mount = document.getElementById('appMount');
+const APP_ASSET_VERSION = '20261126-workflow-1';
+let mount = document.getElementById('appMount');
 const apiWarmup = fetch('/api/health', { cache: 'no-store' }).catch(() => null);
 
 async function loadApplicationView() {
@@ -12,7 +12,9 @@ async function loadApplicationView() {
   const applicationMain = source.querySelector('main.app-shell');
   if (!applicationMain) throw new Error('畫面元件缺少 main.app-shell');
 
-  mount.replaceWith(document.importNode(applicationMain, true));
+  const loadedShell = document.importNode(applicationMain, true);
+  mount.replaceWith(loadedShell);
+  mount = loadedShell;
   const { initializeTheme } = await import(`./theme.js?v=${APP_ASSET_VERSION}`);
   initializeTheme();
   await import(`./main.js?v=${APP_ASSET_VERSION}`);
@@ -28,7 +30,13 @@ loadApplicationView().catch((error) => {
   title.textContent = '系統畫面載入失敗';
   const detail = document.createElement('p');
   detail.className = 'sub';
-  detail.textContent = error?.message || String(error);
-  panel.append(title, detail);
+  detail.textContent = '請確認網路連線後再試一次。';
+  const retry = document.createElement('button');
+  retry.className = 'btn primary';
+  retry.type = 'button';
+  retry.textContent = '重新載入';
+  retry.addEventListener('click', () => window.location.reload(), { once: true });
+  panel.append(title, detail, retry);
   mount.append(panel);
+  retry.focus();
 });

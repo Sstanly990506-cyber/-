@@ -1,8 +1,11 @@
 """Transport-independent API operations shared by Flask and the built-in server."""
+import json
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from api.records import RecordConflict, dashboard_counts, get_record, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_records, first_pages_for_entities, list_records, restore_records, upsert_record
+from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, restore_records, upsert_record
+from api import backup_archive
+from api.records import ensure_record_storage, validate_backup_records
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
@@ -222,6 +225,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                     }))
         result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True)
         return {**result,'id':record_id,**({'createdAt':payload['createdAt']} if 'createdAt' in payload else {})}
+    except DuplicateOrderNumber as err:
+        raise ApiError(str(err), 409, conflict=True, duplicateOrderNumber=True) from err
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
     except ValueError as err:raise ApiError(str(err),400) from err
 
@@ -242,7 +247,7 @@ def order_receivable_changes(order, record_id, previous=None):
     row_id=(existing or {}).get('id') or f'auto-order-{record_id}'
     row={
         'id':row_id,'source':'auto-order','orderId':record_id,
-        'date':order.get('orderDate') or datetime.now(timezone.utc).date().isoformat(),
+        'date':order.get('orderDate') or datetime.now(timezone(timedelta(hours=8))).date().isoformat(),
         'customer':order.get('billingCustomer') or order.get('upstream') or '-',
         'orderNumber':key,'amount':_number(order.get('totalPrice')),
         'received':_number((existing or {}).get('received')),
@@ -310,30 +315,83 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
         except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
         return {**result,'id':record_id,'deletedLinkedReceivables':len(linked)}
     return delete_record(entity,record_id)
-def clear_test_data_payload(token,payload):
-    account=require_account(token)
-    if account.get('role')!='admin':raise ApiError('admin role required',403)
-    if not isinstance(payload,dict) or str(payload.get('confirm') or '').strip()!='清空測試資料':raise ApiError('confirmation required',400)
-    result=clear_records()
-    result['message']='測試資料已清空；帳號、財務密碼與系統設定已保留。'
+def require_backup_admin(token):
+    account = require_account(token)
+    if account.get('role') != 'admin':
+        raise ApiError('admin role required', 403)
+
+
+def clear_test_data_payload(token, payload):
+    require_backup_admin(token)
+    if not isinstance(payload, dict) or payload.get('confirm') not in ('清空全部營運資料', '清空測試資料'):
+        raise ApiError('confirmation required', 400)
+    result = clear_records()
+    result['message'] = '營運資料已清空。帳號、財務密碼與系統設定已保留。'
     return result
+
+
 def backup_payload(token):
-    account=require_account(token)
-    if account.get('role')!='admin':raise ApiError('admin role required',403)
-    state=read_state()
-    return {'ok':True,'backup':{'version':1,'app':'sanqing-operations','exportedAt':int(time.time()*1000),'settings':state.get('settings') or {},'glossOptions':state.get('glossOptions') or DEFAULT_APP_STATE['glossOptions'],'records':export_records(),'note':'此備份不包含登入密碼、財務密碼或伺服器環境變數。'}}
-def restore_backup_payload(token,payload):
-    account=require_account(token)
-    if account.get('role')!='admin':raise ApiError('admin role required',403)
-    if not isinstance(payload,dict) or str(payload.get('confirm') or '').strip()!='還原備份':raise ApiError('confirmation required',400)
-    backup=payload.get('backup')
-    if not isinstance(backup,dict) or not isinstance(backup.get('records'),dict):raise ApiError('invalid backup file',400)
-    updates={}
-    if isinstance(backup.get('settings'),dict):updates['settings']=backup['settings']
-    if isinstance(backup.get('glossOptions'),list):updates['glossOptions']=backup['glossOptions']
-    try:result=restore_records(backup['records'],state_updates=updates)
-    except (ValueError,TypeError) as err:raise ApiError(str(err),400) from err
-    return {'ok':True,'restored':result.get('restored') or {},'syncTick':result.get('updatedAt'),'message':'備份已還原；帳號、財務密碼與系統設定安全資訊已保留。'}
+    require_backup_admin(token)
+    return {'ok': True, 'backup': export_backup()}
+
+
+def _backup_contents(payload):
+    backup = payload.get('backup') if isinstance(payload, dict) else None
+    if not isinstance(backup, dict) or not isinstance(backup.get('records'), dict):
+        raise ApiError('找不到備份資料，請選擇系統匯出的 JSON 檔。', 400)
+    if backup.get('app', 'sanqing-operations') != 'sanqing-operations' or backup.get('version', 1) != 1:
+        raise ApiError('此檔案的應用程式或備份版本不受支援。', 400)
+    updates = {}
+    for field, kind in [('settings', dict), ('glossOptions', list)]:
+        if field in backup:
+            if not isinstance(backup[field], kind):
+                raise ApiError('備份內的系統設定或上光選項格式錯誤。', 400)
+            updates[field] = backup[field]
+    return backup, updates
+
+
+def restore_preview_payload(token, payload):
+    require_backup_admin(token)
+    backup, updates = _backup_contents(payload)
+    try:
+        validate_backup_records(backup['records'])
+        json.dumps(updates, allow_nan=False)
+    except (TypeError, ValueError) as err:
+        raise ApiError(str(err), 400) from err
+    return {'ok': True, 'requestId': str(uuid.uuid4()), 'exportedAt': backup.get('exportedAt'),
+            'counts': {key: len(rows) for key, rows in backup['records'].items()},
+            'settings': 'settings' in updates, 'glossOptions': 'glossOptions' in updates}
+
+
+def restore_points_payload(token, point_id=''):
+    require_backup_admin(token)
+    ensure_record_storage()
+    if not point_id:
+        return {'ok': True, 'points': backup_archive.read()}
+    try:
+        point_id = str(uuid.UUID(str(point_id)))
+    except ValueError as err:
+        raise ApiError('復原檔識別碼錯誤。', 400) from err
+    backup = backup_archive.read(point_id)
+    if backup is None:
+        raise ApiError('找不到此復原檔，請重新查看可用檔案。', 404)
+    return {'ok': True, 'backup': backup}
+
+
+def restore_backup_payload(token, payload):
+    require_backup_admin(token)
+    if not isinstance(payload, dict) or payload.get('confirm') != '還原備份':
+        raise ApiError('confirmation required', 400)
+    backup, updates = _backup_contents(payload)
+    try:
+        request = {'request_id': str(uuid.UUID(str(payload['requestId'])))} if 'requestId' in payload else {}
+        result = restore_records(backup['records'], state_updates=updates, **request)
+    except (ValueError, TypeError) as err:
+        raise ApiError(str(err), 400) from err
+    return {'ok': True, 'restored': result.get('restored') or {}, 'syncTick': result.get('updatedAt'),
+            'restorePointId': result.get('restorePointId'), 'message': '備份已還原，還原前的資料已另外備份。'}
+
+
 def changes_payload(token,since=0,limit=1000):
     account=require_account(token);result=changes_since(since,limit)
     result['changes']=[{**row,'data':visible_record(account,row.get('entity'),row.get('data') or {})} for row in result['changes'] if account_can_read_entity(account,row.get('entity'))]
@@ -371,7 +429,7 @@ def report_payload(token):
     account=require_account(token)
     require_finance(account)
     orders=_all_records('orders');receivables=_all_records('receivables');payables=_all_records('payables');inventory=_all_records('inventory')
-    return {'ok':True,'summary':{'ordersLoaded':len(orders),'pendingOrders':sum(1 for row in orders if row.get('status')!='已完成'),'receivableOutstanding':sum(max(0,_number(row.get('amount'))-_number(row.get('received'))) for row in receivables),'payableOutstanding':sum(max(0,_number(row.get('amount'))-_number(row.get('paid'))) for row in payables),'lowInventory':sum(1 for row in inventory if _number(row.get('stock'))<=_number(row.get('safetyStock')))}}
+    return {'ok':True,'summary':{'ordersLoaded':len(orders),'pendingOrders':sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),'receivableOutstanding':sum(max(0,_number(row.get('amount'))-_number(row.get('received'))) for row in receivables),'payableOutstanding':sum(max(0,_number(row.get('amount'))-_number(row.get('paid'))) for row in payables),'lowInventory':sum(1 for row in inventory if _number(row.get('stock'))<=_number(row.get('safetyStock')))}}
 def finance_data_payload(token):
     account = require_account(token)
     require_finance(account)
