@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from threading import Lock
 
-from api import backup_archive, storage
+from api import backup_archive, line_order_choices, storage
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -52,11 +52,13 @@ def ensure_record_storage():
         if storage.DATABASE_URL:
             with storage.get_db_connection() as conn:
                 with conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record-schema'))")
                     cur.execute('''CREATE TABLE IF NOT EXISTS app_records (
                         entity TEXT NOT NULL, record_id TEXT NOT NULL, data_json JSONB NOT NULL,
                         updated_at BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
                         PRIMARY KEY (entity, record_id))''')
                     backup_archive.ensure_table(cur)
+                    line_order_choices.ensure_table(cur)
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_updated_idx ON app_records(entity, updated_at)')
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_deleted_idx ON app_records(entity, deleted)')
                 conn.commit()

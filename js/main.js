@@ -24,11 +24,11 @@ import { renderAudits, bindAuditEvents } from './audit.js?v=20261003-system-audi
 import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261128-operations-1';
 import { renderOpsCenter, bindOpsCenterEvents } from './ops-center.js?v=20261126-workflow-1';
 import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261128-operations-1';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261128-operations-1';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261129-line-choices-1';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261128-operations-1';
+const APP_BUILD = '20261129-line-choices-1';
 import { initializeLocalAi } from './local-ai.js?v=20261128-operations-1';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;

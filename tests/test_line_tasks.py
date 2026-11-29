@@ -106,6 +106,20 @@ class PostgresLineTaskTests(unittest.TestCase):
         if storage._db_pool: storage._db_pool.close()
         with storage.connect(self.source) as conn: conn.execute(f'DROP SCHEMA {self.schema} CASCADE')
 
+    def test_reply_choices_are_durable_scoped_and_expire(self):
+        from api import line_order_choices
+        with storage.get_db_connection() as conn, conn.cursor() as cur:
+            line_order_choices.ensure_table(cur)
+        line_order_choices.remember('group-a', 'group', 'message-1', '甲', ['a', 'b'])
+        line_order_choices.remember('group-a', 'group', 'message-1', '甲', ['b', 'a'])
+        context = line_order_choices.lookup('group-a', 'group', 'message-1')
+        self.assertEqual(context, {'customer': '甲', 'orderIds': ['a', 'b']})
+        self.assertIsNone(line_order_choices.lookup('group-b', 'group', 'message-1'))
+        self.assertIsNone(line_order_choices.lookup('group-a', 'room', 'message-1'))
+        with storage.get_db_connection() as conn:
+            conn.execute('UPDATE app_line_order_choices SET expires_at = 0')
+        self.assertIsNone(line_order_choices.lookup('group-a', 'group', 'message-1'))
+
     def test_concurrent_creation_and_messages_are_not_lost(self):
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda i: line_tasks.record_group_issue('group-123','order_not_found','WO-1','甲',f'ev-{i}'), range(25)))

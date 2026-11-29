@@ -54,6 +54,14 @@ class CustomerFlowTests(unittest.TestCase):
                 self.assertNotIn('完成項目', reply)
                 task.assert_not_called()
 
+    def test_natural_product_status_questions_use_current_status(self):
+        for question in ('新品甲的那張已出貨了嗎？', '上次那個新品甲的做好了沒？',
+                         '新品甲工單已完成了嗎？預計何時能交貨？'):
+            with self.subTest(question=question):
+                reply = self.query(question)
+                self.assertIn('26A05P0127（新品甲） 目前狀態是「未完成」', reply)
+                self.assertNotIn('2026-12-31', reply)
+
     def test_choose_completed_and_sent_without_mixing_statuses(self):
         complete=self.query('已完成工單');sent=self.query('已送出工單')
         self.assertIn('完成項目',complete);self.assertNotIn('新品乙',complete);self.assertNotIn('送出項目',complete)

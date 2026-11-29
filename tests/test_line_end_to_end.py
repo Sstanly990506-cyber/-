@@ -24,16 +24,22 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         env = patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'fixture-secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'fixture-token', 'LINE_ALLOWED_USER_IDS': ''})
         env.start(); self.addCleanup(env.stop)
         self.posts = []
-        p = patch.object(line_bot, '_line_api_post', side_effect=lambda url, data: self.posts.append(data) or {'status': 200})
+        p = patch.object(line_bot, '_line_api_post', side_effect=self._post)
         p.start(); self.addCleanup(p.stop)
         records.upsert_record('lineDestinations', 'G1', {'id':'G1','destinationId':'G1','type':'group','active':True,'accessMode':'customer','customerName':'測試-公司'})
         records.upsert_record('orders', 'own', {'id':'own','orderNumber':'WO-1','itemName':'自己品名','billingCustomer':'測試-公司','status':'未完成','createdAt':'2026-11-15T01:00:00Z','orderDate':'2026-12-25'})
         records.upsert_record('orders', 'other', {'id':'other','orderNumber':'WO-2','itemName':'其他公司機密','billingCustomer':'測試公司','status':'未完成','createdAt':'2026-11-15T02:00:00Z'})
 
-    def send(self, text, event_id, group='G1'):
+    def _post(self, url, data):
+        self.posts.append(data)
+        return {'status': 200, 'sentMessages': [{'id': str(len(self.posts))}]}
+
+    def send(self, text, event_id, group='G1', quote=None):
         payload = {'events':[{'type':'message','webhookEventId':event_id,'replyToken':'test-reply',
                     'source':{'type':'group','groupId':group,'userId':'U1'},
                     'message':{'type':'text','text':text}}]}
+        if quote:
+            payload['events'][0]['message']['quotedMessageId'] = quote
         body = json.dumps(payload, ensure_ascii=False).encode()
         sig = base64.b64encode(hmac.new(b'fixture-secret', body, hashlib.sha256).digest()).decode()
         line_bot.handle_line_webhook(body, sig)
@@ -60,6 +66,61 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.assertIn('尚未綁定', self.posts[-1]['messages'][0]['text'])
         self.assertEqual(records.get_record('lineDestinations', 'G2')['customerName'], '')
         self.assertEqual(len(records.all_records('events')), 2)
+
+    def test_product_query_and_numbered_quote_use_the_current_status_and_exact_group(self):
+        records.upsert_record('orders', 'corn-old', {
+            'id': 'corn-old', 'orderNumber': 'CORN-100', 'itemName': '玉米貼紙',
+            'billingCustomer': '測試-公司', 'status': '未完成', 'createdAt': '2026-11-15T00:00:00Z',
+        })
+        records.upsert_record('orders', 'corn-new', {
+            'id': 'corn-new', 'orderNumber': 'CORN-101', 'itemName': '10045玉米盒',
+            'billingCustomer': '測試-公司', 'status': '已完成', 'createdAt': '2026-11-16T00:00:00Z',
+        })
+        records.upsert_record('orders', 'secret', {
+            'id': 'secret', 'orderNumber': 'CORN-SECRET', 'itemName': '玉米貼紙',
+            'billingCustomer': '測試公司', 'status': '已完成',
+        })
+        self.send('@三青 品名 10045玉米盒好了嗎？', 'unique')
+        self.assertIn('CORN-101（10045玉米盒） 目前狀態是「已完成」', self.posts[-1]['messages'][0]['text'])
+
+        self.send('@三青 上次那個玉米的工單好了嗎？', 'choices')
+        message = self.posts[-1]['messages'][0]['text']
+        self.assertIn('1. CORN-101', message)
+        self.assertIn('2. CORN-100', message)
+        self.assertNotIn('CORN-SECRET', message)
+        records.upsert_record('lineDestinations', 'G2', {
+            'destinationId': 'G2', 'type': 'group', 'accessMode': 'customer', 'customerName': '測試-公司',
+        })
+        self.send('第二張', 'no-quote')
+        self.send('第二張', 'wrong-group', group='G2', quote='2')
+        self.send('第二張', 'unknown-quote', quote='123')
+        self.assertEqual(len(self.posts), 2)
+
+        records.upsert_record('orders', 'corn-old', {
+            **records.get_record('orders', 'corn-old'), 'status': '已送出',
+        })
+        self.send('第二張', 'valid-quote', quote='2')
+        self.assertIn('CORN-100（玉米貼紙） 目前狀態是「已送出」', self.posts[-1]['messages'][0]['text'])
+
+        self.send('第９張', 'out-of-range', quote='2')
+        self.assertIn('共有 2 張', self.posts[-1]['messages'][0]['text'])
+        with patch('api.line_order_choices.time.time', return_value=line_bot.time.time() + 86401):
+            self.send('第二張', 'expired', quote='2')
+        self.assertEqual(len(self.posts), 4)
+
+        records.upsert_record('orders', 'corn-old', {
+            **records.get_record('orders', 'corn-old'), 'billingCustomer': '測試公司',
+        })
+        self.send('第二張', 'order-moved', quote='2')
+        self.assertNotIn('CORN-100', self.posts[-1]['messages'][0]['text'])
+        self.assertIn('重新查詢', self.posts[-1]['messages'][0]['text'])
+
+        records.upsert_record('lineDestinations', 'G1', {
+            'destinationId': 'G1', 'type': 'group', 'accessMode': 'customer', 'customerName': '測試公司',
+        })
+        self.send('第二張', 'group-rebound', quote='2')
+        self.assertEqual(len(self.posts), 5)
+        self.assertEqual(records.all_records('events'), [])
 
     def test_all_groups_are_visible_and_an_older_group_can_be_bound(self):
         for index in range(105):
