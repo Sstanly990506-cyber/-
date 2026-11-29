@@ -52,6 +52,31 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(sorted(statuses),[200,409])
         self.assertEqual(len(records.all_records('receivables')),1)
 
+    def test_fast_line_queries_use_exact_scopes_and_only_customer_fields(self):
+        records.upsert_record('lineDestinations', 'legacy-binding', {
+            'destinationId': 'G1', 'active': True, 'customerName': '三青-測試',
+        })
+        records.upsert_record('lineDestinations', 'G2', {'active': False})
+        self.assertEqual(records.load_line_destination('G1')['id'], 'legacy-binding')
+        self.assertIsNone(records.load_line_destination('legacy-binding'))
+        self.assertFalse(records.load_line_destination('G2')['active'])
+        for rid, company, code in (
+            ('order-a', ' 三青-測試 ', 'WO 123'),
+            ('order-b', '三青測試', 'WO123'),
+            ('order-c', '別家', 'WO123'),
+            ('order-d', '三青-測試', 'WO124'),
+        ):
+            records.upsert_record('orders', rid, {
+                'billingCustomer': company, 'orderNumber': code, 'itemName': '測試品',
+                'totalPrice': 999, 'address': '不應在 LINE 查詢中讀取',
+            })
+        self.assertEqual({row['id'] for row in records.load_line_customer_orders('三青-測試')},
+                         {'order-a', 'order-d'})
+        match = records.load_line_customer_orders('三青-測試', 'wo123')
+        self.assertEqual([row['id'] for row in match], ['order-a'])
+        self.assertNotIn('totalPrice', match[0])
+        self.assertNotIn('address', match[0])
+
     def test_dispatch_and_inventory_filters_and_version_guards_in_postgres(self):
         first = self.save('o1', 'RUN-101', status='未完成', downstream='送貨客戶')
         self.save('o2', 'RUN-102', status='已送出', downstream='送貨客戶')

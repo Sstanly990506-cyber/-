@@ -14,10 +14,13 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from threading import BoundedSemaphore
 
 from api import line_order_choices
-from api.records import RecordConflict, get_record, list_records, upsert_record, write_record_batch
+from api.records import RecordConflict, get_record, list_records, load_line_customer_orders, load_line_destination, upsert_record, write_record_batch
 
 def all_records(entity, query=""):
     try:
@@ -36,7 +39,7 @@ LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply'
 LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push'
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 LINE_DESTINATION_ENTITY = 'lineDestinations'
-LINE_ASSISTANT_VERSION = '20261129-customer-choices-1'
+LINE_ASSISTANT_VERSION = '20261129-line-fast-1'
 logger = logging.getLogger(__name__)
 DONE_STATUS = '已完成'
 INTERNAL_ACCESS_MODE = 'internal'
@@ -222,7 +225,7 @@ def _handle_event(event):
     mode = _destination_access_mode(destination, destination_type)
     customer = str(destination.get('customerName') or '').strip()
     if selection:
-        if mode != CUSTOMER_ACCESS_MODE or not customer or customer.casefold() != selection.get('customer'):
+        if destination.get('active') is False or mode != CUSTOMER_ACCESS_MODE or not customer or customer.casefold() != selection.get('customer'):
             return
         response = _reply_order_choice(selection, _choice_number(text), customer)
     else:
@@ -252,9 +255,9 @@ def _source_destination(source):
     return '', ''
 
 
-def _save_destination(destination_id, destination_type, event=None):
+def _save_destination(destination_id, destination_type, event=None, existing=None):
     now = int(time.time() * 1000)
-    existing = _destination_config(destination_id, destination_type)
+    existing = existing if existing is not None else _destination_config(destination_id, destination_type)
     access_mode = _destination_access_mode(existing, destination_type)
     upsert_record(LINE_DESTINATION_ENTITY, destination_id, {
         'id': destination_id,
@@ -270,10 +273,10 @@ def _save_destination(destination_id, destination_type, event=None):
     })
 
 
-def _register_unseen_customer_group(destination_id, destination_type):
+def _register_unseen_customer_group(destination_id, destination_type, already_checked=False):
     # Conditional insert protects a binding created concurrently in the web
     # interface. A disabled or already configured destination is never changed.
-    if get_record(LINE_DESTINATION_ENTITY, destination_id) is not None:
+    if not already_checked and get_record(LINE_DESTINATION_ENTITY, destination_id) is not None:
         return
     now = int(time.time() * 1000)
     destination = {
@@ -295,11 +298,7 @@ def _active_destinations():
 
 
 def _destination_config(destination_id, destination_type=''):
-    if destination_id:
-        for row in _active_destinations():
-            if (row.get('destinationId') or row.get('id')) == destination_id:
-                return row
-    return {'destinationId': destination_id, 'type': destination_type}
+    return load_line_destination(destination_id) or {'destinationId': destination_id, 'type': destination_type, 'active': False}
 
 
 def _destination_access_mode(destination, destination_type=''):
@@ -307,12 +306,6 @@ def _destination_access_mode(destination, destination_type=''):
     if mode in {INTERNAL_ACCESS_MODE, CUSTOMER_ACCESS_MODE}:
         return mode
     return CUSTOMER_ACCESS_MODE
-
-
-def _is_active_destination(destination_id):
-    if not destination_id:
-        return False
-    return any((row.get('destinationId') or row.get('id')) == destination_id for row in _active_destinations())
 
 
 def _reply(reply_token, text, quick_reply=True, access_mode=INTERNAL_ACCESS_MODE, shared=False):
@@ -369,18 +362,23 @@ def _build_reply_text(text, destination_id='', destination_type='user', destinat
 def _build_reply_text_unchecked(text, destination_id='', destination_type='user', destination=None, event_id=''):
     text = _strip_bot_prefix(text)
     normalized = _normalize_command(text)
+    if destination is None:
+        destination = _destination_config(destination_id, destination_type)
     if normalized in {'綁定', 'bind', '加入通知'}:
-        _save_destination(destination_id, destination_type, {'type': 'message'})
+        if destination.get('id') and destination.get('active') is False:
+            return '這個聊天室已停用，請三青管理員到網站確認設定。'
+        _save_destination(destination_id, destination_type, {'type': 'message'}, existing=destination)
         label = _mask_destination(destination_id)
         if _destination_access_mode(destination, destination_type) == CUSTOMER_ACCESS_MODE:
             return f'已綁定此 LINE {destination_type or "user"}：{label}\n為了保護資料，聊天室預設鎖定為客戶查詢；請由管理員到網站通知中心指定客戶或改成內部模式。'
         return f'已綁定此 LINE {destination_type or "user"}：{label}\n之後系統可主動推送提醒到這裡，也可以直接問我資料。'
 
-    if not _is_active_destination(destination_id):
+    if not destination_id or destination.get('active') is False:
         if destination_type in {'group', 'room'} and destination_id:
             # Register previously unseen groups so staff can bind them on the
             # website, but never reactivate a group explicitly disabled there.
-            _register_unseen_customer_group(destination_id, destination_type)
+            if not destination.get('id'):
+                _register_unseen_customer_group(destination_id, destination_type, already_checked=True)
             reminder = ''
             if _is_order_question(normalized, _extract_customer_order_keyword(text)):
                 from api.line_tasks import record_group_issue
@@ -389,7 +387,6 @@ def _build_reply_text_unchecked(text, destination_id='', destination_type='user'
             return f'此群組（{_mask_destination(destination_id)}）尚未綁定客戶，請三青員工到網站通知中心設定。{reminder}'
         return '請先輸入「綁定」，確認這個 LINE 聊天室可以查詢三青系統資料。'
 
-    destination = destination or _destination_config(destination_id, destination_type)
     if _destination_access_mode(destination, destination_type) == CUSTOMER_ACCESS_MODE:
         return _build_customer_portal_reply(text, str(destination.get('customerName') or '').strip(), destination_id, destination_type, event_id)
 
@@ -416,25 +413,52 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     normalized = _normalize_command(_strip_bot_prefix(text))
     if normalized in {'說明', 'help', '幫助', '?', '選單', '功能'}:
         return _build_customer_help_text(customer_name)
+    if normalized.rstrip('！!。') in {'謝謝', '謝謝你', '感謝', '收到', '了解', '好的'}:
+        return '不客氣，有需要再 @三青 查工單。'
     if _has_any(normalized, ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')):
         return '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
     order_keyword = '' if _has_any(normalized, ('品名', '產品名稱')) else _extract_customer_order_keyword(text)
     if order_keyword:
         return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id, destination_type=destination_type, event_id=event_id)
-    if _choice_number(text) is not None:
+    if _choice_number(text) is not None and not _item_key(text).isdigit():
         return '請使用 LINE 的「回覆」功能引用三青的工單清單再選第幾張，或點選工單編號。'
-    if not re.search(r'(?:工單|訂單)\s*第\d+頁', normalized):
-        item_keyword = _extract_item_keyword(text, customer_name)
-        if item_keyword:
-            status = '' if re.search(r'(?:了嗎|了沒|了沒有|好了沒|何時|什麼時候)', normalized) else _extract_order_status(normalized)
-            match = _reply_customer_item(customer_name, item_keyword, status)
-            if match:
-                return match
-    if normalized in {'工單排程', '排程', '我的工單', '工單進度'} or _is_order_question(normalized) or _extract_order_status(normalized) or _has_any(normalized, ('品名', '產品名稱')):
-        status = _extract_order_status(normalized) or '未完成'
-        page_match = re.search(r'第(\d+)頁', normalized)
-        return _reply_customer_orders(customer_name, status=status, page=int(page_match.group(1)) if page_match else 1)
+    page_match = re.search(r'第(\d+)頁', normalized)
+    status = _extract_order_status(normalized)
+    # Quick replies and ordinary list queries must not perform a product lookup.
+    if page_match or _is_customer_list_request(normalized):
+        return _reply_customer_orders(customer_name, status=status or '未完成',
+                                      page=int(page_match.group(1)) if page_match else 1)
+    item_keyword = _extract_item_keyword(text, customer_name)
+    rows = None
+    if item_keyword:
+        status_filter = '' if re.search(r'了嗎|了沒|了沒有|好了沒|何時|什麼時候|進度|狀態', normalized) else status
+        try:
+            rows = _read_customer_orders(customer_name)
+        except Exception:
+            return '工單資料讀取未完成，請稍後再試。'
+        match = _reply_customer_item(customer_name, item_keyword, status_filter, rows=rows)
+        if match:
+            return match
+    if _is_order_question(normalized) or status or _has_any(normalized, ('品名', '產品名稱', '處理到哪', '進行到哪', '弄完了嗎', '做好了沒', '好了沒', '完工了嗎', '什麼時候會好', '幾時會好', '何時會好')):
+        reply = _reply_customer_orders(customer_name, status=status or '未完成', rows=rows)
+        if item_keyword and '讀取未完成' not in reply:
+            explanation = '我還無法確認是哪一張。可補上品名或工單編號，或從下方選擇。'
+            if isinstance(reply, CustomerOrderReply):
+                return CustomerOrderReply(explanation + '\n\n' + reply, reply.order_numbers,
+                                          reply.status, reply.page, reply.pages, reply.order_ids)
+            return f'{explanation}\n{reply}'
+        return reply
     return _build_customer_help_text(customer_name)
+
+
+def _is_customer_list_request(normalized):
+    return normalized in {
+        '工單排程', '排程', '我的工單', '工單進度', '查工單', '工單', '訂單',
+        '已完成工單', '已送出工單', '未完成工單', '我的工單好了嗎？',
+    } or bool(re.fullmatch(
+        r'(?:請問|幫我查|列出)?(?:我的|我們的)?(?:未完成|尚未完成|還沒完成|已完成|已送出|還沒送出)'
+        r'的?(?:工單|訂單)(?:有哪些|有哪幾張|還有幾張)?[?？。！!]*', normalized,
+    ))
 
 
 def _build_customer_help_text(customer_name):
@@ -479,13 +503,13 @@ def _extract_customer_order_keyword(text):
 # ambiguous term falls back to the existing customer list without opening a task.
 _ITEM_REQUEST = re.compile(
     r'^(?:請問|可不可以|可以|麻煩|幫我|查詢|查一下|查|一下|品名|產品名稱'
-    r'|想知道|我想問|我想查|我的|我們的|上一次|上次|上回|之前|這次|這個|那個|這張|那張|那一張|那一批|這批|那批|的)+'
+    r'|想知道|我想問|我想查|我的|我們的|上一次|上次|上回|之前|這次|這個|那個|這張|那張|那一張|那一筆|那一批|這批|那批|看一下|幫忙|請幫忙|的)+'
 )
 _ITEM_SUFFIX = re.compile(
     r'(?:的|的那張|這張|那張|那一張|那一筆|那一批|這批|那批|這個|那個|工單|訂單|現在|目前|已經|已完成|未完成|已送出|已出貨|'
-    r'好了嗎|好了吗|好了沒|做好了沒|做好了嗎|做完了嗎|完工了嗎|完成了嗎|出貨了嗎|送出了嗎|'
+    r'好了嗎|好了吗|好了沒|做好了沒|做好了嗎|做完了嗎|完工了嗎|完成了嗎|弄完了嗎|出貨了嗎|送出了嗎|'
     r'(?:預計)?(?:什麼時候|甚麼時候|幾點|何時)(?:會|可以|能)?(?:好|完成|完工|交貨|出貨)|'
-    r'進度(?:如何|怎樣|怎麼樣)?|狀態(?:如何|怎樣|怎麼樣)?|做到哪裡|做到哪了|到哪了|怎麼樣了|怎樣了|'
+    r'進度(?:如何|怎樣|怎麼樣)?|狀態(?:如何|怎樣|怎麼樣)?|做到哪裡了?|做到哪了?|處理到哪裡了?|進行到哪裡了?|處理到哪了?|進行到哪了?|到哪了|怎麼樣了|怎樣了|'
     r'能出貨嗎|可以送了嗎|了嗎|呢|嗎)+$'
 )
 _CUSTOMER_ORDER_STATUSES = {
@@ -513,11 +537,11 @@ def _extract_item_keyword(text, customer):
 
 
 def _choice_number(text):
-    text = _item_key(text).strip('。!？?')
-    match = re.fullmatch(r'(?:選(?:擇)?|我要|查)?第([0-9]{1,2}|[一二兩三四五六七八九十])(?:張|筆|個|個工單|張工單)?(?:謝謝)?', text)
+    text = _item_key(text).strip('。!？?，,')
+    match = re.fullmatch(r'(?:我想查|我要查|選(?:擇)?|我要|幫我查|請查|查)?(?:第([0-9]{1,2}|[一二兩三四五六七八九十])(?:張工單|筆工單|個工單|張|筆|個)?|([0-9]{1,2}))(?:[，,]?謝謝)?', text)
     if not match:
         return None
-    value = match[1]
+    value = match[1] or match[2]
     return int(value) if value.isdecimal() else dict(zip('一二兩三四五六七八九十', (1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10)))[value]
 
 
@@ -541,9 +565,13 @@ def _format_customer_order_status(row, include_item=False):
     return f'您好，工單 {title} 目前狀態是「{row.get("status") or "尚未填寫"}」。'
 
 
-def _reply_customer_item(customer, keyword, status):
+def _read_customer_orders(customer, order_keyword=''):
+    return load_line_customer_orders(customer, order_keyword)
+
+
+def _reply_customer_item(customer, keyword, status, rows=None):
     try:
-        source = all_records('orders', customer)
+        source = _read_customer_orders(customer) if rows is None else rows
     except Exception:
         return '工單資料讀取未完成，請稍後再試。'
     rows = [row for row in source
@@ -579,9 +607,10 @@ def _customer_order_created_key(row):
         return (0, 0, str(row.get('orderNumber') or ''))
 
 
-def _reply_customer_orders(customer_name, order_keyword='', status='未完成', page=1, destination_id='', destination_type='', event_id=''):
+def _reply_customer_orders(customer_name, order_keyword='', status='未完成', page=1, destination_id='', destination_type='', event_id='', rows=None):
     try:
-        rows = all_records('orders', order_keyword or customer_name)
+        if rows is None:
+            rows = _read_customer_orders(customer_name, order_keyword)
     except Exception:
         return '工單資料讀取未完成，請稍後再試。'
     # The group is bound to one exact company, not a punctuation-insensitive or
@@ -626,6 +655,48 @@ def _company_key(value):
     return re.sub(r'[\s()（）,，.．_-]+', '', str(value or '')).lower()
 
 
+LINE_AI_REPLY_SECONDS = 5
+_line_ai_deadline = ContextVar('line_ai_deadline', default=None)
+_line_ai_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='line-ai')
+_line_ai_slots = BoundedSemaphore(4)
+_LINE_AI_RETRY_HINT = '目前來不及核對完整資料。可以分開查，例如先問「未完成工單」，再問「應收 客戶名稱」，也可稍後再試。'
+
+
+def _line_ai_timeout():
+    deadline = _line_ai_deadline.get()
+    return LINE_AI_REPLY_SECONDS if deadline is None else max(0, deadline - time.monotonic())
+
+
+def _query_with_ai_deadline(text):
+    # Reserve a slot before submitting, so timeouts cannot create a queue of
+    # abandoned work. A slot is released only when its worker actually stops.
+    if not _line_ai_slots.acquire(blocking=False):
+        return _LINE_AI_RETRY_HINT
+    deadline = time.monotonic() + LINE_AI_REPLY_SECONDS
+
+    def run():
+        token = _line_ai_deadline.set(deadline)
+        try:
+            plan = _interpret_query_with_ai(text)
+            if _line_ai_timeout() <= 0:
+                return _LINE_AI_RETRY_HINT
+            return _execute_ai_query_plan(plan, text)
+        finally:
+            _line_ai_deadline.reset(token)
+
+    try:
+        future = _line_ai_pool.submit(run)
+    except Exception:
+        _line_ai_slots.release()
+        raise
+    future.add_done_callback(lambda _: _line_ai_slots.release())
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeout:
+        future.cancel()
+        return _LINE_AI_RETRY_HINT
+
+
 def _build_query_reply(text):
     text = _strip_bot_prefix(text)
     normalized = _normalize_command(text)
@@ -633,11 +704,33 @@ def _build_query_reply(text):
     order_keyword = _extract_order_keyword(text)
     date_scope = _extract_date_scope(normalized)
     status_scope = _extract_order_status(normalized)
+    # A plain count needs the same records as a status list.
+    simple_count = re.fullmatch(
+        r'(?:請問)?(?:目前|現在|今天|今日|明天|明日)?(未完成|已完成|已送出)(?:的)?工單'
+        r'(?:還)?(?:有)?(?:幾筆|幾張|多少筆|多少張|多少)[？?。]?',
+        normalized,
+    )
+    if simple_count:
+        status = simple_count[1]
+        return _reply_pending_orders('', date_scope) if status == '未完成' else _reply_orders_by_status(status, '', date_scope)
+
+    # Explicit stock and receivable/payable questions can also include a number
+    # request without requiring a model. Keep comparisons in the AI path.
+    quantity = re.fullmatch(
+        r'(?:請問|查)?(庫存|應收|應付)([^，,。？?]*?)(?:還有|有|剩下|剩|欠)?'
+        r'(?:多少|幾筆)(?:筆|張|公斤|元)?[？?。]?',
+        text.strip(),
+    )
+    if quantity:
+        subject = quantity[2].strip()
+        subject_normalized = _normalize_command(subject)
+        if not _requires_grounded_ai(subject_normalized) and not _has_any(
+            subject_normalized, ('庫存', '應收', '應付', '工單', '以及', '跟'),
+        ):
+            lookup = {'庫存': _reply_inventory, '應收': _reply_receivables, '應付': _reply_payables}
+            return lookup[quantity[1]](subject)
     if _requires_grounded_ai(normalized):
-        ai_plan = _interpret_query_with_ai(text)
-        ai_answer = _execute_ai_query_plan(ai_plan, text)
-        if ai_answer:
-            return ai_answer
+        return _query_with_ai_deadline(text) or _LINE_AI_RETRY_HINT
     if status_scope == '已送出':
         return _reply_orders_by_status('已送出', order_keyword or keyword, date_scope)
     if status_scope == '已完成':
@@ -660,8 +753,7 @@ def _build_query_reply(text):
         return _reply_inventory(keyword)
     if order_keyword:
         return _reply_orders(order_keyword)
-    ai_plan = _interpret_query_with_ai(text)
-    ai_answer = _execute_ai_query_plan(ai_plan, text)
+    ai_answer = _query_with_ai_deadline(text)
     if ai_answer:
         return ai_answer
     if keyword:
@@ -740,7 +832,10 @@ def _interpret_query_with_ai(text):
         method='POST',
     )
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        timeout = _line_ai_timeout()
+        if timeout <= 0:
+            return None
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode('utf-8'))
         return json.loads(_response_output_text(result))
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError):
@@ -758,6 +853,9 @@ def _response_output_text(result):
 
 
 def _reply_grounded_website_question(question, plan):
+    api_key = os.environ.get('OPENAI_API_KEY', '').strip()
+    if not api_key or _line_ai_timeout() <= 0:
+        return ''
     entities = [item for item in (plan.get('entities') or []) if item in LINE_QUERY_ENTITIES][:5]
     if not entities:
         entities = ['orders', 'customers', 'receivables', 'payables', 'inventory']
@@ -768,9 +866,6 @@ def _reply_grounded_website_question(question, plan):
         str(plan.get('status') or ''),
     )
     if not context:
-        return ''
-    api_key = os.environ.get('OPENAI_API_KEY', '').strip()
-    if not api_key:
         return ''
     prompt = (
         '你是三青工廠網站的唯讀查詢助理。只能根據下方「網站查詢結果」回答，不得使用常識補值、猜測或捏造。'
@@ -795,7 +890,10 @@ def _reply_grounded_website_question(question, plan):
         method='POST',
     )
     try:
-        with urllib.request.urlopen(request, timeout=18) as response:
+        timeout = _line_ai_timeout()
+        if timeout <= 0:
+            return ''
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode('utf-8'))
         answer = _response_output_text(result).strip()
         if answer and any(value.get('truncated') for value in context.values()):

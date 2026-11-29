@@ -3,12 +3,30 @@ import hashlib
 import hmac
 import json
 import unittest
+from contextlib import contextmanager
 from datetime import date
 from unittest.mock import patch
 
 from api.line_bot import handle_line_webhook
 from api.service import ApiError, _customer_names_for_ai, _fill_recognized_customer_address, backup_payload, capacity_payload, changes_payload, clear_test_data_payload, configure_line_destination_payload, delete_entity_payload, execute_trip_payload, get_state_payload, health_payload, import_customers_payload, list_entity_payload, optimize_trip_payload, pricing_quote_payload, recognize_order_payload, recognize_order_status_payload, report_order_correction_payload, restore_backup_payload, update_state_payload, upsert_entity_payload, user_action_payload
 from api.storage import create_session_token, verify_session_token
+
+
+@contextmanager
+def patch_line_reads(list_records):
+    def destination(destination_id):
+        return next((row for row in list_records('lineDestinations')['items']
+                     if (row.get('destinationId') or row.get('id')) == destination_id), None)
+
+    def customer_orders(customer, order_number=''):
+        return list_records('orders', query=order_number or customer)['items']
+
+    with (
+        patch('api.line_bot.list_records', side_effect=list_records),
+        patch('api.line_bot.load_line_destination', side_effect=destination),
+        patch('api.line_bot.load_line_customer_orders', side_effect=customer_orders),
+    ):
+        yield
 
 
 class ServiceTests(unittest.TestCase):
@@ -27,7 +45,7 @@ class ServiceTests(unittest.TestCase):
         }
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         signature = base64.b64encode(hmac.new(b'secret', body, hashlib.sha256).digest()).decode('ascii')
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.upsert_record') as upsert, patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.load_line_destination', return_value=None), patch('api.line_bot.upsert_record') as upsert, patch('api.line_bot._line_api_post') as line_post:
             result = handle_line_webhook(body, signature)
         self.assertEqual(result['handled'], 1)
         self.assertEqual(upsert.call_args.args[0], 'lineDestinations')
@@ -50,7 +68,7 @@ class ServiceTests(unittest.TestCase):
         }
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         signature = base64.b64encode(hmac.new(b'secret', body, hashlib.sha256).digest()).decode('ascii')
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', return_value={'items': []}), patch('api.line_bot.upsert_record') as upsert, patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.load_line_destination', return_value=None), patch('api.line_bot.upsert_record') as upsert, patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         upsert.assert_not_called()
         self.assertIn('請先輸入', line_post.call_args.args[1]['messages'][0]['text'])
@@ -74,7 +92,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'o1', 'orderNumber': 'WO-1', 'orderDate': '2026-07-07', 'billingCustomer': '三青', 'status': '未完成', 'totalPrice': 1200}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         reply_text = line_post.call_args.args[1]['messages'][0]['text']
         self.assertIn('【工單查詢】', reply_text)
@@ -132,7 +150,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'c1', 'name': '媽媽公司', 'role': '上游', 'taxId': '12345678', 'phone': '2222-3333', 'address': '台北市'}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         reply_text = line_post.call_args.args[1]['messages'][0]['text']
         self.assertIn('【客戶/廠商查詢】', reply_text)
@@ -161,7 +179,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'c1', 'name': '媽媽公司', 'role': '上游'}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         self.assertIn('媽媽公司', line_post.call_args.args[1]['messages'][0]['text'])
 
@@ -215,7 +233,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'c1', 'name': '媽媽公司', 'role': '上游'}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         reply_text = line_post.call_args.args[1]['messages'][0]['text']
         self.assertIn('【客戶/廠商查詢】', reply_text)
@@ -242,7 +260,7 @@ class ServiceTests(unittest.TestCase):
                 ]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         message = line_post.call_args.args[1]['messages'][0]
         self.assertIn('WO-FS', message['text'])
@@ -269,7 +287,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'GCUSTOMER', 'destinationId': 'GCUSTOMER', 'type': 'group', 'active': True, 'accessMode': 'customer', 'customerName': '富盛印刷'}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         message = line_post.call_args.args[1]['messages'][0]
         self.assertIn('【富盛印刷查詢窗口】', message['text'])
@@ -279,7 +297,7 @@ class ServiceTests(unittest.TestCase):
     def test_line_customer_group_blocks_finance_and_cross_module_queries(self):
         from api import line_bot
         destination = {'type': 'group', 'accessMode': 'customer', 'customerName': '富盛印刷'}
-        with patch('api.line_bot._is_active_destination', return_value=True), patch('api.line_bot._interpret_query_with_ai') as ai_query:
+        with patch('api.line_bot._interpret_query_with_ai') as ai_query:
             reply = line_bot._build_reply_text('應收欠款多少', 'GCUSTOMER', 'group', destination)
         self.assertIn('只能查看貴公司的工單編號、品名與狀態', reply)
         ai_query.assert_not_called()
@@ -298,8 +316,7 @@ class ServiceTests(unittest.TestCase):
     def test_line_unassigned_customer_group_is_locked(self):
         from api import line_bot
         destination = {'type': 'group', 'accessMode': 'customer', 'customerName': ''}
-        with patch('api.line_bot._is_active_destination', return_value=True):
-            reply = line_bot._build_reply_text('工單排程', 'GCUSTOMER', 'group', destination)
+        reply = line_bot._build_reply_text('工單排程', 'GCUSTOMER', 'group', destination)
         self.assertIn('尚未指定客戶', reply)
 
     def test_line_smart_query_understands_receivable_question(self):
@@ -321,7 +338,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'r1', 'customer': '佳德印刷有限公司', 'orderNumber': 'WO-2', 'amount': 3000, 'received': 1000}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         reply_text = line_post.call_args.args[1]['messages'][0]['text']
         self.assertIn('【應收未收】', reply_text)
@@ -346,7 +363,7 @@ class ServiceTests(unittest.TestCase):
                 return {'items': [{'id': 'o1', 'orderNumber': '115060162', 'billingCustomer': '三青', 'status': '未完成'}]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         reply_text = line_post.call_args.args[1]['messages'][0]['text']
         self.assertIn('【工單查詢】', reply_text)
@@ -375,7 +392,7 @@ class ServiceTests(unittest.TestCase):
                 ]}
             return {'items': []}
 
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch_line_reads(fake_list_records), patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         reply_text = line_post.call_args.args[1]['messages'][0]['text']
         self.assertIn('【待送工單】', reply_text)

@@ -61,6 +61,12 @@ def ensure_record_storage():
                     line_order_choices.ensure_table(cur)
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_updated_idx ON app_records(entity, updated_at)')
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_deleted_idx ON app_records(entity, deleted)')
+                    cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_destination_idx
+                        ON app_records ((COALESCE(NULLIF(data_json->>'destinationId', ''), record_id)))
+                        WHERE entity='lineDestinations' AND NOT deleted''')
+                    cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_customer_idx
+                        ON app_records ((lower(btrim(data_json->>'billingCustomer', E' \\t\\n\\r'))))
+                        WHERE entity='orders' AND NOT deleted''')
                 conn.commit()
             _migrate_postgres_once()
         else:
@@ -255,6 +261,64 @@ def dashboard_counts(entities, today):
             'unpaid_payable': sum(numeric(row.get('amount')) > numeric(row.get('paid')) for row in rows),
         }
     return result
+
+
+def load_line_destination(destination_id):
+    if not destination_id:
+        return None
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_db_connection() as conn, conn.cursor() as cur:
+            cur.execute('''SELECT record_id, data_json, updated_at FROM app_records
+                WHERE entity='lineDestinations' AND NOT deleted
+                  AND COALESCE(NULLIF(data_json->>'destinationId', ''), record_id) = %s
+                ORDER BY (data_json->'active' IS DISTINCT FROM 'false'::jsonb) DESC,
+                         updated_at DESC, record_id LIMIT 1''', (destination_id,))
+            row = cur.fetchone()
+            return {**row['data_json'], 'id': row['record_id'], '_updatedAt': int(row['updated_at'])} if row else None
+    with RECORDS_LOCK:
+        rows = _load_local().get('lineDestinations', {})
+    matches = [(rid, row) for rid, row in rows.items() if not row.get('deleted')
+               and (row['data'].get('destinationId') or rid) == destination_id]
+    if not matches:
+        return None
+    rid, row = min(matches, key=lambda pair: (pair[1]['data'].get('active') is False, -int(pair[1]['updatedAt']), pair[0]))
+    return {**row['data'], 'id': rid, '_updatedAt': int(row['updatedAt'])}
+
+
+def load_line_customer_orders(customer, order_number=''):
+    """Read the customer-visible fields for one company in a single query."""
+    customer_key = str(customer or '').strip().casefold()
+    if not customer_key:
+        return []
+    order_key = ''.join(str(order_number or '').split()).casefold()
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_db_connection() as conn, conn.cursor() as cur:
+            sql = '''SELECT record_id AS id, data_json->>'billingCustomer' AS "billingCustomer",
+                       data_json->>'orderNumber' AS "orderNumber", data_json->>'itemName' AS "itemName",
+                       data_json->>'status' AS status, data_json->>'createdAt' AS "createdAt"
+                FROM app_records WHERE entity='orders' AND NOT deleted
+                  AND lower(btrim(data_json->>'billingCustomer', E' \\t\\n\\r')) = lower(%s)'''
+            params = (str(customer).strip(),)
+            if order_key:
+                sql += " AND lower(regexp_replace(data_json->>'orderNumber', '[[:space:]]+', '', 'g')) = %s"
+                params += (order_key,)
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+    else:
+        with RECORDS_LOCK:
+            orders = _load_local().get('orders', {})
+        fields = ('billingCustomer', 'orderNumber', 'itemName', 'status', 'createdAt')
+        rows = [{**{field: row['data'].get(field) for field in fields}, 'id': rid}
+                for rid, row in orders.items() if not row.get('deleted')
+                and str(row['data'].get('billingCustomer') or '').strip().casefold() == customer_key
+                and (not order_key or ''.join(str(row['data'].get('orderNumber') or '').split()).casefold() == order_key)]
+    # Match the application’s company rules even if the database rounds some
+    # Unicode differences together. No other company’s row can leave this function.
+    return [row for row in rows
+            if str(row.get('billingCustomer') or '').strip().casefold() == customer_key
+            and (not order_key or ''.join(str(row.get('orderNumber') or '').split()).casefold() == order_key)]
 
 
 def get_records_by_ids(entity, ids):

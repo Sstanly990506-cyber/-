@@ -122,6 +122,17 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.posts), 5)
         self.assertEqual(records.all_records('events'), [])
 
+    def test_customer_product_miss_loads_chat_and_order_rows_once(self):
+        with (
+            patch.object(line_bot, 'load_line_destination', wraps=records.load_line_destination) as destination,
+            patch.object(line_bot, 'load_line_customer_orders', wraps=records.load_line_customer_orders) as orders,
+            patch.object(line_bot, 'list_records', side_effect=AssertionError('legacy scan')),
+        ):
+            self.send('@三青 不存在品名的工單好了嗎？', 'unknown-item')
+            self.assertIn('WO-1', self.posts[-1]['messages'][0]['text'])
+            destination.assert_called_once_with('G1')
+            orders.assert_called_once_with('測試-公司', '')
+
     def test_all_groups_are_visible_and_an_older_group_can_be_bound(self):
         for index in range(105):
             group = f'G{index + 1000}'

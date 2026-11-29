@@ -13,7 +13,7 @@ class CustomerFlowTests(unittest.TestCase):
             {'id':'f','orderNumber':'260600','itemName':'舊單','billingCustomer':'新-公司','status':'未完成','updatedAt':'2099-01-01'},
             {'id':'g','orderNumber':'260700','itemName':'取消項目','billingCustomer':'新-公司','status':'取消'},
         ]
-        self.patcher=patch.object(line_bot,'all_records',side_effect=lambda entity,query='': list(self.rows));self.patcher.start();self.addCleanup(self.patcher.stop)
+        self.patcher=patch.object(line_bot,'load_line_customer_orders',side_effect=lambda customer,order_number='': list(self.rows));self.patcher.start();self.addCleanup(self.patcher.stop)
     def query(self,text):
         return line_bot._build_customer_portal_reply(text,'新-公司','G123456789','group','event-1')
     def test_natural_question_lists_only_own_pending_newest_first_without_dates_or_prices(self):
@@ -38,7 +38,7 @@ class CustomerFlowTests(unittest.TestCase):
         self.assertIn('查不到',response)
         task.assert_called_once_with('G123456789','order_not_found',order_number='260500',customer_name='新-公司',event_id='event-1')
     def test_no_task_and_no_claim_of_not_found_when_database_fails(self):
-        with patch.object(line_bot,'all_records',side_effect=RuntimeError('offline')),patch('api.line_tasks.record_group_issue') as task:
+        with patch.object(line_bot,'load_line_customer_orders',side_effect=RuntimeError('offline')),patch('api.line_tasks.record_group_issue') as task:
             response=self.query('請問 260500 工單狀態？')
         self.assertIn('讀取未完成',response);task.assert_not_called()
     def test_failed_task_is_reported_and_never_silently_claimed_as_sent(self):
@@ -61,6 +61,21 @@ class CustomerFlowTests(unittest.TestCase):
                 reply = self.query(question)
                 self.assertIn('26A05P0127（新品甲） 目前狀態是「未完成」', reply)
                 self.assertNotIn('2026-12-31', reply)
+
+    def test_casual_progress_question_reads_item_status_without_ai(self):
+        with patch.object(line_bot, '_interpret_query_with_ai') as model:
+            reply = self.query('幫我看一下新品甲目前處理到哪了？')
+        self.assertIn('26A05P0127（新品甲）', reply)
+        self.assertIn('未完成', reply)
+        model.assert_not_called()
+
+    def test_ambiguous_order_question_explains_how_to_choose(self):
+        with patch('api.line_tasks.record_group_issue') as task:
+            reply = self.query('那批亮面盒子弄完了嗎？')
+        self.assertIn('我還無法確認是哪一張', reply)
+        self.assertIn('26A05P0127', reply.order_numbers)
+        self.assertIn('a', reply.order_ids)
+        task.assert_not_called()
 
     def test_choose_completed_and_sent_without_mixing_statuses(self):
         complete=self.query('已完成工單');sent=self.query('已送出工單')
