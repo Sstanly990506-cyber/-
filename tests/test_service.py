@@ -45,12 +45,12 @@ class ServiceTests(unittest.TestCase):
         }
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         signature = base64.b64encode(hmac.new(b'secret', body, hashlib.sha256).digest()).decode('ascii')
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.load_line_destination', return_value=None), patch('api.line_bot.upsert_record') as upsert, patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.load_line_destination', return_value=None), patch('api.line_bot.write_record_batch') as upsert, patch('api.line_bot._line_api_post') as line_post:
             result = handle_line_webhook(body, signature)
         self.assertEqual(result['handled'], 1)
-        self.assertEqual(upsert.call_args.args[0], 'lineDestinations')
-        self.assertEqual(upsert.call_args.args[1], 'U1234567890')
-        self.assertEqual(upsert.call_args.args[2]['accessMode'], 'customer')
+        self.assertEqual(upsert.call_args.args[0][0][0], 'lineDestinations')
+        self.assertEqual(upsert.call_args.args[0][0][1], 'U1234567890')
+        self.assertEqual(upsert.call_args.args[0][0][2]['accessMode'], 'customer')
         self.assertEqual(line_post.call_args.args[0], 'https://api.line.me/v2/bot/message/reply')
         message = line_post.call_args.args[1]['messages'][0]
         self.assertIn('quickReply', message)
@@ -68,7 +68,7 @@ class ServiceTests(unittest.TestCase):
         }
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         signature = base64.b64encode(hmac.new(b'secret', body, hashlib.sha256).digest()).decode('ascii')
-        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.load_line_destination', return_value=None), patch('api.line_bot.upsert_record') as upsert, patch('api.line_bot._line_api_post') as line_post:
+        with patch.dict('os.environ', {'LINE_CHANNEL_SECRET': 'secret', 'LINE_CHANNEL_ACCESS_TOKEN': 'token'}), patch('api.line_bot.load_line_destination', return_value=None), patch('api.line_bot.write_record_batch') as upsert, patch('api.line_bot._line_api_post') as line_post:
             handle_line_webhook(body, signature)
         upsert.assert_not_called()
         self.assertIn('請先輸入', line_post.call_args.args[1]['messages'][0]['text'])
@@ -538,10 +538,31 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn('accessToken', payload)
         self.assertNotIn('channelSecret', payload)
 
+    def test_line_push_retries_only_remaining_group_with_same_provider_key(self):
+        import uuid
+        from api import line_bot
+        routes = [
+            {'id': rid, 'destinationId': rid, 'accessMode': 'internal'}
+            for rid in ('one', 'two')
+        ]
+        routes.append({'id': 'customer', 'destinationId': 'customer', 'accessMode': 'customer'})
+        key = uuid.uuid4()
+        with patch.object(line_bot, 'line_is_configured', return_value=True), \
+                patch.object(line_bot, '_active_destinations', return_value=routes), \
+                patch.object(line_bot, '_line_api_post', side_effect=[{}, line_bot.LineBotError('offline'), {}]) as post:
+            first = line_bot.send_line_message('測試提醒', key)
+            self.assertEqual(first['sent'], 1)
+            self.assertEqual([item['id'] for item in first['failed']], ['two'])
+            second = line_bot.send_line_message('測試提醒', key, ['two'])
+        self.assertEqual(second['sent'], 1)
+        self.assertEqual([call.args[1]['to'] for call in post.call_args_list], ['one', 'two', 'two'])
+        self.assertNotEqual(post.call_args_list[0].kwargs['retry_key'], post.call_args_list[1].kwargs['retry_key'])
+        self.assertEqual(post.call_args_list[1].kwargs['retry_key'], post.call_args_list[2].kwargs['retry_key'])
+
     def test_admin_can_configure_customer_line_destination(self):
         destination = {'id': 'G1', 'destinationId': 'G1', 'type': 'group', 'active': True}
         with patch('api.service.verify_session_token', return_value={'username': 'admin', 'role': 'admin'}), patch('api.service.get_record', return_value={**destination, '_updatedAt': 17}), patch('api.service.write_record_batch', return_value={'ok': True}) as upsert:
-            result = configure_line_destination_payload('token', {'id': 'G1', 'accessMode': 'customer', 'customerName': '富盛印刷'})
+            result = configure_line_destination_payload('token', {'id': 'G1', 'expectedVersion':17, 'accessMode': 'customer', 'customerName': '富盛印刷'})
         self.assertTrue(result['ok'])
         self.assertEqual(result['destination']['customerName'], '富盛印刷')
         self.assertEqual(upsert.call_args.args[0][0][2]['accessMode'], 'customer')
@@ -826,10 +847,10 @@ class ServiceTests(unittest.TestCase):
 
     def test_admin_can_import_customers_with_token(self):
         payload = {'username': 'admin', 'password': 'secret', 'customers': [{'name': '佳德印刷有限公司', 'role': '上游', 'taxId': '27595356', 'phone': '02-22269858', 'address': '新北市中和區'}]}
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.list_records', return_value={'items': []}), patch('api.service.upsert_record', return_value={'ok': True}) as upsert:
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.list_records', return_value={'items': []}), patch('api.service.write_record_batch', return_value={'ok': True}) as upsert:
             result = import_customers_payload('token', payload)
         self.assertEqual(result['count'], 1)
-        saved = upsert.call_args.args[2]
+        saved = upsert.call_args.args[0][0][2]
         self.assertEqual(saved['name'], '佳德印刷有限公司')
         self.assertEqual(saved['taxId'], '27595356')
         self.assertEqual(saved['phone'], '2226-9858')
@@ -873,12 +894,22 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(_customer_names_for_ai(), ['富盛', '雙向公司', '舊客人', '成峰'])
 
     def test_ai_recognition_uses_downstream_address_from_customer_system(self):
-        recognized = {'downstream': '威峰', 'address': ''}
+        recognized = {'downstream': '威峰裁切有限公司', 'address': ''}
         customers = {'items': [{'name': '威峰裁切有限公司', 'address': '新北市測試路1號'}]}
         with patch('api.service.list_records', return_value=customers):
             result = _fill_recognized_customer_address(recognized)
         self.assertEqual(result['address'], '新北市測試路1號')
         self.assertEqual(result['addressSource'], 'customer-system')
+
+    def test_ambiguous_delivery_customer_preserves_recognized_address(self):
+        recognized = {'downstream': '華德', 'address': '照片地址'}
+        candidates = {'items': [{'name': '華德甲', 'address': '甲址'}, {'name': '華德乙', 'address': '乙址'}]}
+        with patch('api.service.list_records', return_value=candidates):
+            result = _fill_recognized_customer_address(recognized)
+        self.assertEqual(result['downstream'], '華德')
+        self.assertEqual(result['address'], '照片地址')
+        self.assertEqual(result['customerCandidates']['downstream'], ['華德甲', '華德乙'])
+        self.assertIn('downstream', result['reviewFields'])
 
     def test_customer_system_downstream_address_overrides_header_address(self):
         recognized = {'downstream': '成峰', 'address': '廣告設計有限公司表頭地址'}

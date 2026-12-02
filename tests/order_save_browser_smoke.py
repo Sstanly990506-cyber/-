@@ -97,17 +97,20 @@ def count_requests(page):
 
 def open_saved_order(page, number):
     cell = page.locator('#ordersTbody tr').filter(has_text=number).first.locator('td.order-number-copy')
+    form = page.locator('#ordersFormScreen:not(.hidden)')
     for attempt in range(3):
+        if form.is_visible():
+            return
         try:
-            cell.scroll_into_view_if_needed()
-            break
+            cell.scroll_into_view_if_needed(timeout=5000)
+            page.wait_for_timeout(350)  # let mobile scroll events settle before tapping
+            if not form.is_visible():
+                cell.tap(timeout=5000)
+            form.wait_for(timeout=2500)
+            return
         except Error:
             if attempt == 2:
                 raise
-            page.wait_for_timeout(300)
-    page.wait_for_timeout(350)  # allow mobile scroll events to settle before the tap
-    cell.tap()
-    page.locator('#ordersFormScreen:not(.hidden)').wait_for(timeout=5000)
 
 
 def form_visible(page):
@@ -132,7 +135,7 @@ def main():
             try:
                 wait_for_server(base, proc)
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(headless=True, executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+                    browser = p.chromium.launch(headless=True, executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                     try:
                         # A request in flight remains visible, indicates progress, and rejects a second submit.
                         ctx, page, dialogs = new_page(browser, base)

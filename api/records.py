@@ -59,6 +59,13 @@ def ensure_record_storage():
                         PRIMARY KEY (entity, record_id))''')
                     backup_archive.ensure_table(cur)
                     line_order_choices.ensure_table(cur)
+                    cur.execute("""CREATE OR REPLACE FUNCTION app_order_created_time(raw text)
+                        RETURNS timestamptz LANGUAGE plpgsql STABLE STRICT SET timezone='UTC' AS $$
+                        BEGIN
+                            IF raw !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T].*)?$' THEN RETURN NULL; END IF;
+                            RETURN raw::timestamptz;
+                        EXCEPTION WHEN data_exception THEN RETURN NULL;
+                        END $$""")
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_updated_idx ON app_records(entity, updated_at)')
                     cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_deleted_idx ON app_records(entity, deleted)')
                     cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_destination_idx
@@ -321,6 +328,26 @@ def load_line_customer_orders(customer, order_number=''):
             and (not order_key or ''.join(str(row.get('orderNumber') or '').split()).casefold() == order_key)]
 
 
+def line_order_page(customer, statuses, page, size):
+    """Fetch one status page and its totals in a single database snapshot."""
+    ensure_record_storage()
+    with storage.get_db_connection() as conn, conn.cursor() as cur:
+        cur.execute("""WITH eligible AS MATERIALIZED (
+            SELECT record_id AS id, data_json->>'billingCustomer' AS "billingCustomer",
+                   data_json->>'orderNumber' AS "orderNumber", data_json->>'itemName' AS "itemName",
+                   data_json->>'status' AS status, app_order_created_time(data_json->>'createdAt') AS created
+              FROM app_records WHERE entity='orders' AND NOT deleted
+               AND lower(btrim(data_json->>'billingCustomer', E' \t\n\r')) = lower(%s)
+               AND btrim(coalesce(data_json->>'status','')) = ANY(%s)
+            ), totals AS (SELECT count(*) AS total, count(*) > count(created) AS legacy FROM eligible)
+            SELECT page.*, totals.* FROM totals CROSS JOIN LATERAL (
+                SELECT * FROM eligible ORDER BY created DESC NULLS LAST, "orderNumber" COLLATE "C" DESC, id
+                LIMIT %s OFFSET (least(%s, greatest(0, (totals.total - 1) / %s)) * %s)
+            ) AS page""", (customer.strip(), sorted(statuses), size, min(page - 1, 2147483647), size, size))
+        rows = cur.fetchall()
+    return rows, rows[0]['total'] if rows else 0, rows[0]['legacy'] if rows else False
+
+
 def get_records_by_ids(entity, ids):
     if not ids:
         return []
@@ -365,6 +392,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
         if entity not in ENTITY_FIELDS or not record_id or not isinstance(data, dict):
             raise ValueError('invalid record')
         prepared.append((entity, record_id, {**data, 'id': record_id}))
+    customer_writes = {rid: data for entity, rid, data in prepared if entity == 'customers'}
     expected_versions = expected_versions or {}
     tick = _now()
 
@@ -387,6 +415,21 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                        and str(row['data'].get('orderNumber') or '').strip() == number
                        for (e, rid), row in current.items()):
                     raise DuplicateOrderNumber(f'工單編號已存在：{number}，請使用其他編號。')
+
+        if customer_writes:
+            names = {}
+            taxes = {}
+            for (entity, rid), entry in current.items():
+                if entity == 'customers' and not entry.get('deleted') and rid not in customer_writes:
+                    row = entry['data']
+                    names[str(row.get('name') or '').strip().casefold()] = rid
+                    taxes[str(row.get('taxId') or '').strip()] = rid
+            for rid, row in customer_writes.items():
+                name = str(row.get('name') or '').strip().casefold()
+                tax = str(row.get('taxId') or '').strip()
+                if (name and name in names) or (tax and tax in taxes):
+                    raise RecordConflict('客戶名稱或統編已存在，請先核對客戶主檔。')
+                names[name] = taxes[tax] = rid
 
         if unique_inventory:
             for entity, record_id, data in prepared:
@@ -412,6 +455,10 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                         row = cur.fetchone()
                         if row:
                             current[(entity, record_id)] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
+                    if customer_writes:
+                        cur.execute("SELECT record_id, data_json FROM app_records WHERE entity='customers' AND NOT deleted")
+                        for row in cur.fetchall():
+                            current[('customers', row['record_id'])] = {**current.get(('customers', row['record_id']), {}), 'data': row['data_json']}
                     if unique_orders:
                         for entity, record_id, data in prepared:
                             if entity != 'orders' or not data.get('orderNumber'):
@@ -426,7 +473,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                             current[('inventory', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
                     validate(current)
                     for entity, record_id, data in prepared:
-                        if unique_inventory and len(prepared) > 1:
+                        if (unique_inventory or customer_writes) and len(prepared) > 1:
                             tick += 1
                         cur.execute("""INSERT INTO app_records(entity,record_id,data_json,updated_at,deleted)
                             VALUES (%s,%s,%s,%s,FALSE) ON CONFLICT(entity,record_id) DO UPDATE
@@ -440,7 +487,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             tick = max([tick, *(int(row.get('updatedAt') or 0) + 1 for rows in records.values() for row in rows.values())])
             validate({(entity, rid): row for entity, rows in records.items() for rid, row in rows.items()})
             for entity, record_id, data in prepared:
-                if unique_inventory and len(prepared) > 1:
+                if (unique_inventory or customer_writes) and len(prepared) > 1:
                     tick += 1
                 records.setdefault(entity,{})[record_id]={'data':data,'updatedAt':tick,'deleted':False}
             for entity, record_id in deletes:
@@ -595,6 +642,7 @@ def validate_backup_records(records_by_entity):
         if not isinstance(rows, list):
             raise ValueError(f'備份的 {entity} 格式錯誤，未還原任何資料。')
         seen = set()
+        order_numbers = {}
         for index, row in enumerate(rows):
             if not isinstance(row, dict):
                 raise ValueError(f'備份的 {entity} 第 {index + 1} 筆格式錯誤。')
@@ -602,6 +650,11 @@ def validate_backup_records(records_by_entity):
             if not record_id or record_id in seen:
                 raise ValueError(f'備份的 {entity} 包含空白或重複的資料 ID。')
             seen.add(record_id)
+            number = str(row.get('orderNumber') or '').strip()
+            if entity == 'orders' and number:
+                if number in order_numbers:
+                    raise ValueError(f'備份內工單編號「{number}」重複，第 {order_numbers[number]} 筆與第 {index + 1} 筆。')
+                order_numbers[number] = index + 1
             payload = {key: value for key, value in row.items() if key != '_updatedAt'}
             # Validate serialization before touching either records or settings.
             json.dumps(payload, allow_nan=False)

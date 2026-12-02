@@ -170,6 +170,12 @@ def classify_pricing_tier_with_bounds(width, height, bounds=None, rules=None):
     return 'BIG'
 
 
+def _round_price(value):
+    # Match Math.round for nonnegative monetary values in the order form.
+    import math
+    return math.floor(value + 0.5)
+
+
 def calculate_quote(payload, rules=None, customer_unit_price=None):
     if not isinstance(payload, dict):
         raise ValueError('invalid quote payload')
@@ -189,13 +195,13 @@ def calculate_quote(payload, rules=None, customer_unit_price=None):
     unit_price = _positive_number(customer_unit_price, settings['tierPrices'][tier][coating_type])
     pricing_mode = 'sheet' if tier == 'SMALL' else 'ream'
     if pricing_mode == 'sheet':
-        calculated = round(quantity * unit_price)
+        calculated = _round_price(quantity * unit_price)
     else:
-        calculated = round((width * height * quantity * unit_price) / (settings['divisor'] * 100))
+        calculated = _round_price((width * height * quantity * unit_price) / (settings['divisor'] * 100))
     minimum = settings['minimumCharges'][tier]
-    final = max(calculated, round(minimum))
+    final = max(calculated, _round_price(minimum))
     return {
-        'unitPrice': round(unit_price, 2),
+        'unitPrice': _round_price(unit_price * 100) / 100,
         'calculatedPrice': calculated,
         'finalPrice': final,
         'minimumApplied': calculated < minimum,

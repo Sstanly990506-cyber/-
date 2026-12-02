@@ -69,8 +69,9 @@ class JoinedLoginPostgresTests(unittest.TestCase):
             self.assertEqual(connections.call_count, 1)
             self.assertEqual(result['bootstrap']['settingsVersion'], settings_version(before.get('settings')))
             self.assertEqual(result['account']['allowedViews'], ['ordersView'])
+            new_title = 'new-' + uuid.uuid4().hex
             previous = result['bootstrap']['settingsVersion']
-            self.assertIsNotNone(update_settings_if_version({'appTitle': 'new'}, previous))
+            self.assertIsNotNone(update_settings_if_version({'appTitle': new_title}, previous))
             self.assertIsNone(update_settings_if_version({'appTitle': 'stale'}, previous))
-            self.assertEqual(storage.read_state()['settings']['appTitle'], 'new')
+            self.assertEqual(storage.read_state()['settings']['appTitle'], new_title)
             self.assertIsNotNone(storage.verify_session_token(result['token']))

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String, Date });
 const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8'), { context });
-const exports = ['$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml'];
+const exports = ['bindLinePush', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml'];
 const imports = new vm.SyntheticModule(exports, function () {
   for (const name of exports) this.setExport(name, name === 'isRecordDirty' ? row => false : () => {});
 }, { context });

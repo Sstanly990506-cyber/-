@@ -52,6 +52,42 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(sorted(statuses),[200,409])
         self.assertEqual(len(records.all_records('receivables')),1)
 
+    def test_customer_line_status_paginates_and_sorts_legacy_after_dates(self):
+        from api import line_bot
+        for index in range(10):
+            records.upsert_record('orders', f'own-{index}', {
+                'billingCustomer': '甲股份', 'orderNumber': f'WO-{index}',
+                'createdAt': f'2026-10-{index + 1:02d}T00:00:00Z',
+                'status': '未完成',
+            })
+        records.upsert_record('orders', 'old', {
+            'billingCustomer': '甲股份', 'orderNumber': 'LEGACY', 'createdAt': '2026-02-31',
+        })
+        records.upsert_record('orders', 'other', {
+            'billingCustomer': '甲-股份', 'orderNumber': 'OTHER', 'status': '未完成',
+        })
+        records.upsert_record('orders', 'sent', {
+            'billingCustomer': '甲股份', 'orderNumber': 'SENT', 'status': '已送出',
+        })
+        first = line_bot._reply_customer_orders('甲股份')
+        self.assertEqual(first.order_ids, tuple(f'own-{i}' for i in range(9, 1, -1)))
+        self.assertIn('共 11 筆', first)
+        self.assertIn('部分舊工單', first)
+        last = line_bot._reply_customer_orders('甲股份', page=99)
+        self.assertEqual(last.order_ids, ('own-1', 'own-0', 'old'))
+        self.assertEqual(last.page, 2)
+        self.assertEqual(line_bot._reply_customer_orders('甲股份', status='已送出').order_ids, ('sent',))
+
+    def test_import_scans_all_customers_and_keeps_missing_contact_fields(self):
+        rows = [(str(i), {'id': str(i), 'name': f'客戶{i}', 'address': '原地址',
+                         'phone': '原電話', 'role': '兩者'}) for i in range(501)]
+        records.write_record_batch([('customers', rid, row) for rid,row in rows])
+        result = service.import_customers_payload('fixture', {'customers': [{'name': '客戶0'}]})
+        self.assertEqual(result['results'][0]['id'], '0')
+        self.assertEqual(records.list_records('customers')['total'], 501)
+        customer = records.get_record('customers', '0')
+        self.assertEqual((customer['phone'], customer['address'], customer['role']), ('原電話', '原地址', '兩者'))
+
     def test_fast_line_queries_use_exact_scopes_and_only_customer_fields(self):
         records.upsert_record('lineDestinations', 'legacy-binding', {
             'destinationId': 'G1', 'active': True, 'customerName': '三青-測試',

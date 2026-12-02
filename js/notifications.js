@@ -1,4 +1,7 @@
-﻿import { $, formatTs, downloadCsv, escapeHtml } from './shared.js';
+import { bindLinePush } from './line-push.js';
+import { $, formatTs, downloadCsv, escapeHtml } from './shared.js';
+
+import { readCustomerDirectory } from './customer-directory.js';
 
 const LINE_OFFICIAL_ACCOUNT_ID = '@971smwet';
 const LINE_OFFICIAL_ACCOUNT_LINK = `https://line.me/R/ti/p/${LINE_OFFICIAL_ACCOUNT_ID}`;
@@ -103,14 +106,15 @@ export function renderNotifications(state) {
   if ($('lineOfficialAccountLink')) $('lineOfficialAccountLink').href = LINE_OFFICIAL_ACCOUNT_LINK;
 }
 
-function customerOptions(state, selected) {
-  const names = [...new Set((state.customers || []).map((row) => String(row.name || '').trim()).filter(Boolean))]
+function customerOptions(customers, selected) {
+  const names = [...new Set((customers || [])
+    .filter(row => row.active !== false).map((row) => String(row.name || '').trim()).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, 'zh-Hant'));
   if (selected && !names.includes(selected)) names.unshift(selected);
   return ['<option value="">請選擇客戶</option>', ...names.map((name) => `<option value="${escapeHtml(name)}"${name === selected ? ' selected' : ''}>${escapeHtml(name)}</option>`)].join('');
 }
 
-function renderLineDestinationSettings(state, destinations) {
+function renderLineDestinationSettings(state, destinations, customers) {
   const root = $('lineDestinationSettings');
   if (!root) return;
   if (!destinations.length) {
@@ -122,13 +126,13 @@ function renderLineDestinationSettings(state, destinations) {
     const mode = destination.accessMode === 'internal' ? 'internal' : 'customer';
     const customer = String(destination.customerName || '');
     const disabled = canEdit ? '' : ' disabled';
-    return `<div class="card line-destination-row" data-line-destination="${escapeHtml(destination.id || '')}">
+    return `<div class="card line-destination-row" data-line-version="${Number(destination.version)}" data-line-destination="${escapeHtml(destination.id || '')}">
       <div><strong>${escapeHtml(destination.label || 'LINE 聊天室')}</strong><span class="sub">${escapeHtml(destination.type || 'user')}</span></div>
       <label>權限模式<select data-line-mode${disabled}>
         <option value="customer"${mode === 'customer' ? ' selected' : ''}>客戶查詢</option>
         <option value="internal"${mode === 'internal' ? ' selected' : ''}>內部完整查詢</option>
       </select></label>
-      <label>指定客戶<select data-line-customer${mode === 'internal' ? ' disabled' : ''}${disabled}>${customerOptions(state, customer)}</select></label>
+      <label>指定客戶<select data-line-customer${mode === 'internal' ? ' disabled' : ''}${disabled}>${customerOptions(customers, customer)}</select></label>
       ${canEdit ? '<button class="btn primary" type="button" data-save-line-destination>儲存權限</button>' : '<span class="sub">僅管理員可修改</span>'}
     </div>`;
   }).join('');
@@ -146,20 +150,25 @@ function renderLineDestinationSettings(state, destinations) {
       const accessMode = row?.querySelector('[data-line-mode]')?.value || 'customer';
       const customerName = row?.querySelector('[data-line-customer]')?.value || '';
       if (accessMode === 'customer' && !customerName) return alert('客戶查詢模式必須指定一家公司。');
+      if (button.disabled) return;
+      const label = button.textContent;
       button.disabled = true;
+      button.textContent = '處理中…';
       try {
         const response = await fetch('/api/line/destinations/configure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-          body: JSON.stringify({ id: row?.dataset.lineDestination || '', accessMode, customerName }),
+          body: JSON.stringify({ id: row?.dataset.lineDestination || '', accessMode, customerName, expectedVersion: Number(row.dataset.lineVersion) }),
         });
         const data = await response.json().catch(() => ({}));
+        if (response.status === 409) await refreshLineStatus(state);
         if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
         await refreshLineStatus(state);
       } catch (err) {
         alert(`LINE 權限儲存失敗：${err.message}`);
       } finally {
         button.disabled = false;
+        button.textContent = label;
       }
     });
   });
@@ -168,15 +177,20 @@ function renderLineDestinationSettings(state, destinations) {
 export async function refreshLineStatus(state) {
   if (!$('lineConfiguredStatus')) return;
   $('lineConfiguredStatus').textContent = '檢查中...';
+  const token = state.authToken;
   try {
     const response = await fetch('/api/line/status', {
       headers: { Authorization: `Bearer ${state.authToken || ''}` },
     });
     const data = await response.json().catch(() => ({}));
+    if (token !== state.authToken) return;
     if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
     $('lineConfiguredStatus').textContent = data.configured ? '已設定' : '未設定';
     if ($('lineDestinationCount')) $('lineDestinationCount').textContent = String(data.destinationCount || 0);
-    renderLineDestinationSettings(state, data.destinations || []);
+    if (token !== state.authToken) return;
+    const customers = state.userRole === 'admin' && data.destinations?.length ? await readCustomerDirectory(state) : state.customers;
+    if (token !== state.authToken) return;
+    renderLineDestinationSettings(state, data.destinations || [], customers);
     if ($('lineStatusDetail')) {
       if (!data.configured) {
         $('lineStatusDetail').textContent = '尚未設定 LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN，請到 Vercel 環境變數設定。';
@@ -187,22 +201,11 @@ export async function refreshLineStatus(state) {
       }
     }
   } catch (err) {
+    if (token !== state.authToken) return;
     const status = $('lineConfiguredStatus');
     if (status) status.textContent = '檢查失敗';
     if ($('lineStatusDetail')) $('lineStatusDetail').textContent = `LINE 狀態檢查失敗：${err.message}`;
   }
-}
-
-async function sendLineTest(state) {
-  const message = `三青系統 LINE 測試通知\n時間：${new Date().toLocaleString()}\n如果你收到這則訊息，代表 LINE 通知已可正常發送。`;
-  const response = await fetch('/api/line/push', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-    body: JSON.stringify({ message, manual: true }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
 }
 
 export function bindNotificationEvents(state, saveState, renderAll) {
@@ -252,14 +255,7 @@ export function bindNotificationEvents(state, saveState, renderAll) {
   });
 
   $('refreshLineStatusBtn')?.addEventListener('click', () => refreshLineStatus(state));
-  $('sendLineTestBtn')?.addEventListener('click', async () => {
-    try {
-      const result = await sendLineTest(state);
-      alert(`LINE 測試通知已送出：${result.sent || 0} 個對象。`);
-      await refreshLineStatus(state);
-    } catch (err) {
-      alert(`LINE 測試通知失敗：${err.message}`);
-      await refreshLineStatus(state);
-    }
-  });
+  bindLinePush($('sendLineTestBtn'), state,
+    () => `三青系統 LINE 測試通知\n時間：${new Date().toLocaleString()}`,
+    () => refreshLineStatus(state));
 }

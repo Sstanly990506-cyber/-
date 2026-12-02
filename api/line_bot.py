@@ -3,6 +3,7 @@
 The webhook verifies LINE signatures, stores explicitly bound chat
 destinations, and answers small read-only queries against the system records.
 """
+import uuid
 import base64
 import hashlib
 import hmac
@@ -20,7 +21,8 @@ from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore
 
 from api import line_order_choices
-from api.records import RecordConflict, get_record, list_records, load_line_customer_orders, load_line_destination, upsert_record, write_record_batch
+from api import storage
+from api.records import line_order_page, RecordConflict, get_record, list_records, load_line_customer_orders, load_line_destination, write_record_batch
 
 def all_records(entity, query=""):
     try:
@@ -39,7 +41,7 @@ LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply'
 LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push'
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 LINE_DESTINATION_ENTITY = 'lineDestinations'
-LINE_ASSISTANT_VERSION = '20261129-line-fast-1'
+LINE_ASSISTANT_VERSION = '20261203-audit-fixes-1'
 logger = logging.getLogger(__name__)
 DONE_STATUS = '已完成'
 INTERNAL_ACCESS_MODE = 'internal'
@@ -84,29 +86,40 @@ def line_status_payload():
                 'accessMode': _destination_access_mode(row),
                 'customerName': str(row.get('customerName') or '').strip(),
                 'lastSeenAt': row.get('lastSeenAt') or '',
+                'version': int(row.get('_updatedAt') or 0),
             }
             for row in destinations
         ],
     }
 
 
-def send_line_message(text=None):
+def send_line_message(text=None, request_id=None, retry_ids=None):
     if not line_is_configured():
         raise LineBotError('LINE 尚未設定 LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN', 503)
     message = _trim_text(text or _build_system_reminder())
     destinations = [row for row in _active_destinations() if _destination_access_mode(row) == INTERNAL_ACCESS_MODE]
-    if not destinations:
+    if not destinations and retry_ids is None:
         raise LineBotError('尚未綁定任何內部 LINE 聊天室；客戶群組不會接收內部主動提醒。', 400)
+    unavailable = []
+    if retry_ids is not None:
+        active_ids = {row.get('id') for row in destinations}
+        unavailable = sorted(set(retry_ids) - active_ids)
+        destinations = [row for row in destinations if row.get('id') in retry_ids]
     sent = []
     failed = []
     for row in destinations:
         destination = row.get('destinationId') or row.get('id')
         try:
-            _line_api_post(LINE_PUSH_URL, {'to': destination, 'messages': [{'type': 'text', 'text': message}]})
+            body = {'to': destination, 'messages': [{'type': 'text', 'text': message}]}
+            if request_id:
+                key = str(uuid.uuid5(request_id, destination))
+                _line_api_post(LINE_PUSH_URL, body, retry_key=key)
+            else:
+                _line_api_post(LINE_PUSH_URL, body)
             sent.append(row.get('id') or destination)
         except LineBotError as err:
             failed.append({'id': row.get('id') or destination, 'error': str(err)})
-    return {'ok': not failed, 'sent': len(sent), 'failed': failed, 'message': message}
+    return {'ok': not failed, 'sent': len(sent), 'failed': failed, 'unavailable': unavailable, 'message': message}
 
 
 def handle_line_webhook(raw_body, signature):
@@ -158,7 +171,7 @@ def _verify_signature(body, signature):
     return hmac.compare_digest(expected, str(signature or '').strip())
 
 
-def _line_api_post(url, payload):
+def _line_api_post(url, payload, retry_key=None):
     data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     request = urllib.request.Request(
         url,
@@ -169,6 +182,8 @@ def _line_api_post(url, payload):
         },
         method='POST',
     )
+    if retry_key:
+        request.add_header('X-Line-Retry-Key', retry_key)
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
             body = response.read()
@@ -182,8 +197,12 @@ def _line_api_post(url, payload):
                     result['sentMessages'] = data.get('sentMessages') or []
             return result
     except urllib.error.HTTPError as err:
+        if retry_key and err.code == 409 and err.headers.get('X-Line-Accepted-Request-Id'):
+            return {'status': 200}
         detail = err.read().decode('utf-8', errors='replace')
         raise LineBotError(f'LINE API HTTP {err.code}: {detail}', err.code) from err
+    except TimeoutError as err:
+        raise LineBotError('LINE API 連線逾時', 502) from err
     except urllib.error.URLError as err:
         raise LineBotError(f'LINE API 連線失敗：{err.reason}', 502) from err
 
@@ -258,9 +277,11 @@ def _source_destination(source):
 def _save_destination(destination_id, destination_type, event=None, existing=None):
     now = int(time.time() * 1000)
     existing = existing if existing is not None else _destination_config(destination_id, destination_type)
+    record_id = existing.get('id') or destination_id
+    version = int(existing.get('_updatedAt') or 0)
     access_mode = _destination_access_mode(existing, destination_type)
-    upsert_record(LINE_DESTINATION_ENTITY, destination_id, {
-        'id': destination_id,
+    data = {
+        'id': record_id,
         'destinationId': destination_id,
         'type': destination_type or 'user',
         'label': _mask_destination(destination_id),
@@ -269,8 +290,14 @@ def _save_destination(destination_id, destination_type, event=None, existing=Non
         'customerName': str(existing.get('customerName') or '').strip(),
         'lastEventType': (event or {}).get('type') or '',
         'lastSeenAt': now,
-        'createdAt': now,
-    })
+        'createdAt': existing.get('createdAt') or now,
+    }
+    try:
+        write_record_batch([(LINE_DESTINATION_ENTITY, record_id, data)],
+                           expected_versions={(LINE_DESTINATION_ENTITY, record_id): version})
+    except RecordConflict:
+        # An admin may have changed the binding while this webhook was in flight.
+        pass
 
 
 def _register_unseen_customer_group(destination_id, destination_type, already_checked=False):
@@ -418,6 +445,27 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     if _has_any(normalized, ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')):
         return '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
     order_keyword = '' if _has_any(normalized, ('品名', '產品名稱')) else _extract_customer_order_keyword(text)
+    item_label = re.fullmatch(r'(?:品名|產品名稱)[：:\s]*([0-9]+)', normalized)
+    if item_label:
+        try:
+            rows = _read_customer_orders(customer_name)
+        except Exception:
+            return '工單資料讀取未完成，請稍後再試。'
+        return _reply_customer_item(customer_name, item_label[1], '', rows=rows) or '查不到這個品名，請提供完整品名或工單編號。'
+    if order_keyword and re.fullmatch(r'[0-9]+', normalized):
+        try:
+            rows = _read_customer_orders(customer_name)
+        except Exception:
+            return '工單資料讀取未完成，請稍後再試。'
+        matches = [row for row in rows if str(row.get('billingCustomer') or '').strip().casefold() == customer_name.casefold()
+                   and order_keyword in (_item_key(row.get('itemName')), _item_key(row.get('orderNumber')))]
+        if len(matches) == 1:
+            return _format_customer_order_status(matches[0], include_item=True)
+        if matches:
+            matches.sort(key=_customer_order_created_key, reverse=True)
+            return _customer_order_choices(matches[:8], '這個數字符合以下工單編號或品名，請選擇。', more=len(matches) > 8)
+        return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id,
+                                     destination_type=destination_type, event_id=event_id, rows=[])
     if order_keyword:
         return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id, destination_type=destination_type, event_id=event_id)
     if _choice_number(text) is not None and not _item_key(text).isdigit():
@@ -427,7 +475,7 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     # Quick replies and ordinary list queries must not perform a product lookup.
     if page_match or _is_customer_list_request(normalized):
         return _reply_customer_orders(customer_name, status=status or '未完成',
-                                      page=int(page_match.group(1)) if page_match else 1)
+                                      page=int(page_match.group(1).lstrip('0')[:10] or '1') if page_match else 1)
     item_keyword = _extract_item_keyword(text, customer_name)
     rows = None
     if item_keyword:
@@ -495,7 +543,7 @@ def _extract_customer_order_keyword(text):
         match = re.match(rf'\s*[:：#]?\s*({token})(?=$|[\s,，。?？：:]|目前|現在|進度|狀態|好了|完成了)', value[label.end():])
         if match and len(match[1]) >= 3:
             return match[1]
-    match = re.search(rf'(?<![A-Za-z0-9_-])({token})\s*(?:工單|訂單|(?:現在|目前)?(?:的)?(?:進度|狀態|好了嗎|做完了嗎))', value)
+    match = re.search(rf'(?<![A-Za-z0-9_-])({token})\s*(?:工單|訂單|(?:現在|目前)?(?:的)?(?:進度|狀態|好了嗎|做完了嗎|(?:預計)?(?:什麼時候|何時|幾時)(?:會|可以|能)?(?:好|完成|完工)))', value)
     return match[1] if match and len(match[1]) >= 3 else ''
 
 
@@ -608,8 +656,12 @@ def _customer_order_created_key(row):
 
 
 def _reply_customer_orders(customer_name, order_keyword='', status='未完成', page=1, destination_id='', destination_type='', event_id='', rows=None):
+    page_size = 8
+    total = None
     try:
-        if rows is None:
+        if rows is None and not order_keyword and storage.DATABASE_URL:
+            rows, total, legacy = line_order_page(customer_name, _CUSTOMER_ORDER_STATUSES[status], max(1, page), page_size)
+        elif rows is None:
             rows = _read_customer_orders(customer_name, order_keyword)
     except Exception:
         return '工單資料讀取未完成，請稍後再試。'
@@ -622,7 +674,8 @@ def _reply_customer_orders(customer_name, order_keyword='', status='未完成', 
         rows = [row for row in rows if re.sub(r'\s+', '', str(row.get('orderNumber') or '')).lower() == order_key]
     if not order_keyword:
         rows = [row for row in rows if str(row.get('status') or '').strip() in _CUSTOMER_ORDER_STATUSES.get(status, set())]
-    rows.sort(key=_customer_order_created_key, reverse=True)
+    if total is None:
+        rows.sort(key=_customer_order_created_key, reverse=True)
     if not rows:
         reminder = ''
         if order_keyword and destination_type in {'group', 'room'} and destination_id:
@@ -632,13 +685,13 @@ def _reply_customer_orders(customer_name, order_keyword='', status='未完成', 
         return f'您好，目前查不到這張工單，請三青員工協助您確認。{reminder}' if order_keyword else f'目前沒有{status}工單。'
     if order_keyword:
         return _format_customer_order_status(rows[0])
-    page_size = 8
-    pages = max(1, (len(rows) + page_size - 1) // page_size)
+    count = len(rows) if total is None else total
+    pages = max(1, (count + page_size - 1) // page_size)
     page = min(max(1, page), pages)
-    shown = rows[(page - 1) * page_size:page * page_size]
-    header = f'【{customer_name}｜{status}工單】共 {len(rows)} 筆，第 {page}/{pages} 頁'
+    shown = rows[(page - 1) * page_size:page * page_size] if total is None else rows
+    header = f'【{customer_name}｜{status}工單】共 {count} 筆，第 {page}/{pages} 頁'
     reply = _customer_order_choices(shown, header, status, page, pages)
-    if any(not _customer_order_created_key(row)[0] for row in rows):
+    if (legacy if total is not None else any(not _customer_order_created_key(row)[0] for row in rows)):
         reply = CustomerOrderReply(str(reply) + '\n部分舊工單未記錄建立時間，列於已知時間工單之後。',
                                    reply.order_numbers, status, page, pages, reply.order_ids)
     return reply
@@ -1325,7 +1378,7 @@ def _is_pending_order(row):
 def _is_order_question(normalized, order_keyword=''):
     return bool(order_keyword) or _has_any(normalized, (
         '工單', '訂單', '編號', '進度', '好了嗎', '完成了嗎', '做完了嗎',
-        '交貨', '交期', '哪一天', '哪天',
+        '交貨', '交期', '哪一天', '哪天', '好了沒', '做好了沒', '什麼時候會好', '什麼時候會完成', '何時會完成',
     ))
 
 

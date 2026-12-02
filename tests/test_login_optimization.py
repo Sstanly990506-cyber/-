@@ -1,5 +1,6 @@
 import copy
 import os
+import uuid
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -61,13 +62,20 @@ class LoginPostgresTests(unittest.TestCase):
         with patch.object(storage, 'DATABASE_URL', url), patch.object(storage, 'STORAGE_READY', False), \
                 patch.object(storage, 'STORAGE_INITIALIZING', False):
             storage.ensure_storage()
-            storage.register_user('query-test', 'correct-password', '測試', role='ops', allowed_views=['ordersView'])
+            username = 'query-' + uuid.uuid4().hex
+            self.addCleanup(self.remove_test_user, url, username)
+            storage.register_user(username, 'correct-password', '測試', role='ops', allowed_views=['ordersView'])
             with patch.object(storage, 'get_db_connection', wraps=storage.get_db_connection) as get_conn:
-                account, token = storage.authenticate_user_with_session('query-test', 'correct-password')
+                account, token = storage.authenticate_user_with_session(username, 'correct-password')
             self.assertEqual(get_conn.call_count, 1)
             self.assertEqual(account['display'], '測試')
             self.assertEqual(account['allowedViews'], ['ordersView'])
             self.assertIsNotNone(storage.verify_session_token(token))
             with storage.get_db_connection() as conn:
-                conn.execute("UPDATE app_users SET session_version = 'changed' WHERE username_key = 'query-test'")
+                conn.execute("UPDATE app_users SET session_version = 'changed' WHERE username_key = %s", (username,))
             self.assertIsNone(storage.verify_session_token(token))
+
+    @staticmethod
+    def remove_test_user(url, username):
+        with storage.connect(url) as conn:
+            conn.execute('DELETE FROM app_users WHERE username_key=%s', (username,))

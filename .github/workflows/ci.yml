@@ -42,6 +42,33 @@ jobs:
       - name: Run tests
         env:
           AUDIT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          COLD_START_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          TEST_JOIN_LOGIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          TEST_LOGIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          ACCOUNT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          LINE_TASK_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
         run: python -m unittest discover -s tests -v
       - name: Frontend behavior tests
         run: node --experimental-vm-modules --test tests/*.mjs
+
+      - name: Install Chromium
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Verify critical browser flows
+        env:
+          CHROMIUM_PATH: ""
+        run: |
+          python tests/order_save_browser_smoke.py
+          python tests/order_compare_browser_smoke.py
+          python tests/backup_browser_smoke.py
+          python tests/finance_browser_smoke.py
+          APP_DATA_DIR="$(mktemp -d)" DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret python api_server.py --host 127.0.0.1 --port 4186 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4186/ -o /dev/null; then break; fi
+            sleep 1
+          done
+          python tests/remember_browser_smoke.py
+          python tests/remember_switch_browser_smoke.py

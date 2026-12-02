@@ -60,7 +60,7 @@ def main():
             try:
                 wait_for_server(base, server)
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+                    browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                     page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
                     page.set_default_timeout(10000)
                     page.on('dialog', lambda d: d.accept('還原備份') if d.type == 'prompt' else d.accept())

@@ -1,15 +1,16 @@
+import { readCustomerDirectory } from './customer-directory.js';
 import { createOrderDragPreview } from './orders-drag.js?v=20261016-drag-preview-1';
 import { bindOrderDeleteHold } from './orders-delete-hold.js?v=20261017-mobile-delete-1';
 import { $, getTodayText } from './shared.js?v=20261126-workflow-1';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { syncOrderToReceivables, moveOrder, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261128-operations-1';
+import { syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261128-operations-1';
 import { calculateOrderQuote, classifyOrderPricingTier, coatingTypeCode, normalizeCustomerTierBounds, normalizePricingTier, toTaiInch } from './pricing.js';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { COATING_LABELS, formatRuleSize, isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
 import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261126-workflow-1';
 import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20260714-ai-precision-1';
 import { requestOrderRecognition } from './orders-ai-request.js';
-import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20260715-mobile-company-suggestions-1';
+import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-audit-fixes-1';
 import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrderReview, selectedOrderFields, fillReviewedFields, preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
@@ -149,8 +150,8 @@ function bindOrderEnterNavigation() {
 function findCustomerByName(state, keyword) {
   const key = (keyword || '').trim().toLowerCase();
   if (!key) return null;
-  return state.customers.find((c) => (c.name || '').trim().toLowerCase() === key)
-    || state.customers.find((c) => (c.name || '').toLowerCase().includes(key));
+  const matches = state.customers.filter(c => c.active !== false && (c.name || '').trim().toLowerCase() === key);
+  return matches.length === 1 ? matches[0] : null;
 }
 function syncAddressFromDownstream(state, onlyWhenEmpty = false) {
   const downstream = $('downstreamInput')?.value || '';
@@ -890,7 +891,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
   });
   $('recognizeOrderBtn')?.addEventListener('click', () => recognizeOrderFromImage(state));
   $('reportAiCorrectionBtn')?.addEventListener('click', () => reportAiCorrection(state));
-  $('aiRecognitionReview')?.addEventListener('click', (event) => {
+  $('aiRecognitionReview')?.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-ai-candidate-field]');
     if (!button) return;
     const meta = AI_RECOGNITION_FIELDS[button.dataset.aiCandidateField];
@@ -898,9 +899,22 @@ export function bindOrderEvents(state, saveState, renderAll) {
     if (!input) return;
     input.value = button.dataset.aiCandidateValue || '';
     input.classList.remove('ai-review-required');
-    if (button.dataset.aiCandidateField === 'downstream') syncAddressFromDownstream(state);
     updateOrderSmartHint(state);
     notifyOrderDraftChange();
+    if (button.dataset.aiCandidateField !== 'downstream') return;
+    const selected = input.value;
+    const generation = orderFormGeneration;
+    const address = $('orderAddress').value;
+    try {
+      const customers = await readCustomerDirectory(state, selected);
+      if (orderFormGeneration !== generation || input.value !== selected || $('orderAddress').value !== address) return;
+      if (syncAddressFromDownstream({ customers })) {
+        updateOrderSmartHint(state);
+        notifyOrderDraftChange();
+      }
+    } catch (error) {
+      if (orderFormGeneration === generation && input.value === selected) alert(error.message);
+    }
   });
   $('refreshAiCorrectionsBtn')?.addEventListener('click', () => loadAiCorrections(state).catch((err) => alert(`載入 AI 修正紀錄失敗：${err.message}`)));
   $('exportAiCorrectionsBtn')?.addEventListener('click', () => exportAiCorrections());
@@ -1306,17 +1320,17 @@ export function bindOrderEvents(state, saveState, renderAll) {
   });
   updateTaiInchPreview();
 
-  $('downstreamInput')?.addEventListener('change', () => { syncAddressFromDownstream(state); updateOrderSmartHint(state); });
+  $('downstreamInput')?.addEventListener('change', () => { syncAddressFromDownstream(state, true); updateOrderSmartHint(state); });
   $('downstreamInput')?.addEventListener('blur', () => {
     const before = orderFormFingerprint();
-    if (syncAddressFromDownstream(state)) updateOrderSmartHint(state);
+    if (syncAddressFromDownstream(state, true)) updateOrderSmartHint(state);
     if (orderFormFingerprint() !== before) notifyOrderDraftChange();
   });
-  $('downstreamInput')?.addEventListener('input', () => { syncAddressFromDownstream(state); updateOrderSmartHint(state); });
+  $('downstreamInput')?.addEventListener('input', () => updateOrderSmartHint(state));
   $('billingCustomerInput')?.addEventListener('input', () => updateOrderSmartHint(state));
   $('billingCustomerInput')?.addEventListener('change', () => updateOrderSmartHint(state));
   $('upstreamInput')?.addEventListener('input', () => updateOrderSmartHint(state));
-  bindMissingCustomerEvents(state, saveState, renderAll);
+  bindMissingCustomerEvents(state, saveRecordConfirmed, renderAll);
   $('sheetCount')?.addEventListener('input', () => updateOrderSmartHint(state));
   $('glossType')?.addEventListener('change', () => updateOrderSmartHint(state));
   $('exportOrderBtn')?.addEventListener('click', () => {

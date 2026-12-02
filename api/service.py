@@ -453,9 +453,9 @@ def changes_payload(token,since=0,limit=1000):
     account=require_account(token);result=changes_since(since,limit)
     result['changes']=[{**row,'data':visible_record(account,row.get('entity'),row.get('data') or {})} for row in result['changes'] if account_can_read_entity(account,row.get('entity'))]
     return result
-def _all_records(entity):
-    first=list_records(entity,1,500);rows=list(first['items'])
-    for page in range(2,first['pages']+1):rows.extend(list_records(entity,page,500)['items'])
+def _all_records(entity, query=''):
+    first=list_records(entity,1,500,query) if query else list_records(entity,1,500);rows=list(first['items'])
+    for page in range(2,first.get('pages', 1)+1):rows.extend((list_records(entity,page,500,query) if query else list_records(entity,page,500))['items'])
     return rows
 def _number(value):
     try:return float(value or 0)
@@ -463,10 +463,16 @@ def _number(value):
 def _fill_recognized_customer_address(recognized):
     downstream=str(recognized.get('downstream') or '').strip()
     if not downstream:return recognized
-    customers=list_records('customers',1,20,downstream).get('items') or []
-    key=downstream.lower()
-    customer=next((row for row in customers if str(row.get('name') or '').strip().lower()==key),None)
-    if not customer:customer=next((row for row in customers if key in str(row.get('name') or '').lower()),None)
+    customers = _all_records('customers', downstream)
+    key = downstream.casefold()
+    names = [(row, str(row.get('name') or '').strip()) for row in customers if row.get('active') is not False]
+    exact = [row for row, name in names if name.casefold() == key]
+    customer = exact[0] if len(exact) == 1 else None
+    if not exact:
+        candidates = list(dict.fromkeys(name for _, name in names if key in name.casefold()))[:3]
+        if candidates:
+            recognized['customerCandidates'] = {'downstream': candidates}
+            recognized['reviewFields'] = list(dict.fromkeys([*(recognized.get('reviewFields') or []), 'downstream']))
     if customer and str(customer.get('address') or '').strip():
         recognized['downstream']=customer.get('name') or downstream
         recognized['address']=str(customer['address']).strip()
@@ -509,7 +515,10 @@ def configure_line_destination_payload(token,payload):
     if access_mode=='customer' and not customer_name:raise ApiError('customer group requires customer name',400)
     current=get_record('lineDestinations',destination_id)
     if not current:raise ApiError('LINE destination not found',404)
-    version=int(current.get('_updatedAt') or 0)
+    version = payload.get('expectedVersion')
+    if type(version) is not int or version != current.get('_updatedAt'):
+        bound = current.get('customerName') or '尚未指定客戶'
+        raise ApiError(f'群組設定已更新，目前為「{bound}」。請核對後再儲存。',409,conflict=True)
     updated={key:value for key,value in current.items() if key != '_updatedAt'}
     updated.update(accessMode=access_mode,customerName=customer_name if access_mode=='customer' else '')
     try:write_record_batch([('lineDestinations',destination_id,updated)],expected_versions={('lineDestinations',destination_id):version})
@@ -521,7 +530,17 @@ def send_line_payload(token,payload):
     if payload is not None and not isinstance(payload,dict):raise ApiError('invalid json',400)
     if (payload or {}).get('manual') is not True:raise ApiError('automatic LINE push is disabled',403)
     from api.line_bot import LineBotError, send_line_message
-    try:return send_line_message((payload or {}).get('message'))
+    try:
+        if 'requestId' not in payload:
+            return send_line_message(payload.get('message'))
+        try:
+            key = uuid.UUID(str(payload['requestId']))
+        except ValueError as err:
+            raise ApiError('推播識別碼無效。', 400) from err
+        targets = payload.get('destinations')
+        if targets is not None and (not isinstance(targets, list) or not all(isinstance(item, str) for item in targets)):
+            raise ApiError('重試對象格式錯誤。', 400)
+        return send_line_message(payload.get('message'), key, targets)
     except LineBotError as err:raise ApiError(str(err),err.status) from err
 def _format_customer_phone(value):
     text=str(value or '').strip()
@@ -535,29 +554,49 @@ def import_customers_payload(token,payload):
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     rows=payload.get('customers')
     if not isinstance(rows,list) or not rows:raise ApiError('missing customers',400)
-    existing=list_records('customers',1,5000).get('items') or []
-    by_name={str(row.get('name') or '').strip().lower():row for row in existing if str(row.get('name') or '').strip()}
-    by_tax={str(row.get('taxId') or '').strip():row for row in existing if str(row.get('taxId') or '').strip()}
-    results=[]
-    for row in rows:
-        if not isinstance(row,dict):continue
-        name=str(row.get('name') or '').strip()
-        if not name:continue
-        role=str(row.get('role') or '上游').strip()
-        if role=='客人':role='上游'
-        if role not in {'上游','下游','兩者'}:role='上游'
-        tax_id=''.join(ch for ch in str(row.get('taxId') or '') if ch.isdigit())[:8]
-        phone=_format_customer_phone(row.get('phone'))
-        address=str(row.get('address') or '').strip()
-        match=(by_tax.get(tax_id) if tax_id else None) or by_name.get(name.lower())
-        record_id=str((match or {}).get('id') or row.get('id') or uuid.uuid4())
-        record={'id':record_id,'name':name,'role':role,'taxId':tax_id,'phone':phone,'address':address,'active':row.get('active',True) is not False}
-        upsert_record('customers',record_id,record)
-        by_name[name.lower()]=record
-        if tax_id:by_tax[tax_id]=record
-        results.append({'id':record_id,'name':name,'mode':'updated' if match else 'created'})
-    if not results:raise ApiError('no valid customers',400)
+    customers = {row['id']: row for row in _all_records('customers')}
+    updates = {}
+    guards = {}
+    results = []
+    for index, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or not str(row.get('name') or '').strip():
+            raise ApiError(f'第 {index} 筆缺少客戶名稱。', 400)
+        name = str(row['name']).strip()
+        tax = str(row.get('taxId') or '').strip()
+        if tax and (not tax.isascii() or not tax.isdigit() or len(tax) != 8):
+            raise ApiError(f'第 {index} 筆統編應為八位數字。', 400)
+        matches = [c for c in customers.values() if str(c.get('name') or '').strip().casefold() == name.casefold()
+                   or (tax and str(c.get('taxId') or '').strip() == tax)]
+        if len(matches) > 1 or (matches and tax and matches[0].get('taxId') not in (None, '', tax)):
+            raise ApiError(f'第 {index} 筆「{name}」的名稱與統編需要核對。', 409)
+        previous = matches[0] if matches else {}
+        rid = str(previous.get('id') or row.get('id') or uuid.uuid4())
+        if rid in customers and not previous:
+            raise ApiError(f'第 {index} 筆「{name}」的客戶識別碼已使用。', 409)
+        if previous.get('name') and previous['name'].strip().casefold() != name.casefold():
+            raise ApiError(f'第 {index} 筆「{name}」與相同統編的客戶名稱不同，請先核對。', 409)
+        guards.setdefault(('customers', rid), int(previous.get('_updatedAt') or 0))
+        record = {'role':'上游', 'taxId':'', 'address':'', 'phone':'', 'active':True,
+                  **previous, 'id':rid, 'name':name}
+        record.pop('_updatedAt', None)
+        for field in ('role','address','phone','fax','taxId'):
+            value = str(row.get(field) or '').strip()
+            if value:
+                record[field] = _format_customer_phone(value) if field == 'phone' else value
+        if record['role'] == '客人':
+            record['role'] = '上游'
+        if record['role'] not in {'上游','下游','兩者'}:
+            raise ApiError(f'第 {index} 筆客戶角色錯誤。', 400)
+        if isinstance(row.get('active'), bool):
+            record['active'] = row['active']
+        updates[rid] = customers[rid] = record
+        results.append({'id':rid,'name':name,'mode':'updated' if previous else 'created'})
+    try:
+        write_record_batch([('customers', rid, row) for rid,row in updates.items()], expected_versions=guards)
+    except RecordConflict as err:
+        raise ApiError(str(err), 409, conflict=True) from err
     return {'ok':True,'count':len(results),'results':results}
+
 def user_action_payload(token,payload):
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     action=str(payload.get('action') or '').strip().lower()

@@ -96,7 +96,7 @@ def main():
             try:
                 wait_for_server(base, server)
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+                    browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                     run(browser, base, Path(tmp))
                     browser.close()
             finally:

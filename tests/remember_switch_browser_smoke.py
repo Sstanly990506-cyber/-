@@ -1,10 +1,11 @@
+import os
 # Run against isolated fixture server on 127.0.0.1:4186; requires Playwright and Chromium.
 # APP_DATA_DIR=/tmp/sanqing-remember-fixture DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret python api_server.py --host 127.0.0.1 --port 4186
 import uuid
 from playwright.sync_api import sync_playwright
 username = "remember_" + uuid.uuid4().hex[:8]
 with sync_playwright() as p:
- b=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox']);c=b.new_context();page=c.new_page();messages=[];requests=[]
+ b=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None,args=['--no-sandbox']);c=b.new_context();page=c.new_page();messages=[];requests=[]
  page.on('dialog',lambda d:(messages.append(d.message),d.accept()));page.on('request',lambda req:requests.append(req.url))
  api=p.request.new_context(base_url='http://127.0.0.1:4186');response=api.post('/api/users',data={'action':'login','username':'admin','password':'temporary-pass-123'});token=response.json()['token']
  result=api.post('/api/users',headers={'Authorization':'Bearer '+token},data={'action':'create_account','username':username,'display':'Second user','role':'viewer','allowedViews':[],'password':'different-pass-123'});assert result.ok, result.text()

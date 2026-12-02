@@ -1,8 +1,9 @@
+import os
 # Run against an isolated server on 127.0.0.1:4186; requires Playwright and Chromium.
 # APP_DATA_DIR=/tmp/sanqing-remember-fixture DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret python api_server.py --host 127.0.0.1 --port 4186
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
- b=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+ b=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None,args=['--no-sandbox'])
  c=b.new_context(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
  page=c.new_page();dialogs=[];requests=[]
  page.on('dialog',lambda d:(dialogs.append(d.message),d.accept()))
@@ -23,9 +24,9 @@ with sync_playwright() as p:
  page.route('**/api/session/logout',lambda route: route.abort())
  page.locator('#logoutBtn').click();login_screen();assert page.evaluate("localStorage.getItem('sanqingLogoutPending')")=='1';assert any('網路' in msg for msg in dialogs)
  requests.clear();page.reload();login_screen();page.wait_for_timeout(400);assert not any('/api/session/restore' in x for x in requests)
- page.unroute('**/api/session/logout');page.reload();login_screen();page.wait_for_timeout(600);assert page.evaluate("localStorage.getItem('sanqingLogoutPending')") is None;assert not any(x['name']=='__Secure-sanqing_remember' for x in c.cookies());print('offline logout: reload cannot restore, later online cleanup clears cookie',flush=True)
+ page.unroute('**/api/session/logout');page.reload();login_screen();page.wait_for_function("localStorage.getItem('sanqingLogoutPending') === null");assert not any(x['name']=='__Secure-sanqing_remember' for x in c.cookies());print('offline logout: reload cannot restore, later online cleanup clears cookie',flush=True)
  login(remember=True);page.route('**/api/session/logout',lambda route: route.abort());requests.clear()
  page.evaluate("document.getElementById('logoutBtn').click(); location.reload()")
  login_screen();page.wait_for_timeout(600);assert page.evaluate("localStorage.getItem('sanqingLogoutPending')")=='1';assert not any('/api/session/restore' in x for x in requests)
- page.unroute('**/api/session/logout');page.reload();login_screen();page.wait_for_timeout(600);assert not any(x['name']=='__Secure-sanqing_remember' for x in c.cookies());print('reload racing logout cannot restore old cookie',flush=True)
+ page.unroute('**/api/session/logout');page.reload();login_screen();page.wait_for_function("localStorage.getItem('sanqingLogoutPending') === null");assert not any(x['name']=='__Secure-sanqing_remember' for x in c.cookies());print('reload racing logout cannot restore old cookie',flush=True)
  b.close()

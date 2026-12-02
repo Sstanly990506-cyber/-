@@ -84,7 +84,7 @@
               <input id="orderSearch" aria-label="搜尋工單" placeholder="搜尋工單編號 / 品名 / 客戶 / 地址 / 狀態" />
             </div>
             <div class="filter-row" id="orderStatusFilters"></div>
-            <div class="table-wrap orders-table-wrap">
+            <div tabindex="0" class="table-wrap orders-table-wrap">
               <table class="orders-table">
                 <thead><tr><th>序號</th><th>工單單號</th><th>交貨日期</th><th>狀態</th><th>操作</th></tr></thead>
                 <tbody id="ordersTbody"></tbody>
@@ -99,7 +99,7 @@
                 <strong>AI 識別工單</strong>
 
               </div>
-              <input id="aiOrderImage" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" />
+              <input id="aiOrderImage" aria-label="拍照或上傳工單" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" />
               <button id="recognizeOrderBtn" class="btn" type="button">辨識工單</button>
               <button id="reportAiCorrectionBtn" class="btn hidden" type="button">回報修正</button>
               <span id="aiOrderStatus" class="sync-detail"></span>
@@ -248,7 +248,7 @@
               <button class="btn primary" type="submit">儲存客人價格</button>
               <button class="btn ghost" type="button" id="clearPriceRuleBtn">清空</button>
             </form>
-            <div class="table-wrap">
+            <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>客人</th><th>品項</th><th>適用範圍</th><th>級距</th><th>單價</th><th>操作</th></tr></thead>
                 <tbody id="priceRulesTbody"></tbody>
@@ -269,7 +269,7 @@
             </div>
           </div>
           <p id="aiCorrectionsSummary" class="sub">尚未載入修正紀錄。</p>
-          <div class="table-wrap">
+          <div tabindex="0" class="table-wrap">
             <table>
               <thead><tr><th>欄位</th><th>AI 原本辨識</th><th>修正後</th><th>信心度</th><th>回報時間</th><th>回報人</th><th>操作</th></tr></thead>
               <tbody id="aiCorrectionsTbody"></tbody>
@@ -309,7 +309,7 @@
           <article class="card">
             <h3>客戶列表</h3>
             <input id="customerSearch" placeholder="搜尋名稱/統編/電話/地址" />
-            <div class="table-wrap">
+            <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>名稱</th><th>統編</th><th>電話</th><th>地址</th><th>角色</th><th>狀態</th><th>操作</th></tr></thead>
                 <tbody id="customersTbody"></tbody>
@@ -355,7 +355,7 @@
             <span id="tripOrdersPageStatus" class="sub" role="status"></span>
           </div>
           <p>已選工單：<strong id="tripStopsCount">0</strong>（<span id="tripStopsTypeSummary">送貨 0 / 載貨 0</span>）</p>
-          <div class="table-wrap">
+          <div tabindex="0" class="table-wrap">
             <table>
               <thead><tr><th>勾選</th><th>工單號</th><th>客戶</th><th>地址</th><th>配送類型</th><th>工單狀態</th></tr></thead>
               <tbody id="tripOrdersTbody"></tbody>
@@ -365,7 +365,7 @@
 
         <article class="card">
           <h3>已選站點明細</h3>
-          <div class="table-wrap">
+          <div tabindex="0" class="table-wrap">
             <table>
               <thead><tr><th>#</th><th>站點</th><th>類型</th><th>工號</th><th>地址</th><th></th></tr></thead>
               <tbody id="tripStopsTbody"></tbody>
@@ -448,7 +448,7 @@
             <h3>庫存總覽</h3>
             <div class="filter-row">
               <input id="inventorySearch" placeholder="搜尋品項 / 分類 / 備註" />
-              <select id="inventorySort">
+              <select id="inventorySort" aria-label="庫存排序">
                 <option value="updatedAt-desc">更新時間（新到舊）</option>
                 <option value="material-asc">品項名稱（A→Z）</option>
                 <option value="stock-asc">庫存量（低→高）</option>
@@ -465,7 +465,7 @@
               <div class="kpi"><span>本頁低庫存</span><strong id="inventoryLowCount">0</strong></div>
             </div>
             <p id="inventoryStockValue" class="sub">合計 0</p>
-            <div class="table-wrap">
+            <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>品項</th><th>分類</th><th>庫存</th><th>安全量</th><th>狀態</th><th>備註</th><th>更新時間</th><th></th></tr></thead>
                 <tbody id="inventoryTbody"></tbody>
@@ -526,14 +526,14 @@
         <article class="card">
           <h3>最新通知與系統事件</h3>
           <div class="filter-row">
-            <select id="noticeTypeFilter">
+            <select id="noticeTypeFilter" aria-label="通知類型">
               <option value="all">全部類型</option>
               <option value="critical">關鍵</option>
               <option value="warning">警告</option>
               <option value="info">資訊</option>
             </select>
-            <input id="noticeDateFrom" type="date" />
-            <input id="noticeDateTo" type="date" />
+            <input id="noticeDateFrom" aria-label="通知開始日期" type="date" />
+            <input id="noticeDateTo" aria-label="通知結束日期" type="date" />
             <input id="noticeKeyword" placeholder="搜尋關鍵字" />
             <button class="btn" type="button" id="markNoticeReadBtn">標記已讀</button>
             <button class="btn" type="button" id="exportNoticeBtn">匯出日誌 CSV</button>
@@ -597,7 +597,7 @@
             <article class="card">
               <h3>待收款快速處理</h3>
 
-              <div class="table-wrap">
+              <div tabindex="0" class="table-wrap">
                 <table>
                   <thead><tr><th>客戶</th><th>工單</th><th>未收</th><th>動作</th></tr></thead>
                   <tbody id="financeReceivableActions"></tbody>
@@ -607,7 +607,7 @@
             <article class="card">
               <h3>待付款快速處理</h3>
 
-              <div class="table-wrap">
+              <div tabindex="0" class="table-wrap">
                 <table>
                   <thead><tr><th>供應商</th><th>項目</th><th>未付</th><th>動作</th></tr></thead>
                   <tbody id="financePayableActions"></tbody>
@@ -623,7 +623,7 @@
               <form id="receivableForm" class="form-grid compact">
                 <label>日期<input id="recvDate" type="date" required /></label>
                 <label>客戶<input id="recvCustomer" required /></label>
-                <label>工單編號<input id="recvOrderNumber" required /></label>
+                <label>工單編號<input id="recvOrderNumber" list="receivableOrderOptions" required /><datalist id="receivableOrderOptions"></datalist></label>
                 <label>應收金額<input id="recvAmount" type="number" min="0" step="0.01" required /></label>
                 <label>已收金額<input id="recvReceived" type="number" min="0" step="0.01" value="0" required /></label>
                 <p id="financeSmartHint" class="sub"></p>
@@ -665,7 +665,7 @@
           <p id="monthlySummary" role="status">請選擇客戶與月份，再產生預覽。</p>
           <p id="monthlyCustomerDetails" class="sub"></p>
           <p id="monthlyWarnings" class="sub"></p>
-          <div id="monthlyPreview" class="table-wrap"></div>
+          <div id="monthlyPreview" tabindex="0" class="table-wrap"></div>
         </article>
         <div id="financeWorkspaceScreen" class="split finance-split hidden">
           <article id="financeInvoiceScreen" class="card">
@@ -687,7 +687,7 @@
                 <button class="btn primary" type="button" id="exportInvoiceBtn">匯出發票</button>
               </div>
               <div id="invoiceSelectSummary" class="sub">已選 0 筆，合計 0 元</div>
-              <div class="table-wrap invoice-order-list" id="invoiceOrdersList"></div>
+              <div tabindex="0" class="table-wrap invoice-order-list" id="invoiceOrdersList"></div>
             </article>
           </article>
 
@@ -712,26 +712,26 @@
                 <button class="btn primary" type="button" id="printCustomerStatementBtn">列印對帳單</button>
               </div>
               <div id="financeMonthSummary" class="hero-badge">尚未產生月結摘要</div>
-              <div class="table-wrap">
+              <div tabindex="0" class="table-wrap">
                 <table>
                   <thead><tr><th>項目</th><th>應收</th><th>已收</th><th>應付</th><th>已付</th><th>淨現金</th></tr></thead>
                   <tbody id="financeMonthCloseTbody"></tbody>
                 </table>
               </div>
             </article>
-            <div class="table-wrap">
+            <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>客戶</th><th>工單</th><th>應收</th><th>已收</th><th>未收</th><th>帳齡(天)</th></tr></thead>
                 <tbody id="reportATbody"></tbody>
               </table>
             </div>
-            <div class="table-wrap">
+            <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>工單</th><th>客戶</th><th>收入</th><th>實際成本</th><th>毛利</th></tr></thead>
                 <tbody id="reportBTbody"></tbody>
               </table>
             </div>
-            <div class="table-wrap">
+            <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>月份</th><th>收入</th><th>支出</th><th>淨額</th></tr></thead>
                 <tbody id="reportCTbody"></tbody>
@@ -799,7 +799,6 @@
                     <p class="eyebrow">Live Preview</p>
                     <h3 id="settingsPreviewTitle">上光廠智慧營運平台</h3>
                     <p id="settingsPreviewCompany" class="sub"></p>
-                    <p id="settingsPreviewMessage" class="settings-preview-message"></p>
                     <div id="settingsPreviewSummary" class="hero-badge"></div>
                   </section>
                   <div class="form-grid settings-form-grid">
@@ -812,10 +811,6 @@
                     <label>公司 Email<input id="settingsCompanyEmail" /></label>
                     <label>公司網站<input id="settingsCompanyWebsite" /></label>
                     <label>統一編號<input id="settingsCompanyTaxId" /></label>
-                    <label class="span-2">登入頁說明<input id="settingsLoginMessage" /></label>
-                    <label class="span-2">首頁主標題<input id="settingsDashboardHeroTitle" /></label>
-                    <label class="span-2">首頁副標題<textarea id="settingsDashboardHeroSubtitle" rows="3"></textarea></label>
-                    <label class="span-2">首頁公告<input id="settingsDashboardAnnouncement" /></label>
                     <label>歡迎前綴<input id="settingsWelcomePrefix" /></label>
                     <label>預設首頁
                       <select id="settingsDefaultLandingView">
@@ -1034,11 +1029,11 @@
         </header>
         <article class="card">
           <div class="filter-row">
-            <input id="auditStart" type="date" />
-            <input id="auditEnd" type="date" />
-            <select id="auditFieldFilter"><option value="">全部欄位</option></select>
-            <input id="auditUserFilter" placeholder="操作者" />
-            <select id="auditAnomalyOnly"><option value="all">全部紀錄</option><option value="only">僅顯示異常</option></select>
+            <input id="auditStart" aria-label="稽核開始日期" type="date" />
+            <input id="auditEnd" aria-label="稽核結束日期" type="date" />
+            <select id="auditFieldFilter" aria-label="稽核欄位"><option value="">全部欄位</option></select>
+            <input id="auditUserFilter" aria-label="稽核使用者" placeholder="操作者" />
+            <select id="auditAnomalyOnly" aria-label="稽核異常篩選"><option value="all">全部紀錄</option><option value="only">僅顯示異常</option></select>
             <input id="auditKeyword" placeholder="搜尋工單、操作者、欄位" />
             <button class="btn" type="button" id="applyAuditFilterBtn">套用搜尋</button>
             <label class="btn" for="auditImportFile">匯入外部稽核 CSV</label>
@@ -1054,7 +1049,7 @@
               <ul id="auditAnomalyList" class="list"></ul>
             </article>
           </div>
-          <div class="table-wrap">
+          <div tabindex="0" class="table-wrap">
             <table>
               <thead><tr><th>工單</th><th>欄位</th><th>修改前</th><th>修改後</th><th>時間</th><th>操作者</th><th>裝置/IP</th></tr></thead>
               <tbody id="auditTbody"></tbody>

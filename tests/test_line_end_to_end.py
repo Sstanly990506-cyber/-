@@ -141,8 +141,28 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.assertEqual(status['destinationCount'], 106)
         self.assertEqual(len(status['destinations']), 106)
         with patch.object(service, 'verify_session_token', return_value={'role':'admin'}):
-            service.configure_line_destination_payload('token', {'id':'G1', 'accessMode':'customer', 'customerName':'重新指定公司'})
+            service.configure_line_destination_payload('token', {'id':'G1', 'expectedVersion':records.get_record('lineDestinations','G1')['_updatedAt'], 'accessMode':'customer', 'customerName':'重新指定公司'})
         self.assertEqual(records.get_record('lineDestinations', 'G1')['customerName'], '重新指定公司')
+
+    def test_stale_line_binding_does_not_replace_a_new_owner(self):
+        version = line_bot.line_status_payload()['destinations'][0]['version']
+        body = {'id': 'G1', 'expectedVersion': version, 'accessMode': 'customer'}
+        with patch.object(service, 'verify_session_token', return_value={'role':'admin'}):
+            service.configure_line_destination_payload('token', {**body, 'customerName': '甲公司'})
+            with self.assertRaises(service.ApiError) as raised:
+                service.configure_line_destination_payload('token', {**body, 'customerName': '乙公司'})
+        self.assertEqual(raised.exception.status, 409)
+        self.assertEqual(records.get_record('lineDestinations', 'G1')['customerName'], '甲公司')
+
+    def test_item_number_and_estimated_completion_question_get_status(self):
+        records.upsert_record('orders', 'numeric-item', {
+            'billingCustomer': '測試-公司', 'orderNumber': '26A05P0127', 'itemName': '102602', 'status': '未完成',
+        })
+        for index, message in enumerate(('102602', '品名 102602', '請問 26A05P0127 預計什麼時候會完成？')):
+            self.send('@三青 ' + message, f'item-{index}')
+            self.assertIn('26A05P0127', self.posts[-1]['messages'][0]['text'])
+            self.assertIn('未完成', self.posts[-1]['messages'][0]['text'])
+        self.assertEqual(records.all_records('events'), [])
 
     def test_conflicting_group_binding_is_rejected(self):
         with patch.object(service, 'verify_session_token', return_value={'role':'admin'}), \

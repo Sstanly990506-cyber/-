@@ -4,6 +4,11 @@ from api.pricing import calculate_quote
 
 
 class PricingTests(unittest.TestCase):
+    def test_positive_half_yuan_matches_order_form(self):
+        quote = calculate_quote({'width': 26, 'height': 18, 'quantity': 1125,
+                                 'coatingType': 'PVA', 'machineType': 'BIG'})
+        self.assertEqual(quote['finalPrice'], 1013)
+
     def test_example_formula(self):
         result = calculate_quote({
             'width': 26,

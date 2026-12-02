@@ -496,6 +496,12 @@ def _session_revision(user):
 
 
 def _session_user(username):
+    if DATABASE_URL:
+        ensure_storage()
+        with get_db_connection() as conn, conn.cursor() as cur:
+            cur.execute('SELECT * FROM app_users WHERE username_key=%s', (normalize_username(username),))
+            row = cur.fetchone()
+            return _user_from_db(row) if row else None
     return next((user for user in read_users() if normalize_username(user.get('username')) == normalize_username(username)), None)
 
 

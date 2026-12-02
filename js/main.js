@@ -1,7 +1,7 @@
 import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
 import { initializePresence } from './presence.js?v=20261023-collaboration-1';
-import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261126-workflow-1';
+import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-audit-fixes-1';
 import {
   state,
   configureStore,
@@ -17,18 +17,18 @@ import {
   appendSystemEvent,
 } from './store.js?v=20261128-operations-1';
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
-import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange } from './orders.js?v=20261128-operations-1';
+import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange } from './orders.js?v=20261203-audit-fixes-1';
 import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261128-operations-1';
-import { renderFinance, bindFinanceEvents } from './finance.js?v=20261128-operations-1';
+import { renderFinance, bindFinanceEvents } from './finance.js?v=20261203-audit-fixes-1';
 import { renderAudits, bindAuditEvents } from './audit.js?v=20261003-system-audit-1';
 import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261128-operations-1';
 import { renderOpsCenter, bindOpsCenterEvents } from './ops-center.js?v=20261126-workflow-1';
 import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261128-operations-1';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261129-line-fast-1';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-audit-fixes-1';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261129-line-fast-1';
+const APP_BUILD = '20261203-audit-fixes-1';
 import { initializeLocalAi } from './local-ai.js?v=20261128-operations-1';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;
@@ -619,15 +619,18 @@ function bindCoreEvents() {
   $('logoutBtn')?.addEventListener('click', async () => {
     if (logoutInFlight) return;
     logoutInFlight = true;
+    const wasPending = logoutPending();
+    const needsCleanup = rememberedCookiePossible || wasPending;
+    const marked = needsCleanup && setLogoutPending(true);
     let draftReady = false;
     try { draftReady = await prepareOrderLogout(); } catch { draftReady = false; }
     if (!draftReady && !window.confirm('目前無法保存工單草稿。若現在登出，畫面上的未儲存內容可能遺失；確定仍要登出嗎？')) {
+      if (marked && !wasPending) setLogoutPending(false);
       logoutInFlight = false;
       return;
     }
     let pendingCleanup = false;
-    if (rememberedCookiePossible || logoutPending()) {
-      const marked = setLogoutPending(true);
+    if (needsCleanup) {
       try { await rememberedSessionRequest('logout'); rememberedCookiePossible = false; setLogoutPending(false); setRememberMarker(false); }
       catch {
         if (!marked) { logoutInFlight = false; return alert('無法清除這台裝置的記住登入，請確認網路後再按登出。'); }

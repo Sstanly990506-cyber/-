@@ -100,7 +100,7 @@ def add_recognition_review(recognized, customer_names):
         text = str(name or '').strip()
         if text and text not in names:
             names.append(text)
-    candidates_by_field = {}
+    candidates_by_field = dict(recognized.get('customerCandidates') or {})
     for field in ('billingCustomer', 'upstream', 'downstream'):
         value = str(recognized.get(field) or '').strip()
         if not value or not names:
@@ -113,7 +113,9 @@ def add_recognition_review(recognized, customer_names):
             ((difflib.SequenceMatcher(None, value_key, _company_key(name)).ratio(), name) for name in names),
             key=lambda item: item[0], reverse=True,
         )
-        matches = [name for score, name in ranked[:3] if score >= 0.58]
+        partial = [name for name in names if value_key and value_key in _company_key(name)]
+        matches = list(dict.fromkeys([*candidates_by_field.get(field, []), *partial,
+                                      *(name for score, name in ranked if score >= 0.58)]))[:3]
         if matches:
             candidates_by_field[field] = matches
             _mark_review_fields(recognized, [field])

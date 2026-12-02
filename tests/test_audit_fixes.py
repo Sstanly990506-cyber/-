@@ -106,6 +106,17 @@ class AuditFixTests(unittest.TestCase):
             self.assertEqual(records.RECORDS_PATH.read_bytes(),before)
             self.assertEqual(storage.LOCAL_STATE_PATH.read_bytes(),state_before)
 
+    def test_restore_preview_and_confirm_reject_duplicate_order_numbers(self):
+        self.save(self.order())
+        before = records.RECORDS_PATH.read_bytes()
+        backup = service.backup_payload('fixture')['backup']
+        backup['records']['orders'].append(self.order('another'))
+        for action, extra in ((service.restore_preview_payload, {}),
+                              (service.restore_backup_payload, {'confirm': '還原備份'})):
+            with self.assertRaisesRegex(service.ApiError, '工單編號.*重複'):
+                action('fixture', {'backup': backup, **extra})
+            self.assertEqual(records.RECORDS_PATH.read_bytes(), before)
+
     def test_restore_storage_failure_rolls_back_settings_and_records(self):
         self.save(self.order())
         storage.write_local_state_file({'syncTick':1,'settings':{'appTitle':'Original'}})

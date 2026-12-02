@@ -174,10 +174,6 @@ function fillForm(settings) {
     settingsCompanyEmail: settings.companyEmail,
     settingsCompanyWebsite: settings.companyWebsite,
     settingsCompanyTaxId: settings.companyTaxId,
-    settingsLoginMessage: settings.loginMessage,
-    settingsDashboardHeroTitle: settings.dashboardHeroTitle,
-    settingsDashboardHeroSubtitle: settings.dashboardHeroSubtitle,
-    settingsDashboardAnnouncement: settings.dashboardAnnouncement,
     settingsWelcomePrefix: settings.welcomePrefix,
     settingsThemePrimary: settings.themePrimary,
     settingsThemeAccent: settings.themeAccent,
@@ -263,10 +259,6 @@ function collectSettings() {
     companyEmail: optionalText('settingsCompanyEmail', defaults.companyEmail),
     companyWebsite: optionalText('settingsCompanyWebsite', defaults.companyWebsite),
     companyTaxId: optionalText('settingsCompanyTaxId', defaults.companyTaxId),
-    loginMessage: $('settingsLoginMessage')?.value.trim() || defaults.loginMessage,
-    dashboardHeroTitle: $('settingsDashboardHeroTitle')?.value.trim() || defaults.dashboardHeroTitle,
-    dashboardHeroSubtitle: $('settingsDashboardHeroSubtitle')?.value.trim() || defaults.dashboardHeroSubtitle,
-    dashboardAnnouncement: $('settingsDashboardAnnouncement')?.value.trim() || defaults.dashboardAnnouncement,
     welcomePrefix: $('settingsWelcomePrefix')?.value.trim() || defaults.welcomePrefix,
     defaultLandingView: $('settingsDefaultLandingView')?.value || defaults.defaultLandingView,
     themePrimary: $('settingsThemePrimary')?.value || defaults.themePrimary,
@@ -397,7 +389,6 @@ function updateSettingsPreview(settingsLike) {
   const landingView = normalizeLandingView(settings);
   if ($('settingsPreviewTitle')) $('settingsPreviewTitle').textContent = settings.appTitle;
   if ($('settingsPreviewCompany')) $('settingsPreviewCompany').textContent = [settings.companyName, settings.companyIndustry, settings.companyPhone].filter(Boolean).join('｜');
-  if ($('settingsPreviewMessage')) $('settingsPreviewMessage').textContent = settings.dashboardAnnouncement || settings.dashboardHeroSubtitle;
   if ($('settingsPreviewSummary')) $('settingsPreviewSummary').textContent = `已啟用 ${enabledCount} 個模組｜首頁 ${landingLabel(landingView)}｜${settings.openAccess ? '全員可用模式' : '角色權限模式'}`;
 }
 
@@ -407,10 +398,6 @@ export function applyUiSettings(state) {
 
   if ($('appLoginTitle')) $('appLoginTitle').textContent = settings.loginTitle;
   if ($('appLoginAddress')) $('appLoginAddress').textContent = [settings.companyAddress, settings.companyIndustry, settings.companyPhone].filter(Boolean).join('｜');
-  if ($('appLoginMessage')) $('appLoginMessage').textContent = settings.loginMessage;
-  if ($('dashboardHeroTitle')) $('dashboardHeroTitle').textContent = settings.dashboardHeroTitle;
-  if ($('dashboardHeroSubtitle')) $('dashboardHeroSubtitle').textContent = settings.dashboardHeroSubtitle;
-  if ($('dashboardAnnouncement')) $('dashboardAnnouncement').textContent = settings.dashboardAnnouncement;
   if ($('welcomeText') && state.user) $('welcomeText').textContent = `${settings.welcomePrefix || '你好'}，${state.user}（${state.userRole || 'viewer'}）`;
 
   document.querySelectorAll('[data-module-title]').forEach((el) => {
@@ -517,7 +504,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     }
     // These fields currently fall back to defaults when blank. Do not silently
     // replace an unfinished edit with a default after the debounce expires.
-    for (const id of ['settingsAppTitle', 'settingsLoginTitle', 'settingsCompanyName', 'settingsCompanyIndustry', 'settingsLoginMessage', 'settingsDashboardHeroTitle', 'settingsDashboardHeroSubtitle', 'settingsDashboardAnnouncement', 'settingsWelcomePrefix']) {
+    for (const id of ['settingsAppTitle', 'settingsLoginTitle', 'settingsCompanyName', 'settingsCompanyIndustry', 'settingsWelcomePrefix']) {
       const input = $(id);
       if (input && !input.value.trim()) return true;
     }

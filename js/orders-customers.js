@@ -1,3 +1,4 @@
+import { readCustomerDirectory } from './customer-directory.js';
 import { $ } from './shared.js';
 
 const ORDER_COMPANY_FIELDS = {
@@ -15,7 +16,8 @@ function normalizeCompanyName(value) {
 function findExactCustomerByName(state, name) {
   const key = normalizeCompanyName(name);
   if (!key) return null;
-  return state.customers.find((customer) => normalizeCompanyName(customer.name) === key) || null;
+  const matches = state.customers.filter(customer => normalizeCompanyName(customer.name) === key);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function normalizeCustomerRole(role) {
@@ -70,6 +72,7 @@ function renderCompanySuggestions(state, input, fieldId, list) {
     button.type = 'button';
     button.id = `${list.id}Option${index}`;
     button.className = 'order-company-suggestion';
+    button.dataset.customerAddress = customer.address || '';
     button.dataset.customerName = customer.name || '';
     button.setAttribute('role', 'option');
     const name = document.createElement('strong');
@@ -90,6 +93,10 @@ function selectCompanySuggestion(input, list, button) {
   input.value = button.dataset.customerName;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
+  if (input.id === 'downstreamInput' && button.dataset.customerAddress) {
+    $('orderAddress').value = button.dataset.customerAddress;
+    $('orderAddress').dispatchEvent(new Event('input', { bubbles: true }));
+  }
   hideCompanySuggestions(input, list);
   input.focus({ preventScroll: true });
 }
@@ -111,8 +118,23 @@ function moveCompanySuggestion(input, list, direction) {
 
 function bindCompanyAutocomplete(state, input, fieldId) {
   const list = ensureCompanySuggestionList(input, fieldId);
-  input.addEventListener('focus', () => renderCompanySuggestions(state, input, fieldId, list));
-  input.addEventListener('input', () => renderCompanySuggestions(state, input, fieldId, list));
+  let timer;
+  function refreshSuggestions() {
+    const query = input.value.trim();
+    const token = state.authToken;
+    clearTimeout(timer);
+    renderCompanySuggestions(state, input, fieldId, list);
+    if (!query) return;
+    timer = setTimeout(async () => {
+      try {
+        const customers = await readCustomerDirectory(state, query);
+        if (token === state.authToken && input.value.trim() === query && document.activeElement === input)
+          renderCompanySuggestions({customers}, input, fieldId, list);
+      } catch { /* The blur check displays a lookup error before offering creation. */ }
+    }, 200);
+  }
+  input.addEventListener('focus', refreshSuggestions);
+  input.addEventListener('input', refreshSuggestions);
   input.addEventListener('blur', () => window.setTimeout(() => hideCompanySuggestions(input, list), 120));
   input.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -149,13 +171,36 @@ export function hideMissingCustomerPrompt() {
   delete prompt.dataset.existingCustomerId;
 }
 
-function updateMissingCustomerPrompt(state, fieldId) {
+let lookupSequence = 0;
+async function updateMissingCustomerPrompt(state, fieldId) {
   const config = ORDER_COMPANY_FIELDS[fieldId];
   const input = $(fieldId);
   const prompt = $('orderMissingCustomerPrompt');
   const text = $('orderMissingCustomerText');
   if (!config || !input || !prompt || !text) return;
   const name = input.value.trim();
+  const sequence = ++lookupSequence;
+  const token = state.authToken;
+  if (!name) return hideMissingCustomerPrompt();
+  try {
+    const customers = await readCustomerDirectory(state, name);
+    if (sequence !== lookupSequence || input.value.trim() !== name || token !== state.authToken) return;
+    state = { customers };
+    const destination = fieldId === 'downstreamInput' ? findExactCustomerByName(state, name) : null;
+    const address = $('orderAddress');
+    if (destination?.active !== false && destination?.address && !address.value.trim()) {
+      address.value = destination.address;
+      address.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  } catch (error) {
+    if (sequence !== lookupSequence || input.value.trim() !== name || token !== state.authToken) return;
+    hideMissingCustomerPrompt();
+    text.textContent = error.message;
+    prompt.classList.remove('hidden');
+    $('addMissingCustomerBtn').hidden = true;
+    return;
+  }
+  $('addMissingCustomerBtn').hidden = false;
   const exact = findExactCustomerByName(state, name);
   if (!name || (exact && exact.active !== false)) {
     if (!name || prompt.dataset.fieldId === fieldId) hideMissingCustomerPrompt();
@@ -183,28 +228,38 @@ function updateMissingCustomerPrompt(state, fieldId) {
   $('addMissingCustomerBtn').textContent = exact ? '重新啟用' : '新增公司';
 }
 
-function addMissingCustomerFromOrder(state, saveState, renderAll) {
+async function addMissingCustomerFromOrder(state, saveCustomer, renderAll) {
   const prompt = $('orderMissingCustomerPrompt');
   const text = $('orderMissingCustomerText');
   const name = prompt?.dataset.customerName?.trim() || '';
-  if (!prompt || !text || !name) return;
-  const existing = findExactCustomerByName(state, name);
-  const reactivated = existing?.active === false;
-  if (existing) {
-    existing.active = true;
-  } else {
-    state.customers.push({
-      id: crypto.randomUUID(),
-      name,
-      role: prompt.dataset.customerRole || '兩者',
-      taxId: '',
-      phone: '',
-      address: '',
-      active: true,
-    });
+  const button = $('addMissingCustomerBtn');
+  if (!name || button.disabled) return;
+  const original = button.textContent;
+  const token = state.authToken;
+  button.disabled = true;
+  button.textContent = '處理中…';
+  let reactivated;
+  try {
+    const customers = await readCustomerDirectory(state, name);
+    if (token !== state.authToken || prompt.dataset.customerName !== name) return;
+    const existing = findExactCustomerByName({customers}, name);
+    reactivated = existing?.active === false;
+    if (!existing || reactivated) {
+      const customer = existing || { id: crypto.randomUUID(), name, role: prompt.dataset.customerRole || '兩者', phone: '', address: '', taxId: '' };
+      if (!await saveCustomer('customers', {...customer, active:true}, existing?._updatedAt || 0)) return;
+    } else {
+      text.textContent = '客戶已存在於主檔。';
+      return;
+    }
+  } catch (error) {
+    if (token === state.authToken && prompt.dataset.customerName === name) text.textContent = error.message;
+    return;
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
   }
+  if (token !== state.authToken || prompt.dataset.customerName !== name) return;
   dismissedMissingCustomerKey = '';
-  saveState();
   renderAll();
   prompt.classList.remove('hidden');
   prompt.classList.add('is-success');
@@ -217,7 +272,7 @@ function addMissingCustomerFromOrder(state, saveState, renderAll) {
   }, 1800);
 }
 
-export function bindMissingCustomerEvents(state, saveState, renderAll) {
+export function bindMissingCustomerEvents(state, saveCustomer, renderAll) {
   Object.keys(ORDER_COMPANY_FIELDS).forEach((fieldId) => {
     const input = $(fieldId);
     if (!input) return;
@@ -228,7 +283,7 @@ export function bindMissingCustomerEvents(state, saveState, renderAll) {
       if (prompt?.dataset.fieldId === fieldId && prompt.dataset.customerName !== input.value.trim()) hideMissingCustomerPrompt();
     });
   });
-  $('addMissingCustomerBtn')?.addEventListener('click', () => addMissingCustomerFromOrder(state, saveState, renderAll));
+  $('addMissingCustomerBtn')?.addEventListener('click', () => addMissingCustomerFromOrder(state, saveCustomer, renderAll));
   $('dismissMissingCustomerBtn')?.addEventListener('click', () => {
     const prompt = $('orderMissingCustomerPrompt');
     dismissedMissingCustomerKey = `${prompt?.dataset.fieldId || ''}:${normalizeCompanyName(prompt?.dataset.customerName)}`;

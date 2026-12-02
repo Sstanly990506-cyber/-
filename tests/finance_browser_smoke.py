@@ -1,0 +1,104 @@
+"""Verify receivable selection, invoice isolation, and LINE click locking."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+from order_save_browser_smoke import PASSWORD, ROOT, wait_for_server
+
+
+def populate(directory):
+    orders = {
+        'a': dict(id='a', orderNumber='ABC01', billingCustomer='甲公司', totalPrice=100),
+        'b': dict(id='b', orderNumber='ABC02', billingCustomer='乙公司', totalPrice=800),
+    }
+    snapshot = {
+        rid: {'data': {**order, 'status': '已完成', 'orderDate': '2026-11-15'},
+              'updatedAt': 1000, 'deleted': False}
+        for rid, order in orders.items()
+    }
+    (directory / 'records.json').write_text(json.dumps({'orders': snapshot}), encoding='utf-8')
+
+
+def verify(page, base):
+    page.on('dialog', lambda dialog: dialog.accept(PASSWORD) if dialog.type == 'prompt' else dialog.accept())
+    page.goto(base)
+    page.locator('#username').fill('admin')
+    page.locator('#password').fill(PASSWORD)
+    page.locator('#loginForm button[type=submit]').click()
+    page.locator('[data-target="financeView"]').click()
+    finance = page.locator('#financeView')
+    finance.locator('[data-finance-screen="entry"]').first.click()
+    number = page.locator('#recvOrderNumber')
+    number.fill('ABC0')
+    expect(page.locator('#recvAmount')).to_have_value('')
+    number.fill('ABC02')
+    expect(page.locator('#recvAmount')).to_have_value('800')
+    number.fill('ABC01')
+    expect(page.locator('#recvCustomer')).to_have_value('甲公司')
+    expect(page.locator('#recvAmount')).to_have_value('100')
+    with page.expect_response(lambda response: '/api/data/receivables/' in response.url and response.request.method == 'PUT') as saved:
+        page.locator('#receivableForm button[type=submit]').click()
+    assert saved.value.ok
+    entry = saved.value.request.post_data_json
+    assert (entry['orderNumber'], entry['customer'], entry['amount']) == ('ABC01', '甲公司', 100)
+
+    finance.locator('[data-finance-screen="workspace"]').first.click()
+    page.locator('[data-invoice-order-id="a"]').check()
+    expect(page.locator('[data-invoice-order-id="b"]')).to_be_disabled()
+    page.locator('#invoiceSelectAllBtn').click()
+    expect(page.locator('#invoiceSelectSummary')).to_contain_text('已選 1 筆')
+    with page.expect_popup() as popup:
+        page.locator('#exportInvoiceBtn').click()
+    expect(popup.value.locator('body')).to_contain_text('ABC01')
+    expect(popup.value.locator('body')).not_to_contain_text('ABC02')
+    popup.value.close()
+
+    finance.locator('[data-finance-screen="concerns"]').first.click()
+    requests = []
+    def intercept(route):
+        requests.append(route.request.post_data_json)
+        if len(requests) == 1:
+            route.fulfill(json={'ok': False, 'sent': 1, 'failed': [{'id': 'remaining'}]})
+        else:
+            route.fulfill(json={'ok': True, 'sent': 1, 'failed': []})
+
+    page.route('**/api/line/push', intercept)
+    button = page.locator('#sendLineReminderBtn')
+    button.evaluate('(button) => { button.click(); button.click(); }')
+    expect(button).to_be_enabled()
+    assert len(requests) == 1 and requests[0]['manual'] and requests[0]['requestId'], requests
+    button.click()
+    expect(button).to_be_enabled()
+    assert requests[1] == {**requests[0], 'destinations': ['remaining']}, requests
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='sq-finance-') as directory:
+        populate(Path(directory))
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        base = f'http://127.0.0.1:{port}'
+        env = dict(os.environ, APP_DATA_DIR=directory, DATABASE_URL='', INIT_ADMIN_PASSWORD=PASSWORD,
+                   FINANCE_MODULE_PASSWORD=PASSWORD, APP_SESSION_SECRET='local-finance-fixture')
+        with subprocess.Popen([sys.executable, 'api_server.py', '--host', '127.0.0.1', '--port', str(port)],
+                              cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
+            try:
+                wait_for_server(base, server)
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None)
+                    verify(browser.new_page(), base)
+                    browser.close()
+            finally:
+                server.terminate()
+    print('Receivable selection, single-company invoice, and LINE click locking: OK')
+
+
+if __name__ == '__main__':
+    main()
