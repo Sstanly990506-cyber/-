@@ -9,6 +9,22 @@ from api import line_bot
 
 
 class LineAILatencyTests(unittest.TestCase):
+    def test_bound_internal_greeting_skips_model_and_order_search(self):
+        destination = {'id': 'fixture', 'active': True, 'accessMode': 'internal'}
+        with patch.object(line_bot, '_interpret_query_with_ai') as classify, \
+                patch.object(line_bot, '_search_records') as search:
+            reply = line_bot._build_reply_text('嗨！', 'fixture', destination=destination)
+        self.assertIn('你好', reply)
+        classify.assert_not_called()
+        search.assert_not_called()
+
+    def test_short_work_order_number_skips_model(self):
+        with patch.object(line_bot, '_interpret_query_with_ai') as classify, \
+                patch.object(line_bot, '_reply_orders', return_value='fixture order') as lookup:
+            self.assertEqual(line_bot._build_query_reply('0074'), 'fixture order')
+        classify.assert_not_called()
+        lookup.assert_called_once_with('0074')
+
     def test_obvious_status_count_and_delivery_bypass_model(self):
         with patch.object(line_bot, '_interpret_query_with_ai') as classify, \
                 patch.object(line_bot, '_reply_pending_orders', return_value='fixture pending') as pending, \

@@ -205,6 +205,18 @@ class PostgresAuditTests(unittest.TestCase):
                 records.ensure_record_storage()
             self.assertTrue(records.RECORD_STORAGE_READY)
 
+    def test_cold_line_lookup_reuses_existing_schema_without_account_startup(self):
+        records.upsert_record('lineDestinations', 'fixture', {'accessMode': 'internal', 'active': True})
+        records.write_record_batch([
+            ('orders', 'suffix', {'orderNumber': '115100074'}),
+            ('orders', 'exact', {'orderNumber': '0074'}),
+            ('orders', 'unrelated', {'orderNumber': 'WO-NEW', 'itemName': '0074'}),
+        ])
+        with patch.object(records, 'RECORD_STORAGE_READY', False), \
+                patch.object(storage, 'ensure_storage', side_effect=AssertionError('unnecessary account startup')):
+            self.assertEqual(records.load_line_destination('fixture')['accessMode'], 'internal')
+            self.assertEqual([row['id'] for row in records.load_line_internal_order_codes('0074')], ['exact', 'suffix'])
+
     def test_line_push_keeps_accepted_destinations_across_requests(self):
         from api import line_bot
 

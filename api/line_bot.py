@@ -41,7 +41,7 @@ from api.line_order_messages import (
     _customer_order_choices,
 )
 from api import storage
-from api.records import line_order_page, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, write_record_batch
+from api.records import line_order_page, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, load_line_internal_order_codes, write_record_batch
 
 def all_records(entity, query=""):
     try:
@@ -60,7 +60,9 @@ LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply'
 LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push'
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 LINE_DESTINATION_ENTITY = 'lineDestinations'
-LINE_ASSISTANT_VERSION = '20261203-audit-fixes-1'
+LINE_ASSISTANT_VERSION = '20261203-reply-latency-1'
+_GREETINGS = {'嗨', '哈囉', '哈啰', '你好', '您好', '早安', '午安', '晚安', 'hi', 'hello', 'hey'}
+_ACKNOWLEDGEMENTS = {'謝謝', '謝謝你', '感謝', '收到', '了解', '好的'}
 logger = logging.getLogger(__name__)
 DONE_STATUS = '已完成'
 INTERNAL_ACCESS_MODE = 'internal'
@@ -513,6 +515,11 @@ def _build_reply_text_unchecked(text, destination_id='', destination_type='user'
         return _build_system_reminder()
     if normalized in {'說明', 'help', '幫助', '?'}:
         return _build_help_text()
+    short_message = normalized.rstrip('。！？!?～~')
+    if short_message in _GREETINGS:
+        return '你好！可以直接傳工單編號，或點下面的選單查工單、客戶或應收。'
+    if short_message in _ACKNOWLEDGEMENTS:
+        return '不客氣，有需要再問我。'
 
     answer = _build_query_reply(text)
     return answer or _build_help_text()
@@ -530,7 +537,7 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     normalized = _normalize_command(_strip_bot_prefix(text))
     if normalized in {'說明', 'help', '幫助', '?', '選單', '功能'}:
         return _build_customer_help_text(customer_name)
-    if normalized.rstrip('！!。') in {'謝謝', '謝謝你', '感謝', '收到', '了解', '好的'}:
+    if normalized.rstrip('！!。') in _ACKNOWLEDGEMENTS:
         return '不客氣，有需要再 @三青 查工單。'
     if _has_any(normalized, ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')):
         return '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
@@ -735,7 +742,7 @@ def _build_query_reply(text):
     text = _strip_bot_prefix(text)
     normalized = _normalize_command(text)
     keyword = _extract_keyword(text)
-    order_keyword = _extract_order_keyword(text)
+    order_keyword = _extract_customer_order_keyword(text) or _extract_order_keyword(text)
     date_scope = _extract_date_scope(normalized)
     status_scope = _extract_order_status(normalized)
     # A plain count needs the same records as a status list.
@@ -1013,7 +1020,14 @@ def _line_entity_label(entity):
 
 
 def _reply_orders(keyword=''):
-    rows = _search_records('orders', keyword, 5)
+    rows = []
+    if storage.DATABASE_URL and re.fullmatch(r'(?=[a-z0-9_-]*[0-9])[a-z0-9]+(?:[-_][a-z0-9]+)*', keyword, re.I):
+        try:
+            rows = load_line_internal_order_codes(keyword)
+        except storage.PsycopgError as exc:
+            raise LineBotError('工單資料讀取未完成，請稍後再試。', 503) from exc
+    if not rows:
+        rows = _search_records('orders', keyword, 5)
     if not rows:
         return f'查不到工單：{keyword or "未提供關鍵字"}'
     lines = ['【工單查詢】']
