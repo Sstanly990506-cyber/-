@@ -1,7 +1,7 @@
 import { bindLinePush } from './line-push.js';
 import { $, formatTs, downloadCsv, escapeHtml } from './shared.js';
 
-import { readCustomerDirectory } from './customer-directory.js';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-1';
 
 const LINE_OFFICIAL_ACCOUNT_ID = '@971smwet';
 const LINE_OFFICIAL_ACCOUNT_LINK = `https://line.me/R/ti/p/${LINE_OFFICIAL_ACCOUNT_ID}`;
@@ -11,6 +11,17 @@ let lineTaskToken = null;
 let lineTaskLoad = null;
 let lineTaskAgain = false;
 let lineTaskTimer = null;
+let lineTaskPage = 1;
+let lineTaskPages = 0;
+
+function renderLineTaskPager() {
+  const pager = $('lineTaskPager');
+  if (!pager) return;
+  pager.hidden = lineTaskPages <= 1;
+  $('lineTaskPage').textContent = `第 ${lineTaskPage} / ${lineTaskPages} 頁`;
+  $('lineTaskPrevious').disabled = lineTaskPage <= 1;
+  $('lineTaskNext').disabled = lineTaskPage >= lineTaskPages;
+}
 
 function renderLineTasks() {
   const root = $('lineTaskList');
@@ -36,22 +47,27 @@ async function refreshLineTasks(state) {
   if (!$('lineTaskList') || !state.authToken) return;
   if (lineTaskLoad) { lineTaskAgain = true; return lineTaskLoad; }
   const token = state.authToken;
+  const status = $('lineTaskFilter')?.value || 'pending';
+  const page = lineTaskPage;
+  const current = () => state.authToken === token && page === lineTaskPage
+    && status === ($('lineTaskFilter')?.value || 'pending');
   lineTaskLoad = (async () => {
     try {
-      const tasks = [];
-      let page = 1, pages;
-      do {
-        const response = await fetch(`/api/data/events?page=${page}&pageSize=500&q=line_task`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        tasks.push(...(data.items || []).filter(task => task.kind === 'line_task'));
-        pages = Number(data.pages || 0); page++;
-      } while (page <= pages);
-      if (state.authToken !== token) return;
-      lineTasks = tasks;
+      const response = await fetch(`/api/line/tasks?page=${page}&status=${encodeURIComponent(status)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      if (!current()) return;
+      lineTaskPages = Number(data.pages || 0);
+      if (page > Math.max(1, lineTaskPages)) {
+        lineTaskPage = Math.max(1, lineTaskPages);
+        lineTaskAgain = true;
+        return;
+      }
+      lineTasks = data.items || [];
+      renderLineTaskPager();
       renderLineTasks();
     } catch (error) {
-      if (state.authToken === token && $('lineTaskList')) $('lineTaskList').textContent = `LINE 待辦載入失敗：${error.message}`;
+      if (current() && $('lineTaskList')) $('lineTaskList').textContent = `LINE 待辦載入失敗：${error.message}`;
     }
   })();
   try { await lineTaskLoad; } finally {
@@ -62,7 +78,14 @@ async function refreshLineTasks(state) {
 
 function scheduleLineTaskRefresh(state) {
   if (!$('lineTaskList')) return;
-  if (lineTaskToken !== state.authToken) { lineTaskToken = state.authToken; lineTasks = []; }
+  if (lineTaskToken !== state.authToken) {
+    lineTaskToken = state.authToken;
+    lineTasks = [];
+    lineTaskPage = 1;
+    lineTaskPages = 0;
+    $('lineTaskList').textContent = '載入中…';
+    renderLineTaskPager();
+  }
   clearTimeout(lineTaskTimer);
   lineTaskTimer = setTimeout(() => refreshLineTasks(state), 250);
 }
@@ -209,7 +232,19 @@ export async function refreshLineStatus(state) {
 }
 
 export function bindNotificationEvents(state, saveState, renderAll) {
-  $('lineTaskFilter')?.addEventListener('change', renderLineTasks);
+  const selectPage = page => {
+    lineTaskPage = page;
+    lineTasks = [];
+    $('lineTaskList').textContent = '載入中…';
+    renderLineTaskPager();
+    return refreshLineTasks(state);
+  };
+  $('lineTaskFilter')?.addEventListener('change', () => {
+    lineTaskPages = 0;
+    return selectPage(1);
+  });
+  $('lineTaskPrevious')?.addEventListener('click', () => lineTaskPage > 1 && selectPage(lineTaskPage - 1));
+  $('lineTaskNext')?.addEventListener('click', () => lineTaskPage < lineTaskPages && selectPage(lineTaskPage + 1));
   $('lineTaskList')?.addEventListener('click', async event => {
     const button = event.target.closest('[data-resolve-line-task]');
     if (!button || button.disabled) return;

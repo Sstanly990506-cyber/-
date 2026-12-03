@@ -62,3 +62,13 @@ test('including pending orders never bills cancelled orders', () => {
   const bill = buildMonthlyStatement({ customers: [customer], orders: [order, { ...order, id: 'cancelled', status: '已取消' }, { ...order, id: 'pending', status: '未完成' }] }, { customerId: 'c1', month: '2026-09', includePending: true });
   assert.deepEqual(Array.from(bill.rows, row => row.id).sort(), ['o1', 'pending']);
 });
+
+test('monthly bills round the exact decimal subtotal and tax at half boundaries', () => {
+  const orders = [{ ...order, totalPrice: 1.005 }, { ...order, id: 'fraction', totalPrice: 1e-8 }];
+  const options = { customerId: 'c1', month: '2026-09', taxRate: 50 };
+  const bill = buildMonthlyStatement({ customers: [customer], orders: orders.slice(0, 1) }, options);
+  assert.equal(bill.subtotal, 1.01);
+  assert.equal(bill.tax, 1);
+  assert.equal(bill.total, 2.01);
+  assert.equal(buildMonthlyStatement({ customers: [customer], orders }, options).subtotal, 1.01);
+});

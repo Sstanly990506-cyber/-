@@ -4,6 +4,28 @@ const number = value => Number.isFinite(Number(value)) && Number(value) >= 0 ? N
 const key = value => String(value || '').trim().toLocaleLowerCase();
 const format = value => value == null ? '-' : Number(value).toLocaleString('zh-TW', { maximumFractionDigits: 4 });
 
+function decimalParts(value) {
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  return { digits: BigInt(whole + fraction), places: fraction.length - Number(exponent) };
+}
+
+function roundInteger(value, places) {
+  if (places <= 0) return value * 10n ** BigInt(-places);
+  const divisor = 10n ** BigInt(places);
+  return (value + divisor / 2n) / divisor;
+}
+
+function statementAmounts(rows, taxRate) {
+  const amounts = rows.map(row => decimalParts(row.amount));
+  const places = amounts.reduce((max, amount) => Math.max(max, amount.places), 2);
+  const sum = amounts.reduce((total, amount) => total + amount.digits * 10n ** BigInt(places - amount.places), 0n);
+  const cents = roundInteger(sum, places - 2);
+  const taxRateDecimal = decimalParts(taxRate);
+  const tax = roundInteger(cents * taxRateDecimal.digits, 4 + taxRateDecimal.places);
+  return { subtotal: Number(cents) / 100, tax: Number(tax), total: Number(cents + tax * 100n) / 100 };
+}
+
 export async function fetchStatementRecords(entity, token, query = '', request = fetch) {
   const rows = new Map();
   let pages = 1;
@@ -37,9 +59,8 @@ export function buildMonthlyStatement(state, { customerId, month, taxRate = 5, i
       priceUnit: order.pricingMode === 'sheet' ? '元／張' : order.pricingMode === 'ream' ? '元／令' : '',
       amount: number(order.totalPrice), destination: order.downstream || order.address || '', address: order.address || '',
     }));
-  const subtotal = Math.round(rows.reduce((sum, row) => sum + row.amount, 0) * 100) / 100;
-  const tax = Math.round(subtotal * Number(taxRate) / 100);
-  return { customer, month, rows, subtotal, tax, total: subtotal + tax, taxRate: Number(taxRate),
+  const amounts = statementAmounts(rows, Number(taxRate));
+  return { customer, month, rows, ...amounts, taxRate: Number(taxRate),
     warnings: rows.flatMap(row => [
       ...(!row.itemName ? [`${row.orderNumber}：尚未填品名`] : []),
       ...(row.unitPrice == null ? [`${row.orderNumber}：尚未記錄單價`] : []),

@@ -122,7 +122,17 @@ def send_line_message(text=None, request_id=None, retry_ids=None):
     return {'ok': not failed, 'sent': len(sent), 'failed': failed, 'unavailable': unavailable, 'message': message}
 
 
+_WEBHOOK_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix='line-webhook')
+
+
+def _handle_chat_events(events):
+    for event in events:
+        _handle_event(event)
+    return len(events)
+
+
 def handle_line_webhook(raw_body, signature):
+    started = time.perf_counter()
     body = raw_body if isinstance(raw_body, bytes) else bytes(raw_body or b'')
     if not line_is_configured():
         raise LineBotError('LINE integration is not configured', 503)
@@ -135,11 +145,20 @@ def handle_line_webhook(raw_body, signature):
     events = payload.get('events') if isinstance(payload, dict) else []
     if not isinstance(events, list):
         raise LineBotError('invalid LINE webhook events', 400)
-    handled = 0
+    chats = {}
     for event in events:
         if isinstance(event, dict):
-            _handle_event(event)
-            handled += 1
+            source = event.get('source')
+            destination = _source_destination(source) if isinstance(source, dict) else ('', '')
+            destination_id, destination_type = destination
+            key = (str(destination_id), destination_type)
+            chats.setdefault(key, []).append(event)
+    if len(chats) <= 1:
+        handled = sum(_handle_chat_events(batch) for batch in chats.values())
+    else:
+        handled = sum(_WEBHOOK_EXECUTOR.map(_handle_chat_events, chats.values()))
+    logger.info('LINE webhook handled=%d chats=%d elapsed_ms=%d', handled, len(chats),
+                (time.perf_counter() - started) * 1000)
     return {'ok': True, 'handled': handled}
 
 
@@ -209,6 +228,8 @@ def _line_api_post(url, payload, retry_key=None):
 
 def _handle_event(event):
     source = event.get('source') or {}
+    if not isinstance(source, dict):
+        return
     destination_id, destination_type = _source_destination(source)
     reply_token = event.get('replyToken')
     event_type = event.get('type')
@@ -448,13 +469,13 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     item_label = re.fullmatch(r'(?:品名|產品名稱)[：:\s]*([0-9]+)', normalized)
     if item_label:
         try:
-            rows = _read_customer_orders(customer_name)
+            rows = _read_customer_orders(customer_name, item_key=item_label[1])
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
         return _reply_customer_item(customer_name, item_label[1], '', rows=rows) or '查不到這個品名，請提供完整品名或工單編號。'
     if order_keyword and re.fullmatch(r'[0-9]+', normalized):
         try:
-            rows = _read_customer_orders(customer_name)
+            rows = _read_customer_orders(customer_name, numeric_key=order_keyword)
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
         matches = [row for row in rows if str(row.get('billingCustomer') or '').strip().casefold() == customer_name.casefold()
@@ -481,14 +502,14 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     if item_keyword:
         status_filter = '' if re.search(r'了嗎|了沒|了沒有|好了沒|何時|什麼時候|進度|狀態', normalized) else status
         try:
-            rows = _read_customer_orders(customer_name)
+            rows = _read_customer_orders(customer_name, item_key=item_keyword)
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
         match = _reply_customer_item(customer_name, item_keyword, status_filter, rows=rows)
         if match:
             return match
     if _is_order_question(normalized) or status or _has_any(normalized, ('品名', '產品名稱', '處理到哪', '進行到哪', '弄完了嗎', '做好了沒', '好了沒', '完工了嗎', '什麼時候會好', '幾時會好', '何時會好')):
-        reply = _reply_customer_orders(customer_name, status=status or '未完成', rows=rows)
+        reply = _reply_customer_orders(customer_name, status=status or '未完成', rows=None if storage.DATABASE_URL else rows)
         if item_keyword and '讀取未完成' not in reply:
             explanation = '我還無法確認是哪一張。可補上品名或工單編號，或從下方選擇。'
             if isinstance(reply, CustomerOrderReply):
@@ -613,7 +634,9 @@ def _format_customer_order_status(row, include_item=False):
     return f'您好，工單 {title} 目前狀態是「{row.get("status") or "尚未填寫"}」。'
 
 
-def _read_customer_orders(customer, order_keyword=''):
+def _read_customer_orders(customer, order_keyword='', **filters):
+    if storage.DATABASE_URL:
+        return load_line_customer_orders(customer, order_keyword, **filters)
     return load_line_customer_orders(customer, order_keyword)
 
 

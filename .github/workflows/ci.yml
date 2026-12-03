@@ -72,3 +72,9 @@ jobs:
           done
           python tests/remember_browser_smoke.py
           python tests/remember_switch_browser_smoke.py
+      - name: Verify mobile order conflict flow in WebKit
+        env:
+          SMOKE_BROWSER: webkit
+        run: |
+          python -m playwright install --with-deps webkit
+          python tests/order_compare_browser_smoke.py

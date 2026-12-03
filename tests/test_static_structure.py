@@ -227,7 +227,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn("const upstream = $('upstreamOptions')", customers)
         self.assertIn('billingAndUpstream.forEach((c) => upstream.append', customers)
         self.assertIn('billingAndUpstream.forEach((c) => billing.append', customers)
-        self.assertIn("taxId:String(c.taxId??'')", store)
         self.assertIn('invoiceBuyerTaxId', finance)
         self.assertIn('customer?.taxId', finance)
 
@@ -591,7 +590,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('交貨日期<input id="orderDate"', view)
         self.assertIn('id="billingCustomerInput"', view)
         self.assertIn('id="billingCustomerOptions"', view)
-        self.assertIn("fetch('/api/orders/recognize'", ai_request)
+        self.assertIn("request('/api/orders/recognize'", ai_request)
         self.assertIn('/api/orders/recognize/status?id=', ai_request)
         self.assertIn('requestOrderRecognition', orders)
         self.assertIn('MAX_NETWORK_FAILURES', ai_request)

@@ -47,16 +47,15 @@ export function renderInventory(state) {
   const body = $('inventoryTbody');
   const items = state.inventoryItems || [];
   const keyword = ($('inventorySearch')?.value || '').trim().toLowerCase();
-  const visible = sortInventoryItems(items.filter(item =>
+  const page = state.pagination?.inventoryItems;
+  const serverPage = page?.summary && String(page.query || '').trim().toLowerCase() === keyword
+    && page.sort === $('inventorySort')?.value;
+  const visible = serverPage ? items : sortInventoryItems(items.filter(item =>
     [item.material || item.name, item.category, item.note].some(value => String(value || '').toLowerCase().includes(keyword))));
-  const totals = new Map();
-  for (const item of visible) {
-    const unit = item.unit || 'kg';
-    totals.set(unit, (totals.get(unit) || 0) + toSafeNumber(item.stock));
-  }
-  if ($('inventoryItemsCount')) $('inventoryItemsCount').textContent = String(visible.length);
-  if ($('inventoryLowCount')) $('inventoryLowCount').textContent = String(visible.filter((item) => Number(item.stock || 0) <= Number(item.safetyStock || 0)).length);
-  if ($('inventoryStockValue')) $('inventoryStockValue').textContent = ([...totals].map(([unit, amount]) => `${money(amount)} ${unit}`).join(' / ') || '—');
+  if ($('inventoryItemsCount')) $('inventoryItemsCount').textContent = serverPage ? String(page.total) : '—';
+  if ($('inventoryLowCount')) $('inventoryLowCount').textContent = serverPage ? String(page.summary.low) : '—';
+  if ($('inventoryStockValue')) $('inventoryStockValue').textContent = serverPage
+    ? page.summary.units.map(([unit, amount]) => `${money(amount)} ${unit}`).join(' / ') || '—' : '—';
   if (!body) return;
   body.innerHTML = visible.map((item) => {
     const low = Number(item.stock || 0) <= Number(item.safetyStock || 0);
@@ -135,12 +134,23 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
       if (await saveRecord('inventoryItems', item, editVersion) && current()) {
         clearForm();
         status.textContent = '庫存品項已儲存。';
+        try {
+          await reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || '');
+        } catch (error) {
+          if (current()) status.textContent = `庫存品項已儲存，清單更新失敗：${error.message}`;
+        }
       }
     }, '正在儲存品項…');
   });
   $('inventoryClearBtn')?.addEventListener('click', clearForm);
   $('inventorySearch')?.addEventListener('input', () => renderInventory(state));
-  $('inventorySort')?.addEventListener('change', () => renderInventory(state));
+  $('inventorySort')?.addEventListener('change', () => {
+    renderInventory(state);
+    const owner = state.authToken;
+    void reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || '').catch(error => {
+      if (state.authToken === owner) status.textContent = `庫存排序失敗：${error.message}`;
+    });
+  });
 
   exportButton?.addEventListener('click', () => {
     const query = $('inventorySearch')?.value || '';

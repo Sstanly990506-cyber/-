@@ -3,6 +3,7 @@ import errno
 import socket
 import os
 
+from api._common import run_service_operation, unexpected_error_response
 from api.http_server import create_server, is_blocked_static_path
 from api.routes import GET_ROUTES, POST_ROUTES, resolve_get_route, resolve_post_route
 from api.line_bot import LineBotError, handle_line_webhook
@@ -58,12 +59,8 @@ if app is not None:
         return token.strip() if scheme.lower() == 'bearer' else ''
 
     def service_response(operation, *args):
-        try:
-            return jsonify(operation(*args))
-        except ApiError as err:
-            return jsonify(err.payload), err.status
-        except Exception as err:
-            return jsonify({'ok': False, 'error': str(err)}), 500
+        payload, status = run_service_operation(operation, ApiError, *args)
+        return jsonify(payload), status
 
     @app.post('/api/session/remember')
     def remember_browser_session():
@@ -111,8 +108,8 @@ if app is not None:
             return jsonify(payload)
         except LineBotError as err:
             return jsonify({'ok': False, 'error': str(err)}), err.status
-        except Exception as err:
-            return jsonify({'ok': False, 'error': str(err)}), 500
+        except Exception:
+            return jsonify(unexpected_error_response()), 500
 
     def route_endpoint(prefix, route_path):
         safe = route_path.strip('/').replace('/', '_').replace('-', '_') or 'root'
@@ -152,6 +149,8 @@ if app is not None:
             request.args.get('page', 1),
             request.args.get('pageSize', 100),
             request.args.get('q', ''),
+            request.args.get('status', ''),
+            request.args.get('sort', ''),
         )
 
     @app.get('/api/data/orders/<record_id>')

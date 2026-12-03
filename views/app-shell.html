@@ -523,6 +523,11 @@
             <label>顯示<select id="lineTaskFilter"><option value="pending">待處理</option><option value="done">已處理</option></select></label>
           </div>
           <div id="lineTaskList" class="stack-list" aria-live="polite">載入中…</div>
+          <div id="lineTaskPager" class="filter-row" hidden>
+            <button type="button" class="btn" id="lineTaskPrevious">上一頁</button>
+            <span id="lineTaskPage"></span>
+            <button type="button" class="btn" id="lineTaskNext">下一頁</button>
+          </div>
         </article>
         <article class="card">
           <h3>最新通知與系統事件</h3>

@@ -82,6 +82,21 @@ test('remote changes cannot overwrite an unsaved local edit', async () => {
   assert.equal(store.state.customers[0].name, 'local edit');
 });
 
+test('customer tax IDs are normalized at login and during incremental updates', async () => {
+  let writes = 0;
+  const store = await harness(async (url, options) => {
+    if (options.method === 'PUT') writes++;
+    return response({ cursor: 20, changes: [
+      { entity: 'customers', id: 'c1', data: { taxId: 12345678 }, updatedAt: 20 },
+    ] });
+  });
+  assert.equal(store.state.customers[0].taxId, '');
+  await store.pullServerState();
+  assert.equal(store.state.customers[0].taxId, '12345678');
+  await store.saveState();
+  assert.equal(writes, 0);
+});
+
 test('switching accounts discards an old in-flight page response', async () => {
   let release;
   const store = await harness(async () => {
@@ -449,7 +464,7 @@ test('overlapping sync triggers share one in-flight request and the next check c
   release(); await next;
 });
 
-test('idle incremental checks do not reread complete finance records or rerender forms', async () => {
+test('incremental finance changes update balances without rereading the full snapshot', async () => {
   let financeReads = 0, paints = 0;
   let changes = [];
   const store = await harness(async url => {
@@ -468,7 +483,8 @@ test('idle incremental checks do not reread complete finance records or rerender
   assert.equal(paints, 0);
   changes = [{ entity: 'receivables', id: 'r1', data: { id: 'r1', amount: 20 }, updatedAt: 50 }];
   await store.pullServerState();
-  assert.equal(financeReads, 2);
+  assert.equal(financeReads, 1);
+  assert.equal(store.state.receivables.find(row => row.id === 'r1').amount, 20);
   assert.equal(paints, 1);
 });
 

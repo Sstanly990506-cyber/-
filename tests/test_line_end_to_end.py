@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import tempfile
+from threading import Barrier
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -66,6 +67,22 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.assertIn('尚未綁定', self.posts[-1]['messages'][0]['text'])
         self.assertEqual(records.get_record('lineDestinations', 'G2')['customerName'], '')
         self.assertEqual(len(records.all_records('events')), 2)
+
+    def test_one_webhook_processes_separate_chats_in_parallel_without_reordering_a_chat(self):
+        barrier = Barrier(2, timeout=3)
+        seen = []
+        def handle(event):
+            if event['id'] in ('one', 'other'):
+                barrier.wait()
+            seen.append(event['id'])
+        events = [{'id': event_id, 'source': {'groupId': group}}
+                  for event_id, group in [('one', 'G1'), ('two', 'G1'), ('other', 'G2')]]
+        body = json.dumps({'events': events}).encode()
+        sig = base64.b64encode(hmac.new(b'fixture-secret', body, hashlib.sha256).digest()).decode()
+        with patch.object(line_bot, '_handle_event', side_effect=handle):
+            result = line_bot.handle_line_webhook(body, sig)
+        self.assertEqual(result['handled'], 3)
+        self.assertLess(seen.index('one'), seen.index('two'))
 
     def test_product_query_and_numbered_quote_use_the_current_status_and_exact_group(self):
         records.upsert_record('orders', 'corn-old', {

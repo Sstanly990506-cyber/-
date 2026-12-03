@@ -8,8 +8,10 @@ async function harness() {
   function element() { return {value:'delivery',textContent:'',innerHTML:'',listeners:{},classList:{toggle(){}},append(){},addEventListener(name, handler){this.listeners[name] = handler;}}; }
   const $ = id => { if (!elements.has(id)) elements.set(id,element()); return elements.get(id); };
   const requests = [], alerts = [], rendered = {route:[]};
+  const directory = [];
+  $('tripAddStopForm').reset = () => {};
   let pauseOptimize = null;
-  const context = vm.createContext({console,URLSearchParams,Option:class{},document:{createElement:element},alert:message=>alerts.push(message),fetch:async(url,options)=>{
+  const context = vm.createContext({console,URLSearchParams,crypto:{randomUUID:()=>'manual-stop'},Option:class{},document:{createElement:element},alert:message=>alerts.push(message),fetch:async(url,options)=>{
     if (url.startsWith('/api/trips/orders?')) return {ok:true,json:async()=>({ok:true,items:state.orders,selected:[],page:1,pages:1,total:state.orders.length})};
     const body = JSON.parse(options.body); requests.push({url,body});
     if (url === '/api/trips/execute') return {ok:true,json:async()=>({ok:true,updated:body.orderIds.length,orders:body.orderIds.map(id=>({id,status:'已送出'}))})};
@@ -18,9 +20,10 @@ async function harness() {
   }});
   const core = new vm.SourceTextModule(await readFile(new URL('../js/trips/core.js', import.meta.url),'utf8'), {context});
   await core.link(()=>{throw new Error('unexpected core import');}); await core.evaluate();
-  const exports = ['$', 'escapeHtml', 'DEFAULT_FACTORY', 'formatDistance', 'formatDuration', 'renderCustomerOptions', 'renderResult', 'renderManualRoute'];
+  const exports = ['$', 'escapeHtml', 'DEFAULT_FACTORY', 'formatDistance', 'formatDuration', 'renderCustomerOptions', 'renderResult', 'renderManualRoute', 'readCustomerDirectory'];
   const deps = new vm.SyntheticModule(exports,function(){
     this.setExport('$',$);this.setExport('escapeHtml',String);
+    this.setExport('readCustomerDirectory', async () => directory);
     this.setExport('DEFAULT_FACTORY',{id:'factory',name:'Factory',address:'Factory address'});
     for (const name of ['formatDistance','formatDuration','renderCustomerOptions','renderResult']) this.setExport(name,()=>{});
     this.setExport('renderManualRoute',(route,confirmed)=>{rendered.route=route.map(row=>({...row}));rendered.confirmed=confirmed;});
@@ -31,8 +34,23 @@ async function harness() {
   const render = ()=>mod.namespace.renderTrips(state);
   mod.namespace.bindTripEvents(state,()=>{},render);await mod.namespace.loadTripOrders(state);render();
   const check = (id,checked)=>$('tripOrdersTbody').listeners.change({target:{closest:selector=>selector.startsWith('input')?{checked,dataset:{tripOrderCheck:id}}:null}});
-  return {state,requests,alerts,rendered,check,render,click:id=>$(id).listeners.click(),pause:fn=>{pauseOptimize=fn;}};
+  return {state,requests,alerts,rendered,check,render,directory,$,click:id=>$(id).listeners.click(),pause:fn=>{pauseOptimize=fn;}};
 }
+
+test('manual stops resolve an exact customer outside the loaded page', async () => {
+  const h = await harness();
+  h.directory.push({ name: '甲公司分店', address: '錯誤地址' }, { name: '甲公司', address: '正確地址' });
+  const name = h.$('tripCustomerName');
+  name.value = '甲公司';
+  await name.listeners.change();
+  assert.equal(h.$('tripCustomerAddress').value, '正確地址');
+  const form = h.$('tripAddStopForm');
+  h.$('tripRelatedOrderId').value = 'WO-remote';
+  await form.listeners.submit({ target: form, preventDefault() {} });
+  await h.click('tripOptimizeBtn');
+  assert.equal(h.requests[0].body.stops[0].address, '正確地址');
+  assert.equal(h.requests[0].body.stops[0].name, '甲公司');
+});
 
 test('changing from A to B invalidates A and only a confirmed B can execute', async () => {
   const h = await harness();h.check('A',true);await h.click('tripOptimizeBtn');

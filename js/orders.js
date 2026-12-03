@@ -1,16 +1,16 @@
-import { readCustomerDirectory } from './customer-directory.js';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-1';
 import { createOrderDragPreview } from './orders-drag.js?v=20261016-drag-preview-1';
 import { bindOrderDeleteHold } from './orders-delete-hold.js?v=20261017-mobile-delete-1';
 import { $, getTodayText } from './shared.js?v=20261126-workflow-1';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261128-operations-1';
+import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-1';
 import { calculateOrderQuote, classifyOrderPricingTier, coatingTypeCode, normalizeCustomerTierBounds, normalizePricingTier, toTaiInch } from './pricing.js';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { COATING_LABELS, formatRuleSize, isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
 import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261126-workflow-1';
 import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20260714-ai-precision-1';
-import { requestOrderRecognition } from './orders-ai-request.js';
-import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-audit-fixes-1';
+import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-1';
+import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-1';
 import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrderReview, selectedOrderFields, fillReviewedFields, preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
@@ -160,17 +160,6 @@ function syncAddressFromDownstream(state, onlyWhenEmpty = false) {
   $('downstreamInput').value = customer.name || downstream;
   $('orderAddress').value = customer.address;
   return true;
-}
-
-function nextOrderNumber(state) {
-  const d = getTodayText().replaceAll('-', '');
-  const prefix = `WO-${d}-`;
-  const seq = state.orders
-    .map((o) => o.orderNumber || '')
-    .filter((n) => n.startsWith(prefix))
-    .map((n) => Number(n.slice(prefix.length)) || 0);
-  const next = (Math.max(0, ...seq) + 1).toString().padStart(3, '0');
-  return `${prefix}${next}`;
 }
 
 function sortedOrders(state) {
@@ -612,7 +601,7 @@ export function renderOrders(state, renderCustomerOptions) {
   const keyword = getOrderSearchKeyword();
   const filtered = sortedOrders(state)
     .filter((order) => visibleStatuses.has(order.status || '未完成'))
-    .filter((order) => (state.orderStatusFilter === '全部' ? true : order.status === state.orderStatusFilter))
+    .filter((order) => (state.orderStatusFilter === '全部' ? true : (order.status || '未完成') === state.orderStatusFilter))
     .filter((order) => matchesOrderSearch(order, keyword));
 
   const summary = $('ordersListSummary');
@@ -829,18 +818,27 @@ async function reportAiCorrection(state) {
   alert(`已記錄 ${data.savedFields} 個修正欄位，之後 AI 會參考這些案例。`);
 }
 
+let recognitionController;
+
 async function recognizeOrderFromImage(state) {
   const file = $('aiOrderImage')?.files?.[0];
   if (!file) return alert('請先拍照或選擇工單圖片。');
   const button = $('recognizeOrderBtn');
   const status = $('aiOrderStatus');
   const startedAt = performance.now();
+  recognitionController?.abort();
+  const controller = recognitionController = new AbortController();
+  const generation = orderFormGeneration;
   button.disabled = true;
   status.textContent = '正在提升文字對比並分區辨識，通常需要 15 至 40 秒…';
   clearAiRecognitionReview();
   try {
     const image = await prepareOrderImage(file);
-    const order = await requestOrderRecognition(state, image, (message) => { status.textContent = message; });
+    controller.signal.throwIfAborted();
+    const order = await requestOrderRecognition(state, image, (message) => {
+      if (generation === orderFormGeneration) status.textContent = message;
+    }, controller.signal);
+    if (generation !== orderFormGeneration) return;
     const addressFilledLocally = applyRecognizedOrder(state, order || {});
     const addressFilledFromCustomer = order?.addressSource === 'customer-system' || addressFilledLocally;
     const confidence = Math.round(Number(order?.confidence || 0) * 100);
@@ -849,6 +847,7 @@ async function recognizeOrderFromImage(state) {
     const needsReview = Array.isArray(order?.reviewFields) && order.reviewFields.length;
     status.textContent = `識別完成，耗時 ${elapsedSeconds} 秒，信心度 ${confidence}%${addressFilledFromCustomer ? '。送貨地址已使用下游客戶系統地址。' : ''}${needsReview ? ' 已標示需要確認的欄位。' : ' 請確認表單後再儲存。'}${notes ? ` ${notes}` : ''}`;
   } catch (err) {
+    if (err.name === 'AbortError' || generation !== orderFormGeneration) return;
     status.textContent = `識別失敗：${err.message}`;
     alert(`AI 識別工單失敗：${err.message}`);
   } finally {
@@ -889,6 +888,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     event.preventDefault();
     event.returnValue = '';
   });
+  window.addEventListener('app:auth-changed', () => recognitionController?.abort());
   $('recognizeOrderBtn')?.addEventListener('click', () => recognizeOrderFromImage(state));
   $('reportAiCorrectionBtn')?.addEventListener('click', () => reportAiCorrection(state));
   $('aiRecognitionReview')?.addEventListener('click', async (event) => {
@@ -946,8 +946,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
       updatedAt: new Date().toLocaleString(),
     };
 
-    if (!payload.orderNumber) payload.orderNumber = nextOrderNumber(state);
-    const duplicated = state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
+    const duplicated = payload.orderNumber && state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
     if (duplicated) return alert(`工單編號已存在：${payload.orderNumber}`);
     $('orderId').value = id;
     $('orderNumber').value = payload.orderNumber;
@@ -977,8 +976,10 @@ export function bindOrderEvents(state, saveState, renderAll) {
       delete form.dataset.pendingPayload;
       delete form.dataset.pendingVersion;
       form.dataset.expectedVersion = String(result.updatedAt);
-      if (orderFormFingerprint() === fingerprint) unprotectedOrderForm = false;
-      if (orderFormFingerprint() === fingerprint && state.orderScreen === 'form') {
+      const unchanged = orderFormFingerprint() === fingerprint;
+      if (unchanged) unprotectedOrderForm = false;
+      if (!payload.orderNumber && result.orderNumber && !$('orderNumber').value.trim()) $('orderNumber').value = result.orderNumber;
+      if (unchanged && state.orderScreen === 'form') {
         clearOrderForm();
         state.orderScreen = 'list';
         renderAll();
@@ -1417,6 +1418,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     if (!btn) return;
     state.orderStatusFilter = btn.dataset.statusFilter;
     renderAll();
+    loadEntityPage('orders', 1, getOrderSearchKeyword()).catch(error => alert(error.message));
   });
 
   $('orderSearch')?.addEventListener('input', () => renderAll());

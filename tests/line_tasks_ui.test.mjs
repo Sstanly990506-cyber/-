@@ -12,7 +12,10 @@ class Element {
 const settle = () => new Promise(resolve => setImmediate(resolve));
 async function harness(fetch) {
   const list = new Element(), filter = new Element(); filter.value = 'pending';
+  const nextPage = new Element();
   const elements = new Map([['lineTaskList', list], ['lineTaskFilter', filter]]);
+  for (const id of ['lineTaskPager', 'lineTaskPrevious', 'lineTaskPage']) elements.set(id, new Element());
+  elements.set('lineTaskNext', nextPage);
   const timers = new Map(), alerts = []; let next = 0;
   const state = { authToken: 'A', user: '員工甲', systemEvents: [] };
   const context = vm.createContext({ fetch, console, alert: message => alerts.push(message),
@@ -26,22 +29,24 @@ async function harness(fetch) {
   const mod = new vm.SourceTextModule(source, { context }); await mod.link(() => shared); await mod.evaluate();
   mod.namespace.bindNotificationEvents(state, () => {}, () => {});
   const run = async () => { while(timers.size) { const fns = [...timers.values()]; timers.clear(); fns.forEach(fn => fn()); await settle(); } await settle(); };
-  return { state, list, filter, alerts, render: () => mod.namespace.renderNotifications(state), run };
+  return { state, list, filter, nextPage, alerts, render: () => mod.namespace.renderNotifications(state), run };
 }
 const response = data => ({ ok: true, json: async () => data });
 const task = (id, status='pending') => ({ id, kind:'line_task', taskStatus:status, message:`任務 ${id}`, groupLabel:'群組 G', count:2, _updatedAt:10, history:[] });
 
-test('LINE task list reads every page and can switch between pending and handled', async () => {
+test('LINE task list reads one page at a time for the selected status', async () => {
   const calls = [];
   const h = await harness(async (url, options) => {
     calls.push(url); assert.equal(options.headers.Authorization, 'Bearer A');
-    const page = new URL('https://example.com' + url).searchParams.get('page');
-    return response({ok:true,pages:2,items:page==='1'?[task('first'),task('handled','done')]:[task('second')]});
+    const query = new URL('https://example.com' + url).searchParams;
+    if (query.get('status') === 'done') return response({ok:true,pages:1,items:[task('handled','done')]});
+    return response({ok:true,pages:2,items:[task(query.get('page') === '1' ? 'first' : 'second')]});
   });
   h.render(); await h.run();
-  assert.equal(calls.length, 2); assert.match(h.list.innerHTML, /任務 first/); assert.match(h.list.innerHTML, /任務 second/);
+  assert.equal(calls.length, 1); assert.match(h.list.innerHTML, /任務 first/); assert.doesNotMatch(h.list.innerHTML, /任務 second/);
   assert.doesNotMatch(h.list.innerHTML, /任務 handled/); assert.match(h.list.innerHTML, /詢問 2 次/);
-  h.filter.value='done'; h.filter.emit('change'); assert.match(h.list.innerHTML, /任務 handled/); assert.doesNotMatch(h.list.innerHTML, /標記已處理/);
+  await h.nextPage.emit('click'); assert.match(h.list.innerHTML, /任務 second/);
+  h.filter.value='done'; await h.filter.emit('change'); assert.match(h.list.innerHTML, /任務 handled/); assert.doesNotMatch(h.list.innerHTML, /標記已處理/);
 });
 
 test('marking handled sends the viewed version and a conflict refreshes without false success', async () => {

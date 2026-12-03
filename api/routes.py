@@ -10,6 +10,7 @@ from api.service import (
     capacity_payload,
     changes_payload,
     dashboard_payload,
+    operations_summary_payload,
     clear_test_data_payload,
     configure_line_destination_payload,
     execute_trip_payload,
@@ -20,6 +21,7 @@ from api.service import (
     health_payload,
     import_customers_payload,
     line_status_payload,
+    line_tasks_page_payload,
     optimize_trip_payload,
     pricing_quote_payload,
     recognize_order_payload,
@@ -27,6 +29,7 @@ from api.service import (
     report_order_correction_payload,
     report_payload,
     finance_data_payload,
+    finance_statement_orders_payload,
     restore_backup_payload,
     restore_points_payload,
     restore_preview_payload,
@@ -54,6 +57,7 @@ GET_ROUTES = {
     '/api/bootstrap': lambda token, query: (bootstrap_payload, (token,)),
     '/api/inventory/export': lambda token, query: (inventory_export_payload, (token, query_value(query, 'q'), query_value(query, 'page', '1'))),
     '/api/trips/orders': lambda token, query: (trip_orders_payload, (token, query_value(query, 'page', '1'), query_value(query, 'q'), query_value(query, 'selected'))),
+    '/api/operations/summary': lambda token, query: (operations_summary_payload, (token,)),
     '/api/dashboard': lambda token, query: (dashboard_payload, (token,)),
     '/api/state': lambda token, query: (get_state_payload, (token,)),
     '/state': lambda token, query: (get_state_payload, (token,)),
@@ -64,6 +68,10 @@ GET_ROUTES = {
         changes_payload,
         (token, query_value(query, 'since', '0'), query_value(query, 'limit', '1000')),
     ),
+    '/api/finance/statement-orders': lambda token, query: (
+        finance_statement_orders_payload,
+        (token, query_value(query, 'customerId'), query_value(query, 'month'), query_value(query, 'includePending')),
+    ),
     '/api/finance/data': lambda token, query: (finance_data_payload, (token,)),
     '/api/reports/summary': lambda token, query: (report_payload, (token,)),
     '/api/orders/recognize/status': lambda token, query: (
@@ -71,6 +79,10 @@ GET_ROUTES = {
         (token, query_value(query, 'id', '')),
     ),
     '/api/line/status': lambda token, query: (line_status_payload, (token,)),
+    '/api/line/tasks': lambda token, query: (
+        line_tasks_page_payload,
+        (token, query_value(query, 'status', 'pending'), query_value(query, 'page', '1')),
+    ),
 }
 
 

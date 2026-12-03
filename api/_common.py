@@ -1,5 +1,8 @@
 from pathlib import Path
 import json
+import logging
+import time
+import uuid
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,3 +55,28 @@ def discard_small_rejected_body(handler):
         pass
     finally:
         handler.connection.settimeout(previous)
+
+
+def unexpected_error_response():
+    reference = uuid.uuid4().hex[:12]
+    logging.getLogger(__name__).exception('Unhandled API error [%s]', reference)
+    return {'ok': False, 'error': '系統暫時無法完成操作。', 'reference': reference}
+
+
+def run_service_operation(operation, error_type, *args):
+    started = time.perf_counter()
+    status = 500
+    try:
+        payload = operation(*args)
+        status = 200
+        return payload, status
+    except error_type as error:
+        status = error.status
+        return error.payload, status
+    except Exception:
+        return unexpected_error_response(), status
+    finally:
+        elapsed = (time.perf_counter() - started) * 1000
+        if elapsed >= 500:
+            logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
+                                             getattr(operation, '__name__', 'unknown'), status, elapsed)

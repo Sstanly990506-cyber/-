@@ -1,17 +1,18 @@
 """Transport-independent API operations shared by Flask and the built-in server."""
 import json
+import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, restore_records, upsert_record
-from api import backup_archive
-from api.records import ensure_record_storage, validate_backup_records
+from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, list_statement_orders, restore_records, upsert_record
+from api import backup_archive, storage
+from api.records import ensure_record_storage, snapshot_entity, validate_backup_records
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
 from api.storage import authenticate_user_with_session
 from api.trip_optimizer import optimize_trip
-from api.pricing import calculate_quote, classify_pricing_tier_with_bounds, normalize_coating_type, normalize_pricing_tier
+from api.pricing import calculate_customer_quote
 from api.settings_store import settings_version, update_settings_if_version
 REQUIRED_STATE_KEYS=('glossOptions','customers','orders','audits','receivables','payables')
 ENTITY_VIEW={'orders':'ordersView','customers':'customersView','inventory':'inventoryView','events':'notificationsView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','aiCorrections':'ordersView','lineDestinations':'notificationsView'}
@@ -94,12 +95,11 @@ def capacity_payload(token):
     if account.get('role')!='admin':raise ApiError('admin role required',403)
     started=time.perf_counter();ensure_storage();storage_ms=(time.perf_counter()-started)*1000
     entities=['orders','customers','receivables','payables','priceRules','inventory','audits','events','aiCorrections']
-    errors={};query_ms=0
+    errors={};query_ms=0;timings={}
     try:
-        counts,query_ms=count_records_by_entity(entities)
+        counts,query_ms,timings=count_records_by_entity(entities)
     except Exception as err:
         counts={entity:0 for entity in entities};errors['counts']=str(err)
-    timings={entity:0 for entity in entities}
     total=sum(counts.values())
     warnings=[]
     if get_storage_mode()!='postgresql':warnings.append('目前不是 PostgreSQL，正式多人使用建議改用 PostgreSQL。')
@@ -148,13 +148,26 @@ def update_state_payload(token,payload):
     current=read_state();merged=merge_state_for_account(current,dict(payload),account);ok,tick=write_state(merged)
     if not ok:raise ApiError('stale syncTick',409,serverSyncTick=tick)
     return {'ok':True,'syncTick':tick}
-def list_entity_payload(token,entity,page=1,page_size=100,query=''):
+def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort=''):
     account=require_entity_read_access(token,entity)
     try:
-        result=list_records(entity,page,page_size,query)
+        filters = {'order_status': order_status} if order_status else {}
+        if entity == 'inventory' and inventory_sort:
+            filters['inventory_sort'] = inventory_sort
+        result=list_records(entity,page,page_size,query,**filters)
         result['items']=[visible_record(account,entity,row) for row in result.get('items',[])]
         return result
     except ValueError as err:raise ApiError(str(err),400) from err
+
+def line_tasks_page_payload(token, status='pending', page=1):
+    require_entity_read_access(token, 'events')
+    if status not in {'pending', 'done'}:
+        raise ApiError('待辦狀態無效。', 400)
+    try:
+        return list_records('events', page, 50, task_status=status)
+    except (TypeError, ValueError) as err:
+        raise ApiError('頁碼無效。', 400) from err
+
 
 def get_order_payload(token,record_id):
     """Read one authorized order by its exact id for save reconciliation."""
@@ -205,14 +218,24 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             result=write_record_batch([(entity,record_id,payload)],expected_versions=guards, **({'unique_inventory':True} if entity == 'inventory' else {}))
             return {**result,'id':record_id}
         writes, linked_deletes, guards = prepare_order_write(account, record_id, payload, previous)
-        result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True)
-        return {**result,'id':record_id,**({'createdAt':payload['createdAt']} if 'createdAt' in payload else {})}
+        options = {}
+        if not previous and not payload.get('orderNumber'):
+            day = datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d')
+            options['auto_order_prefix'] = f'WO-{day}-'
+        result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True,**options)
+        timestamps = {key: payload[key] for key in ('createdAt', 'completedAt') if key in payload}
+        return {**result, 'id': record_id, **timestamps}
     except DuplicateOrderNumber as err:
         raise ApiError(str(err), 409, conflict=True, duplicateOrderNumber=True) from err
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
     except ValueError as err:raise ApiError(str(err),400) from err
 
 def prepare_order_write(account, record_id, order, previous, receivables=None, orders=None):
+    order.pop('completedAt', None)
+    if order.get('status') == '已完成' and (previous or {}).get('status') != '已完成':
+        order['completedAt'] = datetime.now(timezone.utc).isoformat()
+    elif (previous or {}).get('completedAt'):
+        order['completedAt'] = previous['completedAt']
     writes = [('orders', record_id, order)]
     linked_writes, linked_deletes, guards = order_receivable_changes(order, record_id, previous, receivables, orders)
     writes.extend(linked_writes)
@@ -454,12 +477,18 @@ def changes_payload(token,since=0,limit=1000):
     result['changes']=[{**row,'data':visible_record(account,row.get('entity'),row.get('data') or {})} for row in result['changes'] if account_can_read_entity(account,row.get('entity'))]
     return result
 def _all_records(entity, query=''):
+    if storage.DATABASE_URL and not query:
+        return snapshot_entity(entity)
     first=list_records(entity,1,500,query) if query else list_records(entity,1,500);rows=list(first['items'])
     for page in range(2,first.get('pages', 1)+1):rows.extend((list_records(entity,page,500,query) if query else list_records(entity,page,500))['items'])
     return rows
 def _number(value):
-    try:return float(value or 0)
-    except (TypeError,ValueError):return 0.0
+    import math
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
 def _fill_recognized_customer_address(recognized):
     downstream=str(recognized.get('downstream') or '').strip()
     if not downstream:return recognized
@@ -488,6 +517,41 @@ def _customer_names_for_ai():
         name=str(row.get('name') or '').strip()
         if name and name not in names:names.append(name)
     return names[:80]
+def operations_summary_payload(token):
+    account = require_account(token)
+    if not account_can_view(account, 'opsCenterView'):
+        raise ApiError('permission denied', 403)
+    rows = _all_records('orders')
+    taipei = timezone(timedelta(hours=8))
+    today = datetime.now(taipei).date()
+    limit = int(_number((read_state().get('settings') or {}).get('orderWarningDays')) or 3)
+    pending = [row for row in rows if row.get('status') not in {'已完成', '已送出', '已取消'}]
+    delayed = []
+    completed_today = 0
+    for row in rows:
+        try:
+            completed = datetime.fromisoformat(row.get('completedAt') or '')
+        except (TypeError, ValueError):
+            continue
+        if row.get('status') == '已完成' and completed.tzinfo and completed.astimezone(taipei).date() == today:
+            completed_today += 1
+    for row in pending:
+        try:
+            age = (today - datetime.strptime(row.get('orderDate') or '', '%Y-%m-%d').date()).days
+        except (ValueError, TypeError):
+            continue
+        if age >= limit:
+            delayed.append(row)
+    incomplete = [row for row in pending if not row.get('address') or _number(row.get('totalPrice')) <= 0]
+    def summarize(items):
+        fields = ('id', 'orderNumber', 'downstream', 'upstream', 'status', 'orderDate', 'address', 'totalPrice')
+        return [{key: row.get(key) for key in fields} for row in items[:8]]
+    return {'ok': True, 'total': len(rows), 'pending': len(pending), 'delayedCount': len(delayed),
+            'incompleteCount': len(incomplete), 'completedToday': completed_today,
+            'waitingRevenue': sum(_number(row.get('totalPrice')) for row in pending),
+            'delayed': summarize(delayed), 'incomplete': summarize(incomplete)}
+
+
 def report_payload(token):
     account=require_account(token)
     require_finance(account)
@@ -497,6 +561,21 @@ def finance_data_payload(token):
     account = require_account(token)
     require_finance(account)
     return {'ok': True, 'records': {entity: _all_records(entity) for entity in ('orders', 'customers', 'receivables', 'payables', 'audits')}}
+
+def finance_statement_orders_payload(token, customer_id, month, include_pending):
+    account = require_account(token)
+    require_finance(account)
+    if not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
+        raise ApiError('請選擇正確的帳單月份。', 400)
+    customer = get_record('customers', customer_id)
+    name = str((customer or {}).get('name') or '').strip()
+    if not name:
+        raise ApiError('找不到帳單客戶。', 404)
+    statuses = ['已完成', '已送出']
+    if include_pending == '1':
+        statuses.extend(['未完成', '進行中'])
+    return {'ok': True, 'items': list_statement_orders(name, month, statuses)}
+
 
 def line_status_payload(token):
     account=require_account(token)
@@ -555,6 +634,18 @@ def import_customers_payload(token,payload):
     rows=payload.get('customers')
     if not isinstance(rows,list) or not rows:raise ApiError('missing customers',400)
     customers = {row['id']: row for row in _all_records('customers')}
+    names = {}
+    tax_ids = {}
+
+    def index_customer(record):
+        name_key = str(record.get('name') or '').strip().casefold()
+        tax_key = str(record.get('taxId') or '').strip()
+        names.setdefault(name_key, set()).add(record['id'])
+        if tax_key:
+            tax_ids.setdefault(tax_key, set()).add(record['id'])
+
+    for customer in customers.values():
+        index_customer(customer)
     updates = {}
     guards = {}
     results = []
@@ -565,8 +656,8 @@ def import_customers_payload(token,payload):
         tax = str(row.get('taxId') or '').strip()
         if tax and (not tax.isascii() or not tax.isdigit() or len(tax) != 8):
             raise ApiError(f'第 {index} 筆統編應為八位數字。', 400)
-        matches = [c for c in customers.values() if str(c.get('name') or '').strip().casefold() == name.casefold()
-                   or (tax and str(c.get('taxId') or '').strip() == tax)]
+        match_ids = names.get(name.casefold(), set()) | tax_ids.get(tax, set())
+        matches = [customers[rid] for rid in match_ids]
         if len(matches) > 1 or (matches and tax and matches[0].get('taxId') not in (None, '', tax)):
             raise ApiError(f'第 {index} 筆「{name}」的名稱與統編需要核對。', 409)
         previous = matches[0] if matches else {}
@@ -590,6 +681,7 @@ def import_customers_payload(token,payload):
         if isinstance(row.get('active'), bool):
             record['active'] = row['active']
         updates[rid] = customers[rid] = record
+        index_customer(record)
         results.append({'id':rid,'name':name,'mode':'updated' if previous else 'created'})
     try:
         write_record_batch([('customers', rid, row) for rid,row in updates.items()], expected_versions=guards)
@@ -749,29 +841,8 @@ def pricing_quote_payload(token,payload):
     try:
         settings=(read_state().get('settings') or {}).get('moduleInternals',{}).get('orders',{}).get('pricingRules')
         customer=str(payload.get('customer') or '').strip().lower()
-        quote_payload=dict(payload)
-        customer_price=None
-        if customer:
-            width=float(payload.get('width') or 0);height=float(payload.get('height') or 0)
-            fallback_customer_price=None
-            price_rules=_all_records('priceRules')
-            bounds_rule=next((rule for rule in price_rules if str(rule.get('customer') or '').strip().lower()==customer and rule.get('priceScope')=='customer-tier-bounds'),None)
-            if bounds_rule and not quote_payload.get('machineType'):
-                quote_payload['machineType']=classify_pricing_tier_with_bounds(width,height,bounds_rule.get('tierBounds'),settings)
-            for rule in price_rules:
-                if rule.get('priceScope')=='customer-tier-bounds':continue
-                if str(rule.get('customer') or '').strip().lower()!=customer or rule.get('pricingMode')!='formula':continue
-                if normalize_coating_type(rule.get('glossType'))!=normalize_coating_type(payload.get('coatingType')):continue
-                rule_tier=rule.get('machineType')
-                if rule_tier not in {None,'','ANY'} and normalize_pricing_tier(rule_tier)!=normalize_pricing_tier(quote_payload.get('machineType')):continue
-                rule_width=float(rule.get('sizeWidthTai') or rule.get('sizeWidth') or 0)
-                rule_height=float(rule.get('sizeLengthTai') or rule.get('sizeLength') or 0)
-                if not rule_width and not rule_height:
-                    fallback_customer_price=rule.get('unitPrice');continue
-                if (abs(rule_width-width)<=0.15 and abs(rule_height-height)<=0.15) or (abs(rule_width-height)<=0.15 and abs(rule_height-width)<=0.15):
-                    customer_price=rule.get('unitPrice');break
-            if customer_price is None:customer_price=fallback_customer_price
-        return {'ok':True,**calculate_quote(quote_payload,settings,customer_price)}
+        prices = _all_records('priceRules') if customer else ()
+        return {'ok': True, **calculate_customer_quote(payload, settings, customer, prices)}
     except ValueError as err:raise ApiError(str(err),400) from err
 def recognize_order_payload(token,payload):
     account=require_account(token)

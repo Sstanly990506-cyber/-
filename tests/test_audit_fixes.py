@@ -106,6 +106,25 @@ class AuditFixTests(unittest.TestCase):
             self.assertEqual(records.RECORDS_PATH.read_bytes(),before)
             self.assertEqual(storage.LOCAL_STATE_PATH.read_bytes(),state_before)
 
+    def test_completion_time_survives_unrelated_edits(self):
+        self.save(self.order(status='未完成'))
+        row = records.get_record('orders', 'o1')
+        self.assertNotIn('completedAt', row)
+        self.save({**row, 'status': '已完成'})
+        completed = records.get_record('orders', 'o1')
+        self.assertIn('completedAt', completed)
+        self.save({**completed, 'itemName': '新名稱', 'completedAt': '2020-01-01T00:00:00Z'})
+        edited = records.get_record('orders', 'o1')
+        self.assertEqual(edited['completedAt'], completed['completedAt'])
+
+    def test_backup_preview_rejects_invalid_order_values(self):
+        original = {entity: [] for entity in records.ENTITY_FIELDS}
+        for field, value in [('status', '示範無效狀態'), ('totalPrice', '示範非數字')]:
+            with self.subTest(field=field):
+                backup = {**original, 'orders': [{'id': 'fixture', field: value}]}
+                with self.assertRaisesRegex(ValueError, 'orders 第 1 筆'):
+                    records.validate_backup_records(backup)
+
     def test_restore_preview_and_confirm_reject_duplicate_order_numbers(self):
         self.save(self.order())
         before = records.RECORDS_PATH.read_bytes()

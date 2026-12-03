@@ -38,6 +38,35 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_relative_move_uses_adjacent_rank_and_preserves_distant_orders(self):
+        for position, record_id in enumerate(('first', 'second', 'third', 'fourth')):
+            self.save(record_id, number=record_id, sortOrder=position)
+        moved = records.move_order_record('fourth', 'second', after=True)['orders']
+        self.assertEqual([(row['id'], row['sortOrder']) for row in moved], [('fourth', 1.5)])
+        self.assertEqual(records.get_record('orders', 'third')['sortOrder'], 2)
+
+    def test_line_tasks_filter_by_type_and_status_before_paging(self):
+        rows = [('events', f'pending-{i}', {'kind': 'line_task', 'taskStatus': 'pending'}) for i in range(51)]
+        rows.extend([('events', 'done', {'kind': 'line_task', 'taskStatus': 'done'}),
+                     ('events', 'other', {'kind': 'reminder', 'taskStatus': 'pending'})])
+        records.write_record_batch(rows)
+        page = service.line_tasks_page_payload('fixture', 'pending', 2)
+        self.assertEqual((page['total'], len(page['items'])), (51, 1))
+        page = service.line_tasks_page_payload('fixture', 'done')
+        self.assertEqual([row['id'] for row in page['items']], ['done'])
+
+    def test_inventory_sorts_all_matching_rows_and_summarizes_by_unit(self):
+        rows = [
+            ('inventory', 'a', {'material': '甲紙', 'stock': 120, 'unit': 'kg', 'safetyStock': 100}),
+            ('inventory', 'b', {'material': '乙紙', 'stock': 20, 'unit': 'kg', 'safetyStock': 50}),
+            ('inventory', 'c', {'material': '丙紙', 'stock': 3, 'unit': '桶', 'safetyStock': 3}),
+            ('inventory', 'd', {'material': '墨水', 'stock': 0, 'unit': '桶', 'safetyStock': 1}),
+        ]
+        records.write_record_batch(rows)
+        result = service.list_entity_payload('fixture', 'inventory', 1, 1, '紙', inventory_sort='stock-asc')
+        self.assertEqual((result['total'], result['items'][0]['id']), (3, 'c'))
+        self.assertEqual(result['summary'], {'low': 2, 'units': [['kg', 140.0], ['桶', 3.0]]})
+
     def test_simultaneous_duplicate_numbers_cannot_both_commit(self):
         barrier=threading.Barrier(2); original=service.get_record
         def read(entity,rid):
@@ -51,6 +80,27 @@ class PostgresAuditTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=2) as pool:statuses=list(pool.map(create,['a','b']))
         self.assertEqual(sorted(statuses),[200,409])
         self.assertEqual(len(records.all_records('receivables')),1)
+
+    def test_automatic_numbers_are_unique_and_linked_to_the_receivable(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            saved = list(pool.map(lambda index: self.save(f'new-{index}', ''), range(4)))
+        numbers = {entry['orderNumber'] for entry in saved}
+        self.assertEqual(len(numbers), 4)
+        self.assertTrue(all(number.startswith('WO-') for number in numbers))
+        self.assertEqual({row['orderNumber'] for row in records.all_records('receivables')}, numbers)
+
+    def test_order_filters_and_billing_month_are_applied_in_storage(self):
+        for index, customer, status, date in (
+            (1, '甲公司', '已完成', '2026-01-10'),
+            (2, '乙公司', '未完成', '2026-01-15'),
+            (3, '甲公司', '已完成', '2026-02-12'),
+            (4, '甲公司', '未完成', '2026-01-10'),
+        ):
+            self.save(str(index), f'CODE-{index}', billingCustomer=customer, status=status, orderDate=date)
+        page = records.list_records('orders', 1, 1, '甲公司', order_status='已完成')
+        self.assertEqual(page['total'], 2)
+        self.assertEqual({row['id'] for row in records.list_statement_orders('甲公司', '2026-01', ['已完成'])},
+                         {'1'})
 
     def test_customer_line_status_paginates_and_sorts_legacy_after_dates(self):
         from api import line_bot
@@ -87,6 +137,16 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(records.list_records('customers')['total'], 501)
         customer = records.get_record('customers', '0')
         self.assertEqual((customer['phone'], customer['address'], customer['role']), ('原電話', '原地址', '兩者'))
+
+    def test_line_item_query_matches_normalized_names_within_the_company(self):
+        matching = {'billingCustomer': '甲公司', 'orderNumber': 'WO-1', 'itemName': '品名 １０２６０２'}
+        records.upsert_record('orders', 'own', matching)
+        records.upsert_record('orders', 'other', {**matching, 'billingCustomer': '乙公司'})
+        records.upsert_record('orders', 'numeric', {**matching, 'orderNumber': '102602', 'itemName': '其他'})
+        self.assertEqual({row['id'] for row in records.load_line_customer_orders('甲公司', item_key='102602')},
+                         {'own'})
+        self.assertEqual({row['id'] for row in records.load_line_customer_orders('甲公司', numeric_key='102602')},
+                         {'numeric'})
 
     def test_fast_line_queries_use_exact_scopes_and_only_customer_fields(self):
         records.upsert_record('lineDestinations', 'legacy-binding', {
