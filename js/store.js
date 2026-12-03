@@ -355,7 +355,7 @@ export function initializeStore() {
   setUi('已儲存', '等待登入');
 }
 
-export async function loadEntityPage(key, page = 1, query = '', refreshUi = true) {
+export async function loadEntityPage(key, page = 1, query = '', refreshUi = true, cursor = null) {
   const version = sessionVersion;
   await saveQueue;
   if (version !== sessionVersion) return;
@@ -373,8 +373,9 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
   const statusQuery = status ? `&status=${encodeURIComponent(status)}` : '';
   const inventorySort = stateKey === 'inventoryItems' ? document.getElementById('inventorySort')?.value : '';
   const sortQuery = inventorySort ? `&sort=${encodeURIComponent(inventorySort)}` : '';
+  const afterQuery = cursor ? `&afterTick=${encodeURIComponent(cursor[0])}&afterId=${encodeURIComponent(cursor[1])}` : '';
   const data = await jsonRequest(
-    `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}${statusQuery}${sortQuery}`,
+    `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}${statusQuery}${sortQuery}${afterQuery}`,
     { headers: headers() },
   );
   if (version !== sessionVersion || pageRequests[stateKey] !== request) return data;
@@ -389,7 +390,10 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
     pages: data.pages,
     total: data.total,
     query,
-    ...(data.summary && { summary: data.summary, sort: inventorySort }),
+    nextCursor: data.nextCursor,
+    status,
+    sort: inventorySort,
+    ...(data.summary && { summary: data.summary }),
   };
 
   normalizeStateData();
@@ -429,8 +433,12 @@ export function renderPager(key, anchorId) {
   const next = document.createElement('button');
   next.className = 'btn';
   next.textContent = '下一頁';
-  next.disabled = meta.page >= meta.pages;
-  next.onclick = () => loadEntityPage(key, meta.page + 1, meta.query || '');
+  next.disabled = !meta.nextCursor && meta.page >= meta.pages;
+  next.onclick = () => {
+    const sameSort = key !== 'inventoryItems' || meta.sort === document.getElementById('inventorySort')?.value;
+    const sameStatus = key !== 'orders' || meta.status === (state.orderStatusFilter === '全部' ? '' : state.orderStatusFilter);
+    return loadEntityPage(key, meta.page + 1, meta.query || '', true, sameSort && sameStatus ? meta.nextCursor : null);
+  };
 
   pager.replaceChildren(prev, text, next);
 }

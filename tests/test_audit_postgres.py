@@ -67,6 +67,17 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual((result['total'], result['items'][0]['id']), (3, 'c'))
         self.assertEqual(result['summary'], {'low': 2, 'units': [['kg', 140.0], ['桶', 3.0]]})
 
+    def test_continuation_does_not_skip_an_item_deleted_on_previous_page(self):
+        records.write_record_batch([('orders', rid, {'status': '未完成'}) for rid in ('a', 'b', 'c')])
+        first = service.list_entity_payload('fixture', 'orders', 1, 1, order_status='未完成')
+        self.assertEqual(first['items'][0]['id'], 'a')
+        records.delete_record('orders', 'a')
+        tick, rid = first['nextCursor']
+        second = service.list_entity_payload('fixture', 'orders', 2, 1, order_status='未完成',
+                                             after_tick=str(tick), after_id=rid)
+        self.assertEqual(second['items'][0]['id'], 'b')
+        self.assertIsNotNone(second['nextCursor'])
+
     def test_simultaneous_duplicate_numbers_cannot_both_commit(self):
         barrier=threading.Barrier(2); original=service.get_record
         def read(entity,rid):

@@ -26,11 +26,15 @@ RECORD_STORAGE_READY = False
 
 
 def all_records(entity, query=''):
-    first = list_records(entity, 1, 500, query)
-    rows = list(first.get('items') or [])
-    for page in range(2, int(first.get('pages') or 1) + 1):
-        rows.extend(list_records(entity, page, 500, query).get('items') or [])
-    return rows
+    rows = {}
+    after = None
+    while True:
+        page = list_records(entity, 1, 500, query, after=after)
+        for row in page['items']:
+            rows[row['id']] = row
+        after = page.get('nextCursor')
+        if not after:
+            return list(rows.values())
 
 
 def snapshot_entity(entity):
@@ -155,12 +159,17 @@ def _finite_number(value):
 
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
-                 task_status='', inventory_sort=''):
+                 task_status='', inventory_sort='', after=None):
     ensure_record_storage()
     if entity not in ENTITY_FIELDS:
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     query = str(query or '').strip().lower()
+    if after is not None:
+        tick, record_id = after
+        after = int(tick), record_id
+        if not 0 <= after[0] <= 9223372036854775807 or not record_id:
+            raise ValueError('分頁位置無效。')
     search_fields = {
         'orders': ('orderNumber', 'itemName', 'orderDate', 'billingCustomer', 'upstream',
                    'downstream', 'address', 'status', 'updatedAt'),
@@ -214,8 +223,12 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 else:
                     cur.execute(f'SELECT COUNT(*) AS count FROM app_records WHERE {where}', params)
                     total = int((cur.fetchone() or {}).get('count') or 0)
+                if after is not None:
+                    where += ' AND (updated_at < %s OR (updated_at = %s AND record_id > %s))'
+                    params.extend((after[0], *after))
+                offset = (page - 1) * page_size if after is None else 0
                 cur.execute(f'''SELECT record_id, data_json, updated_at FROM app_records WHERE {where}
-                    ORDER BY {ordering}, record_id LIMIT %s OFFSET %s''', [*params, page_size, (page - 1) * page_size])
+                    ORDER BY {ordering}, record_id LIMIT %s OFFSET %s''', [*params, page_size + 1, offset])
                 rows = cur.fetchall() or []
         items = [dict(row['data_json']) | {'id': row['record_id'], '_updatedAt': int(row['updated_at'])} for row in rows]
     else:
@@ -258,10 +271,17 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 low += count <= _finite_number(data.get('safetyStock'))
             summary = {'low': low, 'units': sorted(totals.items())}
             rows.sort(key=order_key)
-        total = len(rows); rows = rows[(page - 1) * page_size:page * page_size]
+        total = len(rows)
+        if after is not None:
+            rows = [item for item in rows if (-int(item[1].get('updatedAt') or 0), item[0]) > (-after[0], after[1])]
+        offset = (page - 1) * page_size if after is None else 0
+        rows = rows[offset:offset + page_size + 1]
         items = [dict(value.get('data') or {}) | {'id': rid, '_updatedAt': int(value.get('updatedAt') or 0)} for rid, value in rows]
-    return {'ok': True, 'entity': entity, 'items': items, 'page': page, 'pageSize': page_size,
+    next_cursor = [items[page_size - 1]['_updatedAt'], items[page_size - 1]['id']] if (
+        len(items) > page_size and inventory_sort in ('', 'updatedAt-desc')) else None
+    return {'ok': True, 'entity': entity, 'items': items[:page_size], 'page': page, 'pageSize': page_size,
             'total': total, 'pages': (total + page_size - 1) // page_size,
+            'nextCursor': next_cursor,
             **({'summary': summary} if summary is not None else {})}
 
 

@@ -151,6 +151,8 @@ if app is not None:
             request.args.get('q', ''),
             request.args.get('status', ''),
             request.args.get('sort', ''),
+            request.args.get('afterTick', ''),
+            request.args.get('afterId', ''),
         )
 
     @app.get('/api/data/orders/<record_id>')

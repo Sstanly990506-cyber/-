@@ -148,12 +148,16 @@ def update_state_payload(token,payload):
     current=read_state();merged=merge_state_for_account(current,dict(payload),account);ok,tick=write_state(merged)
     if not ok:raise ApiError('stale syncTick',409,serverSyncTick=tick)
     return {'ok':True,'syncTick':tick}
-def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort=''):
+def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort='',after_tick='',after_id=''):
     account=require_entity_read_access(token,entity)
     try:
         filters = {'order_status': order_status} if order_status else {}
         if entity == 'inventory' and inventory_sort:
             filters['inventory_sort'] = inventory_sort
+        if after_tick or after_id:
+            if not (after_tick and after_id) or inventory_sort not in ('', 'updatedAt-desc'):
+                raise ValueError('分頁位置無效。')
+            filters['after'] = (after_tick, after_id)
         result=list_records(entity,page,page_size,query,**filters)
         result['items']=[visible_record(account,entity,row) for row in result.get('items',[])]
         return result

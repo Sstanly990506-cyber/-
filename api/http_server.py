@@ -69,7 +69,11 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         elif path.startswith('/api/data/orders/') and len(path.split('/')) == 5:
             self.send_service_response(get_order_payload,token,unquote(path.split('/')[4]))
         elif path.startswith('/api/data/'):
-            entity=path.split('/')[3];self.send_service_response(list_entity_payload,token,entity,q.get('page',['1'])[0],q.get('pageSize',['100'])[0],q.get('q',[''])[0],q.get('status',[''])[0],q.get('sort',[''])[0])
+            entity = path.split('/')[3]
+            self.send_service_response(list_entity_payload, token, entity, q.get('page', ['1'])[0],
+                                       q.get('pageSize', ['100'])[0], q.get('q', [''])[0],
+                                       q.get('status', [''])[0], q.get('sort', [''])[0],
+                                       q.get('afterTick', [''])[0], q.get('afterId', [''])[0])
         elif path=='/':self.serve_file('index.html')
         else:
             rel=unquote(path.lstrip('/'))
