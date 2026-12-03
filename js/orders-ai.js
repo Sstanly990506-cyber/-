@@ -3,6 +3,7 @@ import { enhanceOrderImage } from './orders-ai-image.js?v=20261203-code-improvem
 
 export const AI_RECOGNITION_FIELDS = {
   orderNumber: { input: 'orderNumber', label: '工單編號' },
+  itemName: { input: 'orderItemName', label: '品名' },
   orderDate: { input: 'orderDate', label: '交貨日期' },
   billingCustomer: { input: 'billingCustomerInput', label: '客人' },
   upstream: { input: 'upstreamInput', label: '上游客戶' },

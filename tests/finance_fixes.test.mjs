@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String, Date });
 const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8'), { context });
-const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml', 'readApiJson', 'loadFinanceData', 'loadFinanceOverview'];
+const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml', 'readApiJson', 'writeApiJson', 'loadFinanceOverview'];
 const imports = new vm.SyntheticModule(exports, function () {
   for (const name of exports) this.setExport(name, name === 'isRecordDirty' ? row => false : () => {});
 }, { context });

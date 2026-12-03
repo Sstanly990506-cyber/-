@@ -1,5 +1,6 @@
 import { $, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
 import { DEFAULT_FACTORY } from './trips/constants.js?v=20260714-factory-address-1';
 import { optimizeTrip, evaluateRoute, buildGoogleMapsUrl, validateBusinessRoute } from './trips/core.js?v=20261015-audit-fixes-1';
 import { formatDistance, formatDuration, renderCustomerOptions, renderResult, renderManualRoute } from './trips/ui.js?v=20261015-audit-fixes-1';
@@ -69,11 +70,7 @@ export async function loadTripOrders(state, page = 1, cursor = null) {
     query.set('afterId', cursor[1]);
   }
   try {
-    const response = await fetch(`/api/trips/orders?${query}`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
-    });
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || '讀取失敗');
+    const data = await readApiJson(`/api/trips/orders?${query}`, token);
     if (token !== state.authToken || request !== tripListRequest) return;
     const pageCursors = page === 1 || tripPool.query !== query.get('q') ? {} : { ...tripPool.pageCursors };
     pageCursors[page] = cursor;
@@ -238,16 +235,17 @@ async function runOptimize(state) {
   const payload = { factory: DEFAULT_FACTORY, stops };
   const signature = stopSignature(state);
   const revision = ++routeRevision;
+  const token = state.authToken;
   let result;
   try {
-    const res = await fetch('/api/trips/optimize', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}) }, body: JSON.stringify(payload) });
-    const data = await res.json();
-    if (!res.ok) return alert(data.error || '路線計算失敗，請檢查地址與導航設定');
-    result = data;
-  } catch {
+    result = await writeApiJson('/api/trips/optimize', token, payload, { requireOk: false });
+    if (!result?.bestRoute) throw new Error('缺少路線資料');
+  } catch (error) {
+    if (token !== state.authToken || revision !== routeRevision || signature !== stopSignature(state)) return;
+    if (error.httpStatus) return alert(error.message);
     result = optimizeTrip(DEFAULT_FACTORY, stops);
   }
-  if (revision !== routeRevision || signature !== stopSignature(state)) return;
+  if (token !== state.authToken || revision !== routeRevision || signature !== stopSignature(state)) return;
   lastResult = result;
   plannedSignature = signature;
   manualRoute = (lastResult.bestRoute.orderedStops || []).map((r) => ({ ...r }));
@@ -259,17 +257,19 @@ async function confirmManualRoute(state) {
   if (!manualRoute.length) return alert('請先點「最佳化車輛」產生路線');
   if (!validateBusinessRoute(manualRoute)) return alert('路線需先完成所有送貨，再安排取貨。');
 
+  const token = state.authToken;
   try {
     const revision = routeRevision;
-    const response = await fetch('/api/trips/optimize', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken}` }, body: JSON.stringify({ factory: manualRoute[0], stops: manualRoute.slice(1,-1), preserveOrder: true }) });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '無法確認道路路線');
-    if (revision !== routeRevision || plannedSignature !== stopSignature(state)) return;
+    const result = await writeApiJson('/api/trips/optimize', token, {
+      factory: manualRoute[0], stops: manualRoute.slice(1, -1), preserveOrder: true,
+    }, { requireOk: false });
+    if (!result?.bestRoute) throw new Error('無法確認道路路線');
+    if (token !== state.authToken || revision !== routeRevision || plannedSignature !== stopSignature(state)) return;
     lastResult = result;
     manualRouteConfirmed = true;
     renderResult(result);
     alert(`已確認手動路線：${result.notice}`);
-  } catch (error) { alert(error.message); }
+  } catch (error) { if (token === state.authToken) alert(error.message); }
 
 }
 
@@ -289,21 +289,11 @@ async function executeSelectedOrders(state, renderAllApp) {
   }
 
   try {
-    const response = await fetch('/api/trips/execute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}) },
-      body: JSON.stringify({
-        orderIds: orders.map(order => order.id),
-        expectedVersions: Object.fromEntries(orders.map(order => [order.id, order._updatedAt])),
-      }),
+    const data = await writeApiJson('/api/trips/execute', token, {
+      orderIds: orders.map(order => order.id),
+      expectedVersions: Object.fromEntries(orders.map(order => [order.id, order._updatedAt])),
     });
-    const data = await response.json().catch(() => null);
     if (token !== state.authToken) return;
-    if (response.status === 409) {
-      invalidateRoute();
-      await loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
-    }
-    if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
 
     if (!data.updated) {
       const details = [];
@@ -323,6 +313,10 @@ async function executeSelectedOrders(state, renderAllApp) {
     void loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
     alert(`車趟已執行，${data.updated} 筆工單已改成「已送出」。`);
   } catch (error) {
+    if (token === state.authToken && error.httpStatus === 409) {
+      invalidateRoute();
+      await loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
+    }
     if (token === state.authToken) alert(`未能完成車趟：${error.message}。請核對待配送清單後再試。`);
   } finally {
     tripExecuting = false;

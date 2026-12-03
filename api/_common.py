@@ -78,7 +78,7 @@ def discard_small_rejected_body(handler):
 def unexpected_error_response():
     reference = uuid.uuid4().hex[:12]
     logging.getLogger(__name__).exception('Unhandled API error [%s]', reference)
-    return {'ok': False, 'error': '系統暫時無法完成操作。', 'reference': reference}
+    return {'ok': False, 'error': '系統暫時無法完成操作。', 'code': 'internal_error', 'reference': reference}
 
 
 def run_service_operation(operation, error_type, *args):

@@ -21,9 +21,6 @@ import {
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
 import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-4';
 import { unlockFinanceSession } from './store.js?v=20261203-code-improvements-4';
-import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261203-code-improvements-4';
-import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261203-code-improvements-4';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-code-improvements-4';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
@@ -37,11 +34,28 @@ let financeUnlockedUntil = 0;
 let financeGatePending = false;
 let activeViewId = 'loginView';
 const lazyViews = {
+  tripsView: async () => {
+    const trips = await import('./trips.js?v=20261203-code-improvements-4');
+    trips.bindTripEvents(state, saveState, renderAll);
+    viewEntries.set('tripsView', trips.loadTripOrders);
+    return trips.renderTrips;
+  },
+  inventoryView: async () => {
+    const inventory = await import('./inventory.js?v=20261203-code-improvements-5');
+    inventory.bindInventoryEvents(state, saveRecordConfirmed, loadEntityPage);
+    return inventory.renderInventory;
+  },
+  notificationsView: async () => {
+    const notifications = await import('./notifications.js?v=20261203-code-improvements-4');
+    notifications.bindNotificationEvents(state, saveState, renderAll);
+    viewEntries.set('notificationsView', notifications.refreshLineStatus);
+    return notifications.renderNotifications;
+  },
   financeView: async () => {
     const controls = [...$('financeView').querySelectorAll('button[data-finance-screen]')];
     for (const button of controls) button.disabled = true;
     const finance = await import('./finance.js?v=20261203-code-improvements-4');
-    finance.bindFinanceEvents(state, saveState, renderAll);
+    finance.bindFinanceEvents(state, renderAll);
     for (const button of controls) button.disabled = false;
     return finance.renderFinance;
   },
@@ -58,6 +72,7 @@ const lazyViews = {
 };
 const lazyRenders = new Map();
 const lazyLoads = new Map();
+const viewEntries = new Map();
 
 function renderLazyView(view) {
   if (!isModuleEnabled(view)) return;
@@ -75,7 +90,10 @@ function renderLazyView(view) {
   const load = lazyViews[view]().then(render => {
     lazyRenders.set(view, render);
     status.remove();
-    if (activeViewId === view && state.authToken && hasViewPermission(view)) renderAll();
+    if (activeViewId === view && state.authToken && hasViewPermission(view)) {
+      renderAll();
+      void viewEntries.get(view)?.(state);
+    }
   }).catch(error => {
     console.error(error);
     status.textContent = '載入失敗，';
@@ -464,7 +482,14 @@ function renderDashboard() {
 
 let appliedUiSettings = '';
 
-function renderAll() {
+const viewRecords = {
+  customersView: ['customers'], ordersView: ['orders', 'customers', 'priceRules', 'aiCorrections'],
+  tripsView: ['orders', 'customers'], inventoryView: ['inventoryItems'], opsCenterView: ['orders'],
+  financeView: ['orders', 'customers', 'receivables', 'payables', 'audits'],
+  notificationsView: ['systemEvents', 'lineDestinations'], auditView: ['audits'],
+};
+
+function renderAll(changedKeys = null) {
   if (!state.user) return;
   mountInternalViews();
   const uiSettings = JSON.stringify([state.user, state.userRole, state.allowedViews, state.settings]);
@@ -478,6 +503,7 @@ function renderAll() {
     $('dashboardView')?.classList.remove('hidden');
     activeViewId = 'dashboardView';
   }
+  if (changedKeys instanceof Set && !viewRecords[activeViewId]?.some(key => changedKeys.has(key))) return;
   switch (activeViewId) {
     case 'dashboardView':
       renderDashboard();
@@ -498,16 +524,10 @@ function renderAll() {
       if (Date.now() < financeUnlockedUntil) renderLazyView('financeView');
       break;
     case 'tripsView':
-      if (isModuleEnabled('tripsView')) renderTrips(state);
-      break;
     case 'opsCenterView':
-      renderLazyView('opsCenterView');
-      break;
     case 'inventoryView':
-      if (isModuleEnabled('inventoryView')) renderInventory(state);
-      break;
     case 'notificationsView':
-      if (isModuleEnabled('notificationsView')) renderNotifications(state);
+      renderLazyView(activeViewId);
       break;
     case 'settingsView':
       if (state.userRole === 'admin') renderSettings(state);
@@ -564,15 +584,12 @@ function showView(id) {
     state.financeScreen = 'main';
   }
   renderAll();
-  if (id === 'tripsView') void loadTripOrders(state);
+  if (isModuleEnabled(id)) void viewEntries.get(id)?.(state);
   if (id === 'inventoryView' && isModuleEnabled('inventoryView')) {
     const owner = state.authToken;
     void loadEntityPage('inventoryItems', 1, $('inventorySearch')?.value || '').catch(error => {
       if (state.authToken === owner) $('inventoryOperationStatus').textContent = `庫存載入失敗：${error.message}`;
     });
-  }
-  if (id === 'notificationsView' && isModuleEnabled('notificationsView')) {
-    refreshLineStatus(state);
   }
 }
 
@@ -781,9 +798,6 @@ try {
   bindCoreEvents();
   bindCustomerEvents(state, saveRecordConfirmed, renderAll);
   bindOrderEvents(state, saveState, renderAll);
-  bindTripEvents(state, saveState, renderAll);
-  bindInventoryEvents(state, saveRecordConfirmed, loadEntityPage);
-  bindNotificationEvents(state, saveState, renderAll);
   bindSettingsEvents(state, saveState, renderAll);
   bindSettingsNavigation();
   window.addEventListener('app:open-order-detail', async (e) => {

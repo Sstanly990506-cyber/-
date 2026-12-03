@@ -46,9 +46,7 @@ def verify(page, base):
     finance.locator('[data-finance-screen="billing"]').first.click()
     expect(page.locator('#financeBillingScreen')).to_be_visible()
     assert detail_reads == []
-    with page.expect_response(lambda response: response.url.endswith('/api/finance/data')) as details:
-        finance.locator('[data-finance-screen="entry"]').first.click()
-    assert details.value.ok and len(detail_reads) == 1
+    finance.locator('[data-finance-screen="entry"]').first.click()
     number = page.locator('#recvOrderNumber')
     number.fill('ABC0')
     expect(page.locator('#recvAmount')).to_have_value('')
@@ -62,14 +60,23 @@ def verify(page, base):
     assert saved.value.ok
     entry = saved.value.request.post_data_json
     assert (entry['orderNumber'], entry['customer'], entry['amount']) == ('ABC01', '甲公司', 100)
+    assert detail_reads == []
 
-    finance.locator('[data-finance-screen="workspace"]').first.click()
+    with page.expect_response(lambda response: '/api/finance/reports?' in response.url) as reports:
+        finance.locator('[data-finance-screen="workspace"]').first.click()
+    assert reports.value.ok and detail_reads == []
+    with page.expect_response(lambda response: response.url.endswith('/api/finance/invoice')) as invoices:
+        page.locator('#loadInvoiceOrdersBtn').click()
+    assert invoices.value.ok
     expect(page.locator('[data-invoice-order-id="legacy"]')).to_be_disabled()
     page.locator('[data-invoice-order-id="a"]').check()
     expect(page.locator('#invoiceBuyerTaxId')).to_have_value('12345678')
     expect(page.locator('[data-invoice-order-id="b"]')).to_be_disabled()
     expect(page.locator('[data-invoice-order-id="same-name"]')).to_be_disabled()
-    page.locator('#invoiceSelectAllBtn').click()
+    with page.expect_response(lambda response: response.url.endswith('/api/finance/invoice?all=1')) as all_invoices:
+        page.locator('#invoiceSelectAllBtn').click()
+    assert all_invoices.value.ok
+    expect(page.locator('#invoiceSelectAllBtn')).to_be_enabled()
     expect(page.locator('#invoiceSelectSummary')).to_contain_text('已選 1 筆')
     with page.expect_popup() as popup:
         page.locator('#exportInvoiceBtn').click()
@@ -102,6 +109,7 @@ def verify(page, base):
     button.click()
     expect(button).to_be_enabled()
     assert requests[1] == {**requests[0], 'destinations': ['remaining']}, requests
+    assert detail_reads == []
 
 
 def main():

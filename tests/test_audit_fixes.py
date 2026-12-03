@@ -122,8 +122,21 @@ class AuditFixTests(unittest.TestCase):
         for field, value in [('status', '示範無效狀態'), ('totalPrice', '示範非數字')]:
             with self.subTest(field=field):
                 backup = {**original, 'orders': [{'id': 'fixture', field: value}]}
-                with self.assertRaisesRegex(ValueError, 'orders 第 1 筆'):
+                with self.assertRaisesRegex(ValueError, 'orders.*第 1 筆'):
                     records.validate_backup_records(backup)
+
+    def test_backup_reports_multiple_invalid_rows_and_normalizes_legacy_status(self):
+        entities = {entity: [] for entity in records.ENTITY_FIELDS}
+        entities['orders'] = [{'id': '1', 'totalPrice': 'bad'}, {'id': '2', 'totalPrice': 'bad'}]
+        with self.assertRaises(records.BackupFieldError) as caught:
+            records.validate_backup_records(entities)
+        self.assertEqual(caught.exception.issues[0]['count'], 2)
+        self.assertEqual(caught.exception.issues[0]['rows'], [1, 2])
+        entities['orders'] = [{'id': '1', 'status': '完成'}]
+        adjustments = {}
+        prepared = records.validate_backup_records(entities, adjustments=adjustments)
+        self.assertEqual(adjustments, {'完成': 1})
+        self.assertEqual(prepared[0][2]['status'], '已完成')
 
     def test_restore_preview_and_confirm_reject_duplicate_order_numbers(self):
         self.save(self.order())
@@ -255,6 +268,9 @@ class AuditFixTests(unittest.TestCase):
             result = service.inventory_export_payload('fixture', '薄膜', page)
             self.assertEqual(result['total'], 260)
             self.assertEqual(len(result['items']), expected)
+        snapshot = service.inventory_export_payload('fixture', '薄膜', snapshot='1', inventory_sort='stock-asc')
+        self.assertEqual(len(snapshot['items']), 260)
+        self.assertEqual(snapshot['items'][0]['id'], 'i259')
 
     def test_dispatch_list_filters_status_and_keeps_known_selection_across_pages(self):
         records.write_record_batch([

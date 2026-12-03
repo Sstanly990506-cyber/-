@@ -75,9 +75,24 @@ jobs:
           done
           python tests/remember_browser_smoke.py
           python tests/remember_switch_browser_smoke.py
-      - name: Verify mobile order conflict flow in WebKit
+      - name: Verify mobile orders, photo upload, and remembered login in WebKit
         env:
           SMOKE_BROWSER: webkit
         run: |
           python -m playwright install --with-deps webkit
           python tests/order_compare_browser_smoke.py
+          fixture_dir="$(mktemp -d)"
+          openssl req -new -x509 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "$fixture_dir/fixture.key" -out "$fixture_dir/fixture.crt"
+          export SMOKE_BASE_URL=https://127.0.0.1:4186
+          APP_DATA_DIR="$fixture_dir" DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret \
+            python -c 'from api_server import app; import sys; app.run(host="127.0.0.1", port=4186, ssl_context=tuple(sys.argv[1:]))' \
+            "$fixture_dir/fixture.crt" "$fixture_dir/fixture.key" &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fkSs "$SMOKE_BASE_URL/" -o /dev/null; then break; fi
+            sleep 1
+          done
+          python tests/remember_browser_smoke.py
+          python tests/remember_switch_browser_smoke.py

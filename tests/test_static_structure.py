@@ -202,7 +202,7 @@ class StaticStructureTests(unittest.TestCase):
 
     def test_refresh_renders_only_the_active_view(self):
         main = (ROOT / 'js' / 'main.js').read_text(encoding='utf-8')
-        render_all = main[main.index('function renderAll()'):main.index('function showView(id)')]
+        render_all = main[main.index('function renderAll('):main.index('function showView(id)')]
         self.assertIn('switch (activeViewId)', render_all)
         self.assertNotIn('\n  renderDashboard();', render_all)
         self.assertNotIn('\n  renderCustomers(state);', render_all)
@@ -238,7 +238,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertNotIn('dashboardSmartTip', view)
         self.assertNotIn('dashboardHeroTitle', view)
         self.assertIn('summaries = {', main)
-        dashboard_block = main[main.index('function renderDashboard()'):main.index('function renderAll()')]
+        dashboard_block = main[main.index('function renderDashboard()'):main.index('function renderAll(')]
         self.assertNotIn('formatDashboardMoney', dashboard_block)
         self.assertNotIn('NT$', dashboard_block)
         self.assertIn('pendingReceivables', dashboard_block)
@@ -318,7 +318,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('id="tripExecuteBtn"', route_card)
         self.assertLess(route_card.index('id="tripOptimizeBtn"'), route_card.index('id="tripConfirmManualBtn"'))
         self.assertLess(route_card.index('id="tripConfirmManualBtn"'), route_card.index('id="tripExecuteBtn"'))
-        self.assertIn("fetch('/api/trips/execute'", trips)
         self.assertIn("textContent = '執行中…'", trips)
         self.assertIn("expectedVersions:", trips)
         self.assertIn("'/api/trips/orders'", routes)
@@ -368,7 +367,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('data-finance-screen="concerns"', view)
         self.assertIn('data-finance-screen="entry"', view)
         self.assertIn('財經重點', view)
-        self.assertIn('getFinanceConcernCount', finance)
         self.assertIn('ensureFinanceOverview', finance)
         self.assertIn('applyFinanceScreen', finance)
         self.assertIn("entry.id = 'financeEntryScreen'", finance)
@@ -383,7 +381,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('statementCustomer', view)
         self.assertIn('exportMonthCloseBtn', view)
         self.assertIn('printCustomerStatementBtn', view)
-        self.assertIn('getMonthCloseData', finance)
         self.assertIn('exportCustomerStatement', finance)
 
     def test_customer_price_rules_are_present(self):
@@ -650,11 +647,9 @@ class StaticStructureTests(unittest.TestCase):
 
     def test_order_quantity_supports_text_and_calculation_value(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
-        orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
         store = (ROOT / 'js' / 'store.js').read_text(encoding='utf-8')
         self.assertIn('id="sheetCountText" type="text"', view)
         self.assertIn('id="sheetCount" type="number"', view)
-        self.assertIn("sheetCountText: $('sheetCountText').value.trim()", orders)
         self.assertIn("sheetCountText:String(o.sheetCountText??o.sheetCount??'')", store)
         self.assertIn('billingCustomer:String(o.billingCustomer??', store)
 
@@ -697,7 +692,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIsNotNone(version)
         self.assertIn(f"notifications.js?v={version.group(1)}", main)
         self.assertIn(f"view-loader.js?v={version.group(1)}", (ROOT / 'index.html').read_text(encoding='utf-8'))
-        self.assertIn("refreshLineStatus(state)", main)
+        self.assertIn("viewEntries.set('notificationsView', notifications.refreshLineStatus)", main)
         self.assertIn('/api/line/destinations/configure', notifications)
         self.assertIn('/api/line/destinations/configure', routes)
         self.assertIn("('未完成工單', '未完成工單')", line_bot)

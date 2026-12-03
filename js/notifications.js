@@ -1,5 +1,5 @@
 import { bindLinePush } from './line-push.js?v=20261203-code-improvements-4';
-import { readApiJson } from './api-read.js?v=20261203-code-improvements-4';
+import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
 import { $, formatTs, businessDateText, formatBusinessTimestamp, downloadCsv, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
 import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
@@ -117,11 +117,12 @@ async function refreshLineTasks(state) {
   })();
   try { await lineTaskLoad; } finally {
     lineTaskLoad = null;
-    if (lineTaskAgain) { lineTaskAgain = false; scheduleLineTaskRefresh(state); }
+    if (lineTaskAgain) { lineTaskAgain = false; scheduleLineTaskRefresh(state, true); }
   }
 }
 
-function scheduleLineTaskRefresh(state) {
+let scheduledLineTaskRevision;
+function scheduleLineTaskRefresh(state, force = false) {
   if (!$('lineTaskList')) return;
   if (lineTaskToken !== state.authToken) {
     lineTaskToken = state.authToken;
@@ -131,9 +132,12 @@ function scheduleLineTaskRefresh(state) {
     lineTaskPages = 0;
     lineTaskCursors = new Map();
     lineTaskNextCursor = null;
+    scheduledLineTaskRevision = undefined;
     $('lineTaskList').textContent = '載入中…';
     renderLineTaskPager();
   }
+  if (!force && scheduledLineTaskRevision === (state.lineTaskRevision ?? 0)) return;
+  scheduledLineTaskRevision = state.lineTaskRevision ?? 0;
   clearTimeout(lineTaskTimer);
   lineTaskTimer = setTimeout(() => refreshLineTasks(state), 250);
 }
@@ -226,20 +230,19 @@ function renderLineDestinationSettings(state, destinations, customers) {
       if (accessMode === 'customer' && !customerId) return alert('客戶查詢模式必須指定一家公司。');
       if (button.disabled) return;
       const label = button.textContent;
+      const token = state.authToken;
       button.disabled = true;
       button.textContent = '處理中…';
       try {
-        const response = await fetch('/api/line/destinations/configure', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-          body: JSON.stringify({ id: row?.dataset.lineDestination || '', accessMode, customerId, expectedVersion: Number(row.dataset.lineVersion) }),
+        await writeApiJson('/api/line/destinations/configure', token, {
+          id: row?.dataset.lineDestination || '', accessMode, customerId,
+          expectedVersion: Number(row.dataset.lineVersion),
         });
-        const data = await response.json().catch(() => ({}));
-        if (response.status === 409) await refreshLineStatus(state);
-        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        await refreshLineStatus(state);
-      } catch (err) {
-        alert(`LINE 權限儲存失敗：${err.message}`);
+        if (state.authToken === token) await refreshLineStatus(state);
+      } catch (error) {
+        if (state.authToken !== token) return;
+        if (error.httpStatus === 409) await refreshLineStatus(state);
+        alert(`LINE 權限儲存失敗：${error.message}`);
       } finally {
         button.disabled = false;
         button.textContent = label;
@@ -253,12 +256,8 @@ export async function refreshLineStatus(state) {
   $('lineConfiguredStatus').textContent = '檢查中...';
   const token = state.authToken;
   try {
-    const response = await fetch('/api/line/status', {
-      headers: { Authorization: `Bearer ${state.authToken || ''}` },
-    });
-    const data = await response.json().catch(() => ({}));
+    const data = await readApiJson('/api/line/status', token);
     if (token !== state.authToken) return;
-    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
     $('lineConfiguredStatus').textContent = data.configured ? '已設定' : '未設定';
     if ($('lineDestinationCount')) $('lineDestinationCount').textContent = String(data.destinationCount || 0);
     if (token !== state.authToken) return;
@@ -325,17 +324,12 @@ export function bindNotificationEvents(state, saveState, renderAll) {
     button.textContent = '處理中…';
     const token = state.authToken;
     try {
-      const response = await fetch('/api/line/tasks/resolve', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}` },
-        body: JSON.stringify({ id: task.id, expectedVersion: task._updatedAt || 0 }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (token !== state.authToken) return;
-      if (!response.ok || !data.ok) throw new Error(response.status === 409 ? '提醒已更新，請確認最新內容後再處理。' : data.error || `HTTP ${response.status}`);
-      await refreshLineTasks(state);
+      await writeApiJson('/api/line/tasks/resolve', token, { id: task.id, expectedVersion: task._updatedAt || 0 });
+      if (token === state.authToken) await refreshLineTasks(state);
     } catch (error) {
       if (token === state.authToken) {
-        alert(`標記失敗：${error.message}`);
+        const message = error.httpStatus === 409 ? '提醒已更新，請確認最新內容後再處理。' : error.message;
+        alert(`標記失敗：${message}`);
         await refreshLineTasks(state);
       }
     } finally {

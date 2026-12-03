@@ -2,6 +2,7 @@ import { $, money, downloadCsv, escapeHtml, formatBusinessTimestamp } from './sh
 
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { parseInventoryCsv } from './csv.js?v=20261015-audit-fixes-1';
+import { requestApiJson } from './api-read.js?v=20261203-code-improvements-5';
 
 function buildItem(state) {
   return {
@@ -28,12 +29,12 @@ function toSafeNumber(value, fallback = 0) {
 
 function sortInventoryItems(items) {
   const sortBy = $('inventorySort')?.value || 'updatedAt-desc';
-  const source = [...items];
+  const source = [...items].filter(item => sortBy !== 'low-stock' || toSafeNumber(item.stock) <= toSafeNumber(item.safetyStock));
   source.sort((a, b) => {
     if (sortBy === 'material-asc') return String(a.material || a.name || '').localeCompare(String(b.material || b.name || ''), 'zh-Hant');
     if (sortBy === 'stock-asc') return toSafeNumber(a.stock) - toSafeNumber(b.stock);
     if (sortBy === 'stock-desc') return toSafeNumber(b.stock) - toSafeNumber(a.stock);
-    if (sortBy === 'safety-asc') {
+    if (sortBy === 'safety-asc' || sortBy === 'low-stock') {
       const riskA = toSafeNumber(a.stock) - toSafeNumber(a.safetyStock);
       const riskB = toSafeNumber(b.stock) - toSafeNumber(b.safetyStock);
       return riskA - riskB;
@@ -85,15 +86,13 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
   let working = false;
   let accountId = state.accountId;
 
-  async function request(url, token, items) {
-    const response = await fetch(url, {
+  function request(url, token, items) {
+    return requestApiJson(url, {
       headers: { Authorization: `Bearer ${token}`, ...(items && { 'Content-Type': 'application/json' }) },
-      cache: 'no-store',
+      requireOk: true,
+      timeout: items ? 60000 : 25000,
       ...(items && { method: 'POST', body: JSON.stringify({ items }) }),
     });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
-    return data;
   }
   function clearForm() {
     clearInventoryForm();
@@ -155,21 +154,9 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
   exportButton?.addEventListener('click', () => {
     const query = $('inventorySearch')?.value || '';
     run(exportButton, async (token, current) => {
-      const matches = new Map();
-      let cursor;
-      for (let page = 1; ; page++) {
-        const args = new URLSearchParams({ page, q: query });
-        if (cursor) {
-          args.set('afterTick', cursor[0]);
-          args.set('afterId', cursor[1]);
-        }
-        const data = await request('/api/inventory/export?' + args, token);
-        if (!current()) return;
-        for (const item of data.items) matches.set(item.id, item);
-        cursor = data.nextCursor;
-        if ('nextCursor' in data ? !cursor : page >= data.pages) break;
-      }
-      const items = sortInventoryItems(matches.values());
+      const args = new URLSearchParams({ snapshot: '1', q: query, sort: $('inventorySort')?.value || '' });
+      const { items } = await request('/api/inventory/export?' + args, token);
+      if (!current()) return;
       const rows = [['品項', '分類', '庫存', '單位', '安全庫存', '備註', '更新時間']];
       items.forEach(item => rows.push([item.material || item.name, item.category, item.stock, item.unit, item.safetyStock, item.note, item.updatedAt]));
       downloadCsv('inventory-items.csv', rows);

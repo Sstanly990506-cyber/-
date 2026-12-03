@@ -2,16 +2,17 @@
 import re
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
-from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, list_statement_orders, upsert_record
-from api import backup_service, storage
+from datetime import datetime, timedelta, timezone
+from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
+from api import backup_service, finance_service, storage
 from api.errors import ApiError
-from api.business_dates import TAIPEI, business_day
-from api.finance_overview import finance_overview
+from api._common import unexpected_error_response
+from api.business_dates import TAIPEI
 from api.finance_amounts import outstanding_balance
 from api.operations_summary import summarize_operations
-from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entities, snapshot_entity
-from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image, relevant_order_corrections
+from api.records import customer_ids_by_name, snapshot_entity
+from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
+from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_document_layout, normalize_recognized_order, recognize_order_image, relevant_order_corrections
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
 from api.storage import authenticate_user_with_session
@@ -98,22 +99,24 @@ def capacity_payload(token):
     if account.get('role')!='admin':raise ApiError('admin role required',403)
     started=time.perf_counter();ensure_storage();storage_ms=(time.perf_counter()-started)*1000
     entities=['orders','customers','receivables','payables','priceRules','inventory','audits','events','aiCorrections']
-    errors={};query_ms=0;timings={}
+    errors={};query_ms=0;timings={};source_timings={}
     try:
-        counts,query_ms,timings=count_records_by_entity(entities)
-    except Exception as err:
-        counts={entity:0 for entity in entities};errors['counts']=str(err)
+        counts,query_ms,timings,source_timings=count_records_by_entity(entities)
+    except Exception:
+        failure = unexpected_error_response()
+        counts={entity:0 for entity in entities};errors['counts']=f"{failure['error']}（{failure['reference']}）"
     total=sum(counts.values())
     warnings=[]
     if get_storage_mode()!='postgresql':warnings.append('目前不是 PostgreSQL，正式多人使用建議改用 PostgreSQL。')
     if counts.get('orders',0)>=100000:warnings.append('工單已超過 100,000 筆，建議加強搜尋索引與封存舊工單。')
     elif counts.get('orders',0)>=50000:warnings.append('工單已超過 50,000 筆，建議開始規劃封存與查詢優化。')
     if total>=200000:warnings.append('總資料量已超過 200,000 筆，建議拆分報表或增加資料庫索引。')
-    if query_ms>=1500:warnings.append('資料庫第一次連線偏慢，通常是 Vercel 或資料庫冷啟動；連續操作會變快。')
+    if source_timings.get('connectionMs', 0) >= 1500:warnings.append('這次取得資料庫連線花費超過 1.5 秒。')
+    if sum(timings.values()) >= 1500:warnings.append('這次各分類查詢合計超過 1.5 秒。')
     status='ok'
     if warnings:status='watch'
     if errors:status='error'
-    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'timingsMs':timings,'warnings':warnings,'errors':errors}
+    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'timingsMs':timings,'sourceTimingsMs':source_timings,'warnings':warnings,'errors':errors}
 def bootstrap_payload(token):
     return build_bootstrap_payload(require_account(token))
 
@@ -141,7 +144,11 @@ def build_bootstrap_payload(account,include_pages=True,source_state=None):
             for entity,page in payload['initialPages'].items():
                 page['items']=[visible_record(account,entity,row) for row in page.get('items',[])]
             payload['dashboardSummary']=dashboard_summary(account)
-        except Exception as err:payload['initialPagesError']=str(err);payload['initialPages']={}
+        except Exception:
+            failure = unexpected_error_response()
+            payload['initialPagesError'] = failure['error']
+            payload['initialPagesErrorReference'] = failure['reference']
+            payload['initialPages'] = {}
     return payload
 def get_state_payload(token):
     account=require_account(token);return filter_state_for_account(read_state(),account)
@@ -166,8 +173,6 @@ def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status=
         if entity == 'inventory' and inventory_sort:
             filters['inventory_sort'] = inventory_sort
         if after_tick or after_id:
-            if inventory_sort not in ('', 'updatedAt-desc'):
-                raise ValueError('分頁位置無效。')
             filters.update(_cursor_options(after_tick, after_id))
         result=list_records(entity,page,page_size,query,**filters)
         result['items']=[visible_record(account,entity,row) for row in result.get('items',[])]
@@ -286,47 +291,11 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
     except ValueError as err:raise ApiError(str(err),400) from err
 
-def prepare_order_write(account, record_id, order, previous, receivables=None, orders=None):
-    previous = previous or {}
-    names = {
-        'billingCustomerId': (order.get('billingCustomer') or order.get('upstream'), previous.get('billingCustomer') or previous.get('upstream')),
-        'upstreamCustomerId': (order.get('upstream'), previous.get('upstream')),
-        'downstreamCustomerId': (order.get('downstream'), previous.get('downstream')),
-    }
-    unmatched = [name for field, (name, old) in names.items() if name and (name != old or not previous.get(field))]
-    customers = customer_ids_by_name(unmatched)
-    for field, (name, old) in names.items():
-        order.pop(field, None)
-        customer_id = previous.get(field) if name and name == old else None
-        customer_id = customer_id or customers.get(str(name or '').strip().lower())
-        if customer_id:
-            order[field] = customer_id
-    order.pop('completedAt', None)
-    if order.get('status') == '已完成' and (previous or {}).get('status') != '已完成':
-        order['completedAt'] = datetime.now(timezone.utc).isoformat()
-    elif (previous or {}).get('completedAt'):
-        order['completedAt'] = previous['completedAt']
-    writes = [('orders', record_id, order)]
-    linked_writes, linked_deletes, guards = order_receivable_changes(order, record_id, previous, receivables, orders)
-    writes.extend(linked_writes)
-    guards[('orders', record_id)] = int((previous or {}).get('_updatedAt') or 0)
-    if previous:
-        for field, label in (('totalPrice', '總價'), ('status', '狀態'), ('actualCost', '實際成本')):
-            if previous.get(field) == order.get(field):
-                continue
-            audit_id = str(uuid.uuid4())
-            writes.append(('audits', audit_id, {
-                'id': audit_id, 'orderNumber': order.get('orderNumber') or previous.get('orderNumber'),
-                'field': label, 'before': previous.get(field), 'after': order.get(field),
-                'changedAt': datetime.now(timezone.utc).isoformat(),
-                'user': account.get('display') or account.get('username'), 'device': '工單 API',
-            }))
-    return writes, linked_deletes, guards
-
-
-def inventory_export_payload(token, query='', page=1, after_tick='', after_id=''):
+def inventory_export_payload(token, query='', page=1, after_tick='', after_id='', snapshot='', inventory_sort=''):
     require_entity_read_access(token, 'inventory')
     try:
+        if snapshot == '1':
+            return list_records('inventory', query=query, inventory_sort=inventory_sort, inventory_snapshot=True)
         return list_records('inventory', page, 250, query, **_cursor_options(after_tick, after_id))
     except ValueError as err:
         raise ApiError(str(err), 400) from err
@@ -373,45 +342,6 @@ def inventory_import_payload(token, payload):
         raise ApiError(f'{err} 整份庫存匯入未寫入，請重新核對後再試。', 409, conflict=True) from err
     return {'ok': True, 'imported': len(writes)}
 
-
-def order_receivable_changes(order, record_id, previous=None, receivables=None, orders=None):
-    key=str(order.get('orderNumber') or '').strip() or f'ORDER-{record_id}'
-    old_key=str((previous or {}).get('orderNumber') or '').strip() or key
-    if receivables is None:
-        receivables = _related_receivables([record_id], {key, old_key})
-    rows=[row for row in receivables if row.get('source')=='auto-order']
-    existing=next((row for row in rows if row.get('orderId')==record_id),None)
-    if not existing:
-        legacy=[row for row in rows if not row.get('orderId') and str(row.get('orderNumber') or '').strip() in {key,old_key}]
-        if legacy:
-            candidates = orders if orders is not None else _orders_by_number({key, old_key})
-            others=[row for row in candidates if row.get('id')!=record_id and str(row.get('orderNumber') or '').strip() in {key,old_key}]
-            if len(legacy)>1 or others:
-                raise ApiError('舊帳款存在重複工號，請先在財務資料核對工單關聯，避免覆蓋收款。',409,conflict=True)
-            existing=legacy[0]
-    row_id=(existing or {}).get('id') or f'auto-order-{record_id}'
-    guards = {('receivables', row_id): int((existing or {}).get('_updatedAt') or 0)}
-    if order.get('status') not in {'已完成','已送出'} or _number(order.get('totalPrice')) <= 0:
-        # Reopening an order does not cancel payments or the related balance.
-        if existing and _number(existing.get('received')) != 0:
-            return [], [], guards
-        return [], [('receivables', row_id)] if existing else [], guards
-    row={
-        'id':row_id,'source':'auto-order','orderId':record_id,
-        'date':order.get('orderDate') or datetime.now(timezone(timedelta(hours=8))).date().isoformat(),
-        'customer':order.get('billingCustomer') or order.get('upstream') or '-',
-        'orderNumber':key,'amount':_number(order.get('totalPrice')),
-        'received':_number((existing or {}).get('received')),
-    }
-    return [('receivables',row_id,row)], [], guards
-
-
-def _related_receivables(ids, numbers):
-    return related_receivables(ids, numbers) if storage.DATABASE_URL else _all_records('receivables')
-
-
-def _orders_by_number(numbers):
-    return orders_by_number(numbers) if storage.DATABASE_URL else _all_records('orders')
 
 def reorder_orders_payload(token, payload):
     require_entity_access(token, 'orders')
@@ -579,40 +509,43 @@ def report_payload(token):
 
 
 def finance_overview_payload(token, start=None, end=None):
-    account = require_account(token)
-    require_finance(account)
-    today = datetime.now(TAIPEI).date()
-    start_date = today.replace(day=1) if start is None else (business_day(start) if start else date.min)
-    end_date = today if end is None else (business_day(end) if end else date.max)
-    if not start_date or not end_date or start_date > end_date:
-        raise ApiError('報表日期區間無效。', 400)
-    settings = read_state().get('settings') or {}
-    summary = finance_overview(start_date, end_date, today,
-                               _number(settings.get('receivableOverdueDays')) or 30,
-                               _number(settings.get('payableWarningDays')) or 14)
-    return {'ok': True, 'summary': summary}
+    require_finance(require_account(token))
+    return finance_service.overview_payload(start, end)
 
 
 def finance_data_payload(token):
-    account = require_account(token)
-    require_finance(account)
-    entities = ('orders', 'customers', 'receivables', 'payables', 'audits')
-    rows, cursor = snapshot_entities(entities, with_cursor=True)
-    return {'ok': True, 'records': rows, 'cursor': cursor}
+    require_finance(require_account(token))
+    return finance_service.details_payload()
+
+
+def finance_entry_payload(token, number):
+    require_finance(require_account(token))
+    return finance_service.entry_payload(number)
+
+
+def finance_reports_payload(token, start, end, month, pages, export, customer):
+    require_finance(require_account(token))
+    return finance_service.report_payload(start, end, month, pages, export, customer)
+
+
+def finance_invoice_payload(token, after_tick, after_id, full):
+    require_finance(require_account(token))
+    return finance_service.invoice_payload(after_tick, after_id, full)
+
+
+def finance_concerns_payload(token, start, end):
+    require_finance(require_account(token))
+    return finance_service.concerns_payload(start, end)
+
+
+def finance_action_payload(token, payload):
+    require_finance(require_account(token))
+    return finance_service.action_payload(payload)
+
 
 def finance_statement_orders_payload(token, customer_id, month, include_pending):
-    account = require_account(token)
-    require_finance(account)
-    if not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
-        raise ApiError('請選擇正確的帳單月份。', 400)
-    customer = get_record('customers', customer_id)
-    name = str((customer or {}).get('name') or '').strip()
-    if not name:
-        raise ApiError('找不到帳單客戶。', 404)
-    statuses = ['已完成', '已送出']
-    if include_pending == '1':
-        statuses.extend(['未完成', '進行中'])
-    return {'ok': True, 'items': list_statement_orders(name, month, statuses, customer_id)}
+    require_finance(require_account(token))
+    return finance_service.statement_payload(customer_id, month, include_pending)
 
 
 def line_status_payload(token):
@@ -672,7 +605,7 @@ def send_line_payload(token,payload):
         targets = payload.get('destinations')
         if targets is not None and (not isinstance(targets, list) or not all(isinstance(item, str) for item in targets)):
             raise ApiError('重試對象格式錯誤。', 400)
-        return send_line_message(payload.get('message'), key, targets)
+        return send_line_message(payload.get('message'), key, targets, owner=account.get('id') or account.get('username') or '')
     except LineBotError as err:raise ApiError(str(err),err.status) from err
 def _format_customer_phone(value):
     text=str(value or '').strip()
@@ -940,7 +873,7 @@ def report_order_correction_payload(token,payload):
     account=require_account(token)
     if not account_can_view(account,'ordersView'):raise ApiError('permission denied',403)
     if not isinstance(payload,dict) or not isinstance(payload.get('changes'),dict):raise ApiError('invalid correction',400)
-    allowed={'orderNumber','orderDate','billingCustomer','upstream','downstream','address','sheetCountText','sheetCount','sizeLength','sizeWidth','sizeUnit','glossType','totalPrice'}
+    allowed={'orderNumber','itemName','orderDate','billingCustomer','upstream','downstream','address','sheetCountText','sheetCount','sizeLength','sizeWidth','sizeUnit','glossType','totalPrice'}
     changes={}
     for key,value in payload['changes'].items():
         if key not in allowed or not isinstance(value,dict) or value.get('wrong')==value.get('correct'):continue
@@ -951,6 +884,7 @@ def report_order_correction_payload(token,payload):
     if not changes:raise ApiError('沒有可回報的修正欄位',400)
     record_id=str(uuid.uuid4())
     upsert_record('aiCorrections',record_id,{'id':record_id,'changes':changes,'confidence':payload.get('confidence'),
+                    'documentLayout': normalize_document_layout(payload.get('documentLayout')),
                     'customerHint': str(payload.get('customerHint') or '').strip()[:200],
                     'reportedAt':int(time.time()*1000),'reportedBy':account.get('username') or account.get('display') or ''})
     return {'ok':True,'savedFields':len(changes)}

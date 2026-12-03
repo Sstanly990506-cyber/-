@@ -67,6 +67,87 @@ class PostgresAuditTests(unittest.TestCase):
         result = service.list_entity_payload('fixture', 'inventory', 1, 1, '紙', inventory_sort='stock-asc')
         self.assertEqual((result['total'], result['items'][0]['id']), (3, 'c'))
         self.assertEqual(result['summary'], {'low': 2, 'units': [['kg', 140.0], ['桶', 3.0]]})
+        low = service.inventory_export_payload('fixture', '紙', snapshot='1', inventory_sort='low-stock')
+        self.assertEqual([row['id'] for row in low['items']], ['b', 'c'])
+
+    def test_inventory_custom_sort_cursors_survive_removal_of_previous_page(self):
+        items = [('inventory', label, {'material': label, 'stock': stock, 'safetyStock': 8})
+                 for label, stock in [('a', 1), ('b', 1), ('c', 2)]]
+        for sort, expected in [('material-asc', 'b'), ('stock-asc', 'b'), ('stock-desc', 'a'),
+                               ('safety-asc', 'b'), ('low-stock', 'b')]:
+            with self.subTest(sort=sort):
+                records.write_record_batch(items)
+                first = service.list_entity_payload('fixture', 'inventory', 1, 1, inventory_sort=sort)
+                rank, rid = first['nextCursor']
+                records.delete_record('inventory', rid)
+                second = service.list_entity_payload('fixture', 'inventory', 2, 1, inventory_sort=sort,
+                                                     after_tick=rank, after_id=rid)
+                self.assertEqual([row['id'] for row in second['items']], [expected])
+
+    def test_finance_entry_uses_unique_exact_order_and_reads_only_its_receivable(self):
+        from api.finance_service import entry_payload
+
+        records.write_record_batch([
+            ('orders', 'one', {'orderNumber': 'ABC01', 'itemName': 'unneeded field', 'totalPrice': 100}),
+            ('orders', 'two', {'orderNumber': 'ABC02', 'totalPrice': 200}),
+            ('receivables', 'linked', {'orderId': 'one', 'orderNumber': 'ABC01', 'amount': 100}),
+            ('receivables', 'legacy', {'orderNumber': 'ABC01', 'amount': 800}),
+            ('receivables', 'other', {'orderId': 'two', 'orderNumber': 'ABC02', 'amount': 200}),
+        ])
+        self.assertIsNone(entry_payload('ABC0')['order'])
+        result = entry_payload('abc01')
+        self.assertEqual(result['order']['id'], 'one')
+        self.assertNotIn('itemName', result['order'])
+        self.assertEqual(result['receivable']['id'], 'linked')
+
+    def test_finance_report_page_and_export_share_the_same_balance_and_date_rules(self):
+        from api.finance_service import report_payload
+
+        orders = [('orders', f'o{i:02}', {'orderNumber': f'WO-{i}', 'orderDate': '2026-12-02', 'status': '已完成',
+                   'totalPrice': 100, 'actualCost': 30}) for i in range(51)]
+        entries = [('receivables', 'r1', {'orderId': 'o00', 'date': '2026-12-02', 'amount': 100, 'received': 20}),
+                   ('payables', 'p1', {'date': '2026-12-03', 'amount': 45, 'paid': 10})]
+        records.write_record_batch(orders + entries)
+        args = ('2026-12-01', '2026-12-31', '2026-12', (2, 1, 1))
+        page = report_payload(*args, '', '')
+        export = report_payload(*args, 'a', '')
+        self.assertEqual(len(export['items']), 51)
+        self.assertEqual(page['a']['items'], export['items'][50:])
+        self.assertEqual(page['b']['items'][0]['gross'], 70)
+        self.assertEqual(page['c']['items'][0]['net'], 10)
+        self.assertEqual(page['summary']['payableUnpaid'], 35)
+        self.assertEqual(page['summary']['receivedTotal'], 20)
+
+    def test_finance_invoice_continuation_keeps_remaining_orders_after_removal(self):
+        rows = [('orders', f'o{i:02}', {'orderNumber': f'WO-{i}', 'status': '已完成', 'totalPrice': 10})
+                for i in range(51)]
+        records.write_record_batch(rows + [('orders', 'pending', {'status': '進行中'})])
+        first = records.finance_invoice_records()
+        self.assertEqual(len(first['orders']), 50)
+        records.delete_record('orders', first['orders'][-1]['id'])
+        second = records.finance_invoice_records(first['nextCursor'])
+        self.assertEqual([row['id'] for row in second['orders']], ['o50'])
+        self.assertIsNone(second['nextCursor'])
+
+    def test_finance_completion_rejects_stale_versions_and_survives_order_edits(self):
+        from api.errors import ApiError
+        from api.finance_service import action_payload
+
+        order = {'orderNumber': 'WO-1', 'status': '已完成', 'totalPrice': 100}
+        created = records.write_record_batch([('orders', 'legacy', order)])
+        action = {'entity': 'receivables', 'action': 'complete', 'orderId': 'legacy',
+                  'expectedVersion': created['updatedAt']}
+        action_payload(action)
+        with self.assertRaises(ApiError) as duplicate:
+            action_payload(action)
+        self.assertEqual(duplicate.exception.status, 409)
+        self.save('legacy', itemName='更正品名', totalPrice=100, _expectedVersion=created['updatedAt'])
+        row = records.get_record('receivables', 'auto-order-legacy')
+        self.assertEqual((row['amount'], row['received']), (100, 100))
+        with self.assertRaises(ApiError) as stale:
+            action_payload({'entity': 'receivables', 'action': 'delete', 'id': row['id'], 'expectedVersion': 0})
+        self.assertEqual(stale.exception.status, 409)
+        self.assertIsNotNone(records.get_record('receivables', row['id']))
 
     def test_continuation_does_not_skip_an_item_deleted_on_previous_page(self):
         records.write_record_batch([('orders', rid, {'status': '未完成'}) for rid in ('a', 'b', 'c')])
@@ -123,6 +204,26 @@ class PostgresAuditTests(unittest.TestCase):
             with patch.object(records, 'migrate_record_schema', side_effect=AssertionError('unexpected startup migration')):
                 records.ensure_record_storage()
             self.assertTrue(records.RECORD_STORAGE_READY)
+
+    def test_line_push_keeps_accepted_destinations_across_requests(self):
+        from api import line_bot
+
+        targets = [{'id': key, 'destinationId': key, 'accessMode': 'internal', 'type': 'group'} for key in ('one', 'two')]
+        key = uuid.uuid4()
+        posts = []
+
+        def post(url, body, retry_key):
+            posts.append(body['to'])
+            if posts == ['one', 'two']:
+                raise line_bot.LineBotError('fixture timeout', 503)
+
+        with patch.object(line_bot, 'line_is_configured', return_value=True), patch.object(line_bot, '_active_destinations', return_value=targets), patch.object(line_bot, '_line_api_post', side_effect=post):
+            self.assertEqual(line_bot.send_line_message('fixture', key, owner='A')['accepted'], 1)
+            self.assertEqual(line_bot.send_line_message('fixture', key, owner='A')['accepted'], 2)
+            self.assertEqual(line_bot.send_line_message('fixture', key, owner='A')['sent'], 0)
+            with self.assertRaises(line_bot.LineBotError):
+                line_bot.send_line_message('different body', key, owner='A')
+        self.assertEqual(posts, ['one', 'two', 'two'])
 
     def test_operations_summary_returns_only_relevant_order_details(self):
         self.save('waiting', number='OLD', orderDate='2020-01-01', status='未完成',

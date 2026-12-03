@@ -1,4 +1,5 @@
-"""Exercise two independent mobile editors against an isolated order database."""
+"""Exercise mobile order editing and photo upload against isolated fixtures."""
+import base64
 import json
 import os
 import socket
@@ -81,6 +82,31 @@ def run(browser, base, data):
     assert bob.locator('#orderId').input_value() == ''
     assert bob.locator('#orderFormHeading').inner_text() == '新增工單'
     print('Two mobile editors: resolve two successive conflicts, retain local/remote fields, and start a blank order: OK')
+    photo = bob.evaluate("""() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 4000;
+        canvas.height = 3000;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = 'black';
+        ctx.font = '120px sans-serif';
+        ctx.fillText('PHOTO-001', 80, 300);
+        return canvas.toDataURL('image/png').split(',')[1];
+    }""")
+    bob.route('**/api/orders/recognize', lambda route: route.fulfill(json={
+        'ok': True, 'order': {'orderNumber': 'PHOTO-001', 'itemName': '測試品名'},
+    }))
+    bob.locator('#aiOrderImage').set_input_files({'name': 'order-fixture.png', 'mimeType': 'image/png', 'buffer': base64.b64decode(photo)})
+    with bob.expect_request('**/api/orders/recognize') as uploaded:
+        bob.locator('#recognizeOrderBtn').click()
+    image = uploaded.value.post_data_json['image']
+    assert image.startswith('data:image/jpeg;base64,')
+    assert base64.b64decode(image.split(',', 1)[1]).startswith(b'\xff\xd8')
+    assert bob.evaluate('async source => { const img = new Image(); img.src = source; await img.decode(); return [img.width, img.height]; }', image) == [1600, 1200]
+    bob.wait_for_function("document.getElementById('orderItemName').value === '測試品名'")
+    assert bob.locator('#orderNumber').input_value() == 'PHOTO-001'
+    print('Mobile 12 MP photo is resized and uploaded as JPEG, and recognition fills both fields: OK')
 
 
 def main():

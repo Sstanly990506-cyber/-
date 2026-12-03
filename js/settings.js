@@ -1,5 +1,6 @@
 import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
+import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-5';
 
 function ensureSettings(state) {
   state.settings = mergeSettings(state.settings || {});
@@ -167,18 +168,26 @@ function accountPermissionHtml(account) {
     </div>`;
 }
 
-function renderCapacity(payload) {
+function renderCapacity(payload, requestMs, responseBytes) {
   const summary = $('capacitySummary');
   const metrics = $('capacityMetrics');
   const warnings = $('capacityWarnings');
   if (!summary || !metrics || !warnings) return;
   const statusText = payload.status === 'ok' ? '正常' : payload.status === 'watch' ? '需觀察' : '有錯誤';
   const queryText = payload.countMs != null ? `｜批次查詢 ${Number(payload.countMs || 0).toLocaleString()} ms` : '';
-  summary.textContent = `${statusText}｜${payload.storageMode || '-'}｜總資料 ${Number(payload.totalRecords || 0).toLocaleString()} 筆${queryText}｜檢測 ${new Date(Number(payload.checkedAt || Date.now())).toLocaleString()}`;
+  const start = performance.now();
   metrics.innerHTML = Object.entries(payload.counts || {}).map(([entity, count]) => `<div class="kpi"><span>${CAPACITY_LABELS[entity] || entity}</span><strong>${Number(count || 0).toLocaleString()}</strong><small>${payload.timingsMs?.[entity] == null ? '未取得耗時' : `${Number(payload.timingsMs[entity]).toLocaleString()} ms`}</small></div>`).join('');
   const lines = [...(payload.warnings || [])];
   Object.entries(payload.errors || {}).forEach(([entity, message]) => lines.push(`${CAPACITY_LABELS[entity] || entity} 檢測失敗：${message}`));
   warnings.innerHTML = lines.length ? lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('') : '<li>目前沒有明顯容量警訊。</li>';
+  const phases = [
+    payload.sourceTimingsMs?.connectionMs != null && `連線 ${payload.sourceTimingsMs.connectionMs.toFixed(1)} ms`,
+    payload.sourceTimingsMs?.loadMs != null && `資料讀取 ${payload.sourceTimingsMs.loadMs.toFixed(1)} ms`,
+    `請求 ${requestMs.toFixed(1)} ms`,
+    Number.isFinite(responseBytes) && `回應 ${responseBytes.toLocaleString()} 位元組`,
+    `更新畫面 ${ (performance.now() - start).toFixed(1) } ms`,
+  ].filter(Boolean).join('｜');
+  summary.textContent = `${statusText}｜${payload.storageMode || '-'}｜總資料 ${Number(payload.totalRecords || 0).toLocaleString()} 筆${queryText}｜${phases}`;
 }
 function fillForm(settings) {
   settingsDraft = mergeSettings(settings);
@@ -478,25 +487,14 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     const action = createBusyAction();
     button?.addEventListener('click', () => action({ button, task }));
   };
-  const adminHeaders = (json = false) => ({
-    ...(json ? { 'Content-Type': 'application/json' } : {}),
-    Authorization: `Bearer ${state.authToken || ''}`,
-  });
-
-  const adminAction = async (payload) => {
-    const res = await fetch('/api/users', {
-      method: 'POST',
-      headers: adminHeaders(true),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      const error = new Error(data.error || `HTTP ${res.status}`);
-      error.status = res.status;
-      error.conflict = !!data.conflict || res.status === 409;
+  const adminAction = async payload => {
+    try {
+      return await writeApiJson('/api/users', state.authToken, payload);
+    } catch (error) {
+      error.status = error.httpStatus;
+      error.conflict ||= error.httpStatus === 409;
       throw error;
     }
-    return data;
   };
 
   // General settings are versioned as one document. Serialize requests and
@@ -695,10 +693,14 @@ export function bindSettingsEvents(state, saveState, renderAll) {
   const loadCapacity = async () => {
     if (state.userRole !== 'admin' || !$('capacitySummary')) return;
     $('capacitySummary').textContent = '檢測中...';
-    const res = await fetch('/api/admin/capacity', { headers: adminHeaders() });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    renderCapacity(data);
+    const token = state.authToken;
+    const started = performance.now();
+    let bytes = NaN;
+    const data = await readApiJson('/api/admin/capacity', token, { onResponse: response => {
+      const size = response.headers.get('Content-Length');
+      if (size !== null) bytes = Number(size);
+    } });
+    if (state.authToken === token) renderCapacity(data, performance.now() - started, bytes);
   };
 
   renderNewAccountPermissions();
@@ -788,27 +790,18 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     const confirmText = '清空全部營運資料';
     const input = window.prompt(`將清除全部營運資料，包括正式工單、客戶、財務、價格規則及 LINE 綁定。\n帳號、財務密碼與系統設定會保留。\n\n如果確定要清空，請輸入：${confirmText}`);
     if (input !== confirmText) return;
-    const res = await fetch('/api/admin/clear-test-data', {
-      method: 'POST',
-      headers: adminHeaders(true),
-      body: JSON.stringify({ confirm: confirmText }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    return maintenanceRequest('/api/admin/clear-test-data', { confirm: confirmText });
   };
 
   const maintenanceRequest = async (url, payload) => {
-    const response = await fetch(url, {
-      method: payload ? 'POST' : 'GET',
-      headers: adminHeaders(!!payload),
-      cache: 'no-store',
-      ...(payload ? { body: JSON.stringify(payload) } : {}),
-    });
-    if (response.status === 413) throw new Error('檔案超過網站可傳輸的大小，請聯絡系統管理員。');
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    return data;
+    try {
+      return payload
+        ? await writeApiJson(url, state.authToken, payload, { timeout: 65000 })
+        : await readApiJson(url, state.authToken, { timeout: 65000 });
+    } catch (error) {
+      if (error.httpStatus === 413) throw new Error('檔案超過網站可傳輸的大小，請聯絡系統管理員。');
+      throw error;
+    }
   };
 
   const fileInput = $('restoreBackupFile');
@@ -855,6 +848,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
         key in info.counts ? `${label} ${info.counts[key]} 筆` : `${label}維持現況`);
       preview.textContent = [
         `備份日期：${backupDate(info.exportedAt)}`, counts.join('、'),
+        ...Object.entries(info.adjustments || {}).map(([status, count]) => `舊工單狀態「${status}」${count} 筆將換成現行名稱`),
         `一般設定${info.settings ? '將還原' : '維持現況'}，上光選項${info.glossOptions ? '將還原' : '維持現況'}。`,
       ].join('。');
       selectedBackup = { backup, requestId: info.requestId };
@@ -963,9 +957,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
 
   bindBusyClick('downloadBackupBtn', async () => {
     try {
-      const res = await fetch('/api/admin/backup', { headers: adminHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await maintenanceRequest('/api/admin/backup');
       const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
       downloadJson(`sanqing-backup-${stamp}.json`, data.backup);
       alert('備份檔已下載。請把它放在安全的位置。');
