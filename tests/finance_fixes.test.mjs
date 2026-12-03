@@ -5,11 +5,12 @@ import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String, Date });
 const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8'), { context });
-const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml'];
+const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml', 'readApiJson'];
 const imports = new vm.SyntheticModule(exports, function () {
   for (const name of exports) this.setExport(name, name === 'isRecordDirty' ? row => false : () => {});
 }, { context });
-await source.link(() => imports);
+const monetary = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });
+await source.link(specifier => specifier.startsWith('./money.js') ? monetary : imports);
 await source.evaluate();
 const { reportState, getReportBData, getInvoiceEligibleOrders } = source.namespace;
 const orders = Array.from({ length: 603 }, (_, i) => ({ id: String(i), orderNumber: String(i), totalPrice: 100, actualCost: 40, status: '已完成', _updatedAt: 2 }));
@@ -31,6 +32,13 @@ test('gross profit uses actual cost and leaves missing or invalid cost unknown',
   assert.equal(margins[0].gross, 85);
   assert.equal(margins[1].gross, 100);
   for (const row of margins.slice(2)) { assert.equal(row.cost, null); assert.equal(row.gross, null); }
+});
+
+test('money totals and balances use decimal arithmetic across reports', () => {
+  assert.equal(monetary.namespace.sumMoney([0.1, 0.2]), 0.3);
+  assert.equal(monetary.namespace.subtractMoney(0.3, 0.1), 0.2);
+  const data = { ...state, financeRecords: null, orders: [{ totalPrice: 0.3, actualCost: 0.1 }] };
+  assert.equal(getReportBData(data)[0].gross, 0.2);
 });
 
 test('invoice selection agrees with completed and sent status labels', () => {

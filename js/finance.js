@@ -1,13 +1,15 @@
+import { subtractMoney, sumMoney } from './money.js?v=20261203-code-improvements-3';
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-3';
 import { createBusyAction } from './busy-action.js';
-import { bindLinePush } from './line-push.js?v=20261203-code-improvements-2';
-import { $, COMPANY_INFO, money, downloadCsv, getTodayText, daysSinceBusinessDate, escapeHtml } from './shared.js?v=20261126-workflow-1';
-import { getOrderReceivableKey, isRecordDirty, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-2';
+import { bindLinePush } from './line-push.js?v=20261203-code-improvements-3';
+import { $, COMPANY_INFO, money, downloadCsv, getTodayText, businessDateText, formatBusinessTimestamp, daysSinceBusinessDate, escapeHtml } from './shared.js?v=20261126-workflow-1';
+import { getOrderReceivableKey, isRecordDirty, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-3';
 import { toTaiInch } from './pricing.js';
-import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-2';
+import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-3';
 
 function dueByBusinessDay(date, offset, today = getTodayText()) {
-  const day = String(date || '').slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day))
+  const day = businessDateText(date);
+  return !!day
     && daysSinceBusinessDate(day, today) >= -offset;
 }
 
@@ -74,13 +76,7 @@ async function generateMonthlyStatement(state) {
   $('monthlySummary').textContent = '正在讀取這位客戶本月的工單…';
   try {
     const params = new URLSearchParams({ customerId, month: options.month, includePending: options.includePending ? '1' : '0' });
-    const response = await fetch(`/api/finance/statement-orders?${params}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(20000),
-    });
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const data = await readApiJson(`/api/finance/statement-orders?${params}`, token);
     const orders = data.items;
     if (token !== state.authToken || generation !== monthlyGeneration) return;
     monthlyPreview = buildMonthlyStatement({ customers, orders }, options);
@@ -116,9 +112,10 @@ const selectedInvoiceOrderIds = new Set();
 
 function inRange(state, dateText) {
   const { start, end } = state.reportRange;
-  if (!dateText) return true;
-  if (start && dateText < start) return false;
-  if (end && dateText > end) return false;
+  const date = businessDateText(dateText);
+  if (!date) return true;
+  if (start && date < start) return false;
+  if (end && date > end) return false;
   return true;
 }
 
@@ -244,7 +241,7 @@ function renderInvoicePicker(state) {
   });
 
   const selected = getSelectedInvoiceOrders(state);
-  const total = selected.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
+  const total = sumMoney(selected, row => row.totalPrice);
   summary.textContent = `已選 ${selected.length} 筆，總價 ${money(total)} 元`;
 }
 
@@ -258,7 +255,7 @@ function openInvoiceWindow(state) {
   if (!meta.buyerName || selected.some(order => invoiceBuyer(order) !== meta.buyerName)) {
     return alert('請確認買方名稱與每張工單的客戶一致，再匯出發票。');
   }
-  const total = selected.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
+  const total = sumMoney(selected, row => row.totalPrice);
   const rows = selected
     .map((o, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(o.orderNumber || '-')}</td><td>${escapeHtml(o.billingCustomer || o.downstream || o.upstream || '-')}</td><td>${escapeHtml(o.orderDate || '-')}</td><td style="text-align:right;">${money(o.totalPrice || 0)}</td></tr>`)
     .join('');
@@ -323,7 +320,7 @@ export function getLinkedReceivablesData(state) {
     });
 
   return [...orderMap.values()].map((item) => {
-    const remain = Math.max(0, Number(item.amount) - Number(item.received));
+    const remain = Math.max(0, subtractMoney(item.amount, item.received));
     const age = daysSinceBusinessDate(item.date);
     return { ...item, remain, age };
   });
@@ -335,7 +332,7 @@ export function getReportBData(state) {
     const revenue = Number(o.totalPrice || 0);
     const value = o.actualCost;
     const cost = value == null || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0 ? null : Number(value);
-    return { orderNumber: o.orderNumber, customer: o.billingCustomer || o.downstream || o.upstream, revenue, cost, gross: cost == null ? null : revenue - cost };
+    return { orderNumber: o.orderNumber, customer: o.billingCustomer || o.downstream || o.upstream, revenue, cost, gross: cost == null ? null : subtractMoney(revenue, cost) };
   });
 }
 
@@ -343,16 +340,20 @@ function getReportCData(state) {
   state = reportState(state);
   const map = new Map();
   state.receivables.filter((r) => inRange(state, r.date)).forEach((r) => {
-    const month = (r.date || '').slice(0, 7) || '日期未填';
-    if (!map.has(month)) map.set(month, { month, income: 0, expense: 0 });
-    map.get(month).income += Number(r.received || 0);
+    const month = businessDateText(r.date).slice(0, 7) || '日期未填';
+    if (!map.has(month)) map.set(month, { month, income: [], expense: [] });
+    map.get(month).income.push(r.received);
   });
   state.payables.filter((p) => inRange(state, p.date)).forEach((p) => {
-    const month = (p.date || '').slice(0, 7) || '日期未填';
-    if (!map.has(month)) map.set(month, { month, income: 0, expense: 0 });
-    map.get(month).expense += Number(p.paid || 0);
+    const month = businessDateText(p.date).slice(0, 7) || '日期未填';
+    if (!map.has(month)) map.set(month, { month, income: [], expense: [] });
+    map.get(month).expense.push(p.paid);
   });
-  return [...map.values()].sort((a, b) => b.month.localeCompare(a.month)).map((m) => ({ ...m, net: m.income - m.expense }));
+  return [...map.values()].sort((a, b) => b.month.localeCompare(a.month)).map(row => {
+    const income = sumMoney(row.income);
+    const expense = sumMoney(row.expense);
+    return { month: row.month, income, expense, net: subtractMoney(income, expense) };
+  });
 }
 
 function currentMonthText() {
@@ -362,25 +363,25 @@ function currentMonthText() {
 function getMonthCloseData(state, reportA, month) {
   state = reportState(state);
   const target = month || currentMonthText();
-  const receivables = reportA.filter((r) => (r.date || '').slice(0, 7) === target);
+  const receivables = reportA.filter((r) => businessDateText(r.date).slice(0, 7) === target);
   const payables = state.payables
-    .filter((p) => (p.date || '').slice(0, 7) === target)
-    .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }));
-  const receivableTotal = receivables.reduce((sum, r) => sum + Number(r.amount || 0), 0);
-  const receivedTotal = receivables.reduce((sum, r) => sum + Number(r.received || 0), 0);
-  const payableTotal = payables.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-  const paidTotal = payables.reduce((sum, p) => sum + Number(p.paid || 0), 0);
+    .filter((p) => businessDateText(p.date).slice(0, 7) === target)
+    .map((p) => ({ ...p, unpaid: Math.max(0, subtractMoney(p.amount, p.paid)) }));
+  const receivableTotal = sumMoney(receivables, row => row.amount);
+  const receivedTotal = sumMoney(receivables, row => row.received);
+  const payableTotal = sumMoney(payables, row => row.amount);
+  const paidTotal = sumMoney(payables, row => row.paid);
   return {
     month: target,
     receivables,
     payables,
     receivableTotal,
     receivedTotal,
-    receivableUnpaid: Math.max(0, receivableTotal - receivedTotal),
+    receivableUnpaid: Math.max(0, subtractMoney(receivableTotal, receivedTotal)),
     payableTotal,
     paidTotal,
-    payableUnpaid: Math.max(0, payableTotal - paidTotal),
-    cashNet: receivedTotal - paidTotal,
+    payableUnpaid: Math.max(0, subtractMoney(payableTotal, paidTotal)),
+    cashNet: subtractMoney(receivedTotal, paidTotal),
   };
 }
 
@@ -412,7 +413,7 @@ function getCustomerStatementRows(state, reportA) {
   if (!customer) return { customer, month, rows: [] };
   const key = customer.toLowerCase();
   const rows = reportA
-    .filter((r) => (r.date || '').slice(0, 7) === month)
+    .filter((r) => businessDateText(r.date).slice(0, 7) === month)
     .filter((r) => String(r.customer || '').toLowerCase().includes(key))
     .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   return { customer, month, rows };
@@ -437,12 +438,11 @@ function exportCustomerStatement(state, reportA) {
   const statement = getCustomerStatementRows(state, reportA);
   if (!statement.customer) return alert('請先輸入客人關鍵字。');
   if (!statement.rows.length) return alert('這個月份沒有符合條件的對帳資料。');
-  const totals = statement.rows.reduce((acc, r) => {
-    acc.amount += Number(r.amount || 0);
-    acc.received += Number(r.received || 0);
-    acc.remain += Number(r.remain || 0);
-    return acc;
-  }, { amount: 0, received: 0, remain: 0 });
+  const totals = {
+    amount: sumMoney(statement.rows, row => row.amount),
+    received: sumMoney(statement.rows, row => row.received),
+    remain: sumMoney(statement.rows, row => row.remain),
+  };
   downloadCsv(`statement-${statement.customer}-${statement.month}.csv`, [
     ['客人', statement.customer],
     ['月份', statement.month],
@@ -459,12 +459,11 @@ function printCustomerStatement(state, reportA) {
   const statement = getCustomerStatementRows(state, reportA);
   if (!statement.customer) return alert('請先輸入客人關鍵字。');
   if (!statement.rows.length) return alert('這個月份沒有符合條件的對帳資料。');
-  const totals = statement.rows.reduce((acc, r) => {
-    acc.amount += Number(r.amount || 0);
-    acc.received += Number(r.received || 0);
-    acc.remain += Number(r.remain || 0);
-    return acc;
-  }, { amount: 0, received: 0, remain: 0 });
+  const totals = {
+    amount: sumMoney(statement.rows, row => row.amount),
+    received: sumMoney(statement.rows, row => row.received),
+    remain: sumMoney(statement.rows, row => row.remain),
+  };
   const rows = statement.rows.map((r) => `<tr><td>${escapeHtml(r.date || '-')}</td><td>${escapeHtml(r.orderNumber || '-')}</td><td>${money(r.amount)}</td><td>${money(r.received)}</td><td>${money(r.remain)}</td></tr>`).join('');
   const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="UTF-8" /><title>客戶對帳單</title>
   <style>body{font-family:"Noto Sans TC",sans-serif;padding:18px;color:#111}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #777;padding:7px;text-align:left}.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;font-weight:700}</style></head><body>
@@ -480,8 +479,8 @@ function printCustomerStatement(state, reportA) {
 }
 
 function renderFinanceInsights(state, reportA) {
-  const received = reportA.reduce((sum, r) => sum + Number(r.received || 0), 0);
-  const unreceived = reportA.reduce((sum, r) => sum + Number(r.remain || 0), 0);
+  const received = sumMoney(reportA, row => row.received);
+  const unreceived = sumMoney(reportA, row => row.remain);
   $('financeRecvSummary').textContent = `${money(received)} / ${money(unreceived)}`;
 
   const recent = [...state.audits].slice(0, 5);
@@ -512,10 +511,10 @@ function renderFinanceChartAndAnalysis(reportC, reportA) {
     }).join('')
     : '<p class="sub">目前沒有現金流資料。</p>';
 
-  const totalRecv = reportA.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-  const totalReceived = reportA.reduce((sum, row) => sum + Number(row.received || 0), 0);
+  const totalRecv = sumMoney(reportA, row => row.amount);
+  const totalReceived = sumMoney(reportA, row => row.received);
   const collectionRate = totalRecv > 0 ? (totalReceived / totalRecv) * 100 : 0;
-  const avgNet = recent.length ? recent.reduce((sum, row) => sum + Number(row.net || 0), 0) / recent.length : 0;
+  const avgNet = recent.length ? sumMoney(recent, row => row.net) / recent.length : 0;
   $('financeCollectionRate').textContent = `${collectionRate.toFixed(1)}%`;
   $('financeAvgNet6m').textContent = money(Math.round(avgNet));
 
@@ -546,7 +545,7 @@ function renderFinanceQuickActions(state, reportA) {
   }
   if (payableWrap) {
     const rows = state.payables
-      .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }))
+      .map((p) => ({ ...p, unpaid: Math.max(0, subtractMoney(p.amount, p.paid)) }))
       .filter((p) => p.unpaid > 0)
       .sort((a, b) => b.unpaid - a.unpaid)
       .slice(0, 8);
@@ -566,12 +565,12 @@ function renderFinanceQuickActions(state, reportA) {
 
 function buildTodayAlerts(state, reportA) {
   const today = getTodayText();
-  const unpaidToday = state.payables.filter((p) => (p.date || '').slice(0, 10) === today && Number(p.amount || 0) > Number(p.paid || 0));
-  const auditToday = state.audits.filter((a) => Number.isFinite(Date.parse(a.changedAt)) && getTodayText(new Date(a.changedAt)) === today);
+  const unpaidToday = state.payables.filter((p) => businessDateText(p.date) === today && Number(p.amount || 0) > Number(p.paid || 0));
+  const auditToday = state.audits.filter((a) => businessDateText(a.changedAt) === today);
   const dueSoon = reportA.filter((r) => r.remain > 0 && dueByBusinessDay(r.date, 1, today));
 
   const alerts = [];
-  unpaidToday.forEach((p) => alerts.push(`待付款：${p.vendor || '-'} / ${p.item || '-'} / 未付 ${money(Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)))}`));
+  unpaidToday.forEach((p) => alerts.push(`待付款：${p.vendor || '-'} / ${p.item || '-'} / 未付 ${money(Math.max(0, subtractMoney(p.amount, p.paid)))}`));
   dueSoon.forEach((r) => alerts.push(`帳款到期：${r.customer} / ${r.orderNumber} / 未收 ${money(r.remain)}`));
   alerts.push(...auditToday.slice(0, 3).map((a) => `今日修改：${a.orderNumber || '-'} ${a.field || '-'} ${a.before} → ${a.after}`));
   return alerts.length ? alerts : ['今日沒有待辦提醒。'];
@@ -588,13 +587,13 @@ function buildFinanceLineReminder(state, reportA) {
   const dueCritical = reportA.filter((r) => r.remain > 0 && r.age >= 30).slice(0, 5);
   const dueSoon = reportA.filter((r) => r.remain > 0 && r.age >= 7 && r.age < 30).slice(0, 5);
   const unpaid = state.payables
-    .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }))
+    .map((p) => ({ ...p, unpaid: Math.max(0, subtractMoney(p.amount, p.paid)) }))
     .filter((p) => p.unpaid > 0)
     .slice(0, 5);
 
   const lines = [];
   lines.push(`${COMPANY_INFO.name} 財經提醒`);
-  lines.push(`時間：${new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}`);
+  lines.push(`時間：${formatBusinessTimestamp(Date.now())}`);
   lines.push('');
 
   if (dueCritical.length) {
@@ -627,7 +626,7 @@ function getFinanceConcernCount(state, reportA) {
   const payableDays = Number(state.settings?.payableWarningDays || 14);
   const overdueReceivables = reportA.filter((row) => row.remain > 0 && row.age >= receivableDays).length;
   const overduePayables = state.payables.filter((row) => {
-    const unpaid = Math.max(0, Number(row.amount || 0) - Number(row.paid || 0));
+    const unpaid = Math.max(0, subtractMoney(row.amount, row.paid));
     const age = daysSinceBusinessDate(row.date);
     return unpaid > 0 && age >= payableDays;
   }).length;
@@ -702,8 +701,8 @@ export function renderFinance(state) {
   const reportB = getReportBData(state);
   const reportC = getReportCData(state);
 
-  const recvOutstanding = reportA.reduce((sum, r) => sum + r.remain, 0);
-  const payOutstanding = state.payables.filter((p) => inRange(state, p.date)).reduce((sum, p) => sum + Math.max(0, Number(p.amount) - Number(p.paid)), 0);
+  const recvOutstanding = sumMoney(reportA, row => row.remain);
+  const payOutstanding = sumMoney(state.payables.filter(row => inRange(state, row.date)), row => Math.max(0, subtractMoney(row.amount, row.paid)));
   const monthKey = getTodayText().slice(0, 7);
   const monthRow = reportC.find((r) => r.month === monthKey) || { income: 0, expense: 0, net: 0 };
 

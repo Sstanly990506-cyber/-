@@ -50,6 +50,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Frontend behavior tests
         run: node --experimental-vm-modules --test tests/*.mjs
+      - name: Build fingerprinted frontend
+        run: node tools/build_frontend.mjs
 
       - name: Install Chromium
         run: |
@@ -63,6 +65,7 @@ jobs:
           python tests/order_compare_browser_smoke.py
           python tests/backup_browser_smoke.py
           python tests/finance_browser_smoke.py
+          python tests/line_browser_smoke.py
           APP_DATA_DIR="$(mktemp -d)" DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret python api_server.py --host 127.0.0.1 --port 4186 &
           fixture_pid=$!
           trap 'kill "$fixture_pid"' EXIT

@@ -47,8 +47,8 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             json_response(self,err.status,err.payload);return False
     def log_message(self,format,*args):return
     def send_service_response(self,op,*args):
-        payload, status = run_service_operation(op, ApiError, *args)
-        json_response(self, status, payload)
+        payload, status, timing = run_service_operation(op, ApiError, *args)
+        json_response(self, status, payload, server_timing=timing)
     def session_response(self,status,payload,cookie=None):
         body=json.dumps(payload,ensure_ascii=False).encode('utf-8')
         self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8')

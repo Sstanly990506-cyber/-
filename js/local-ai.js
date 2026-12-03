@@ -1,4 +1,4 @@
-import { state } from './store.js?v=20261203-code-improvements-2';
+import { state } from './store.js?v=20261203-code-improvements-3';
 import { createAiTransport, COMPANION_ORIGIN } from './local-ai-transport.js?v=20261003-system-audit-1';
 
 const node = (tag, className = '', text = '') => {

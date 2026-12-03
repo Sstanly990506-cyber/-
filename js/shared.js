@@ -59,13 +59,37 @@ const taipeiDate = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
 });
 export const getTodayText = (instant = new Date()) => taipeiDate.format(instant);
+export function businessDateText(value) {
+  const text = String(value ?? '').trim();
+  const instant = typeof value === 'number' || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)
+    ? new Date(value).getTime() : NaN;
+  if (Number.isFinite(instant)) return getTodayText(instant);
+  const match = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?=$|[ T])/);
+  if (!match) return '';
+  const day = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  const utc = Date.parse(day);
+  return Number.isFinite(utc) && new Date(utc).toISOString().slice(0, 10) === day ? day : '';
+}
+
+const taipeiTimestamp = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', dateStyle: 'short', timeStyle: 'medium',
+});
+export function formatBusinessTimestamp(value) {
+  if (value == null || value === '') return '';
+  if (typeof value === 'number' || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(String(value))) {
+    const instant = new Date(value).getTime();
+    if (Number.isFinite(instant)) return taipeiTimestamp.format(instant);
+  }
+  return String(value);
+}
+
 export function daysSinceBusinessDate(dateText, today = getTodayText()) {
-  const day = String(dateText || '').slice(0, 10);
+  const day = businessDateText(dateText);
   const difference = Date.parse(today) - Date.parse(day);
   return Number.isFinite(difference) ? Math.floor(difference / 86400000) : 0;
 }
 export const getDefaultSettings = () => JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-export const formatTs = (ts) => ts ? new Date(ts).toLocaleTimeString() : '已儲存';
+export const formatTs = (ts) => ts ? new Date(ts).toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei' }) : '已儲存';
 
 export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({

@@ -41,17 +41,24 @@ class LineTaskTests(unittest.TestCase):
 
     def test_handled_reopens_on_new_question_and_preserves_history(self):
         task = self.task()[0]
-        update = {**task, 'taskStatus': 'done', 'resolvedAt': '2026-01-01T00:00:00Z', 'resolvedBy': '員工甲'}
-        update.pop('_updatedAt')
-        records.write_record_batch([('events', task['id'], update)], expected_versions={('events',task['id']):task['_updatedAt']})
+        worker = {'role': 'ops', 'allowedViews': ['notificationsView'], 'display': '員工甲'}
+        with patch.object(service, 'verify_session_token', return_value=worker):
+            service.resolve_line_task_payload('token', {'id': task['id'], 'expectedVersion': task['_updatedAt'],
+                                                       'resolvedBy': '偽造'})
         self.task(event_id='event-1') # A LINE webhook retry must not reopen.
         self.assertEqual(records.get_record('events', task['id'])['taskStatus'], 'done')
         self.task(event_id='event-2')
         reopened = records.get_record('events', task['id'])
         self.assertEqual(reopened['taskStatus'], 'pending')
         self.assertEqual(reopened['count'], 1)
-        self.assertEqual(reopened['history'][0]['resolvedBy'], '員工甲')
-        self.assertEqual(reopened['history'][0]['count'], 1)
+        self.assertNotIn('history', reopened)
+        self.assertEqual(reopened['historyCount'], 1)
+        with patch.object(service, 'verify_session_token', return_value=worker):
+            history = service.line_task_history_payload('token', task['id'])['items']
+            changes = service.changes_payload('token')['changes']
+        self.assertEqual(history[0]['resolvedBy'], '員工甲')
+        self.assertEqual(history[0]['count'], 1)
+        self.assertNotIn('lineTaskHistory', {change['entity'] for change in changes})
 
     def test_simultaneous_messages_are_not_lost(self):
         records.ensure_record_storage()
@@ -101,6 +108,8 @@ class PostgresLineTaskTests(unittest.TestCase):
         self.addCleanup(self.cleanup_schema)
         with storage.get_db_connection() as conn:
             conn.execute('CREATE TABLE app_records (entity TEXT NOT NULL, record_id TEXT NOT NULL, data_json JSONB NOT NULL, updated_at BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE, PRIMARY KEY(entity,record_id))')
+            conn.execute("CREATE TABLE app_state (id INTEGER PRIMARY KEY, state_json JSONB NOT NULL)")
+            conn.execute("INSERT INTO app_state VALUES (1, '{}'::jsonb)")
 
     def cleanup_schema(self):
         if storage._db_pool: storage._db_pool.close()
@@ -138,7 +147,10 @@ class PostgresLineTaskTests(unittest.TestCase):
         self.assertTrue(line_tasks.record_group_issue('group','order_not_found','WO-1','甲','two'))
         reopened=records.get_record('events',first['id'])
         self.assertEqual(reopened['taskStatus'],'pending')
-        self.assertEqual(reopened['history'][0]['resolvedBy'],'員工甲')
+        self.assertEqual(reopened['historyCount'], 1)
+        history = records.list_records('lineTaskHistory', task_id=first['id'])['items']
+        self.assertEqual(history[0]['resolvedBy'], '員工甲')
+        self.assertEqual(records.export_backup()['records']['lineTaskHistory'][0]['taskId'], first['id'])
         with self.assertRaises(records.RecordConflict):
             records.write_record_batch([('events',first['id'],update)],expected_versions={('events',first['id']):first['_updatedAt']})
 

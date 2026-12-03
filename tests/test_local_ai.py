@@ -219,13 +219,19 @@ class LocalAiTests(unittest.TestCase):
         snapshot = local_ai_records.inventory_snapshot('fake-stock')
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
-        cur.fetchone.return_value = {'data_json': snapshot['data'], 'updated_at': snapshot['updatedAt'], 'deleted': False}
+        cur.fetchone.side_effect = [
+            {'data_json': snapshot['data'], 'updated_at': snapshot['updatedAt'], 'deleted': False},
+            {'latest': snapshot['updatedAt']},
+        ]
         with patch.object(records.storage, 'DATABASE_URL', 'fake-test-only'), patch.object(records.storage, 'get_db_connection') as connect, patch.object(records.storage, 'Jsonb', side_effect=lambda value: value):
             connect.return_value.__enter__.return_value = conn
             local_ai_records.update_inventory_note('fake-stock', local_ai_records.fingerprint(snapshot), '測試', 'fake-admin')
         row_lock = next(call for call in cur.execute.call_args_list if 'FOR UPDATE' in call.args[0])
         self.assertEqual(row_lock.args[1], ('inventory', 'fake-stock'))
-        self.assertEqual(cur.execute.call_count, 4)
+        writes = [call.args for call in cur.execute.call_args_list if call.args[0].startswith(('UPDATE app_records', 'INSERT INTO app_records'))]
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][1][1], writes[1][1][-1])
+        self.assertGreater(writes[0][1][1], snapshot['updatedAt'])
         conn.transaction.assert_called_once()
         conn.commit.assert_called_once()
 

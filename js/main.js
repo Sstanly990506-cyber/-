@@ -1,7 +1,7 @@
 import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
 import { initializePresence } from './presence.js?v=20261023-collaboration-1';
-import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-code-improvements-2';
+import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-code-improvements-3';
 import {
   state,
   configureStore,
@@ -17,19 +17,19 @@ import {
   setAuthToken,
   getIntegrityReport,
   appendSystemEvent,
-} from './store.js?v=20261203-code-improvements-2';
+} from './store.js?v=20261203-code-improvements-3';
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
-import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-2';
-import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261203-code-improvements-2';
-import { renderFinance, bindFinanceEvents } from './finance.js?v=20261203-code-improvements-2';
-import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261203-code-improvements-2';
-import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261203-code-improvements-2';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-code-improvements-2';
+import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-3';
+import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261203-code-improvements-3';
+import { renderFinance, bindFinanceEvents } from './finance.js?v=20261203-code-improvements-3';
+import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261203-code-improvements-3';
+import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261203-code-improvements-3';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-code-improvements-3';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261203-code-improvements-2';
-import { initializeLocalAi } from './local-ai.js?v=20261203-code-improvements-2';
+const APP_BUILD = '20261203-code-improvements-3';
+import { initializeLocalAi } from './local-ai.js?v=20261203-code-improvements-3';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;
 let internalViewsMounted = true;
@@ -43,7 +43,7 @@ const lazyViews = {
     return audit.renderAudits;
   },
   opsCenterView: async () => {
-    const ops = await import('./ops-center.js?v=20261203-code-improvements-2');
+    const ops = await import('./ops-center.js?v=20261203-code-improvements-3');
     ops.bindOpsCenterEvents();
     return ops.renderOpsCenter;
   },
@@ -623,6 +623,7 @@ function bindCoreEvents() {
     const password = $('password').value;
     const remember = !!$('rememberLogin')?.checked;
     if (!username || !password) return alert('請輸入帳號與密碼');
+    const loginStarted = performance.now();
 
     let account = null;
     let token = '';
@@ -664,6 +665,8 @@ function bindCoreEvents() {
 
     if (attemptId !== loginAttemptId) return;
     enterAuthenticatedSession(account, token, bootstrap);
+    performance.clearMeasures('sanqing:login-to-view');
+    performance.measure('sanqing:login-to-view', { start: loginStarted, end: performance.now() });
     loginInFlight = false;
     setLoginBusy(false);
     startAuthenticatedSync().then(() => {

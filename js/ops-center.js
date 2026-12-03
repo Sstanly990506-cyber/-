@@ -1,6 +1,6 @@
 import { $, money, escapeHtml } from './shared.js?v=20261126-workflow-1';
 
-import { readApiJson } from './api-read.js?v=20261203-code-improvements-2';
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-3';
 
 let latestRequest = 0;
 let summaryRequest;

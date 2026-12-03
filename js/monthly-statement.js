@@ -1,20 +1,9 @@
-import { escapeHtml } from './shared.js';
+import { decimalParts, roundInteger } from './money.js?v=20261203-code-improvements-3';
+import { businessDateText, escapeHtml } from './shared.js';
 
 const number = value => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 const key = value => String(value || '').trim().toLocaleLowerCase();
 const format = value => value == null ? '-' : Number(value).toLocaleString('zh-TW', { maximumFractionDigits: 4 });
-
-function decimalParts(value) {
-  const [mantissa, exponent = '0'] = String(value).split('e');
-  const [whole, fraction = ''] = mantissa.split('.');
-  return { digits: BigInt(whole + fraction), places: fraction.length - Number(exponent) };
-}
-
-function roundInteger(value, places) {
-  if (places <= 0) return value * 10n ** BigInt(-places);
-  const divisor = 10n ** BigInt(places);
-  return (value + divisor / 2n) / divisor;
-}
 
 function statementAmounts(rows, taxRate) {
   const amounts = rows.map(row => decimalParts(row.amount));
@@ -48,11 +37,11 @@ export function buildMonthlyStatement(state, { customerId, month, taxRate = 5, i
   const rows = (state.orders || [])
     .filter(order => order.billingCustomerId ? order.billingCustomerId === customer.id
       : key(order.billingCustomer || order.upstream) === key(customer.name))
-    .filter(order => String(order.orderDate || '').slice(0, 7) === month)
+    .filter(order => businessDateText(order.orderDate).slice(0, 7) === month)
     .filter(order => ['已完成', '已送出', ...(includePending ? ['未完成', '進行中'] : [])].includes(order.status))
-    .sort((a, b) => String(a.orderDate).localeCompare(String(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)))
+    .sort((a, b) => businessDateText(a.orderDate).localeCompare(businessDateText(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)))
     .map(order => ({
-      id: order.id, date: order.orderDate, orderNumber: order.orderNumber || '',
+      id: order.id, date: businessDateText(order.orderDate), orderNumber: order.orderNumber || '',
       itemName: order.itemName || '', processing: order.glossType || '',
       length: number(order.sizeLength), width: number(order.sizeWidth), sizeUnit: order.sizeUnit || '',
       quantity: number(order.sheetCount), quantityNote: order.sheetCountText || '',

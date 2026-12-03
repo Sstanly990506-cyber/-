@@ -1,6 +1,6 @@
 window.__appBootstrapped = false;
 
-const APP_ASSET_VERSION = '20261203-code-improvements-2';
+const APP_ASSET_VERSION = '20261203-code-improvements-3';
 let mount = document.getElementById('appMount');
 const apiWarmup = fetch('/api/health', { cache: 'no-store' }).catch(() => null);
 
@@ -18,6 +18,7 @@ async function loadApplicationView() {
   const { initializeTheme } = await import(`./theme.js?v=${APP_ASSET_VERSION}`);
   initializeTheme();
   await import(`./main.js?v=${APP_ASSET_VERSION}`);
+  performance.measure('sanqing:app-ready', { start: 0, end: performance.now() });
   apiWarmup.catch(() => null);
 }
 

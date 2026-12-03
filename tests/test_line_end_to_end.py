@@ -62,7 +62,8 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         records.write_record_batch([('events', task['id'], task)], expected_versions={('events', task['id']):version})
         self.send('@三青 請問 WO-2 工單進度如何？', 'missing-3')
         task = records.get_record('events', task['id']); self.assertEqual(task['taskStatus'], 'pending')
-        self.assertEqual(task['count'], 1); self.assertEqual(task['history'][0]['count'], 2)
+        self.assertEqual(task['count'], 1); self.assertEqual(task['historyCount'], 1)
+        self.assertEqual(records.list_records('lineTaskHistory', task_id=task['id'])['items'][0]['count'], 2)
         self.send('@三青 我的工單好了嗎？', 'new-group', group='G2')
         self.assertIn('尚未綁定', self.posts[-1]['messages'][0]['text'])
         self.assertEqual(records.get_record('lineDestinations', 'G2')['customerName'], '')
@@ -170,6 +171,36 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
                 service.configure_line_destination_payload('token', {**body, 'customerName': '乙公司'})
         self.assertEqual(raised.exception.status, 409)
         self.assertEqual(records.get_record('lineDestinations', 'G1')['customerName'], '甲公司')
+
+    def test_id_binding_survives_rename_and_quoted_choices_cannot_cross_customers(self):
+        from api.migrate import migrate_customer_links
+        records.upsert_record('customers', 'owner', {'name': '測試-公司'})
+        records.upsert_record('customers', 'other-owner', {'name': '測試公司'})
+        preview = migrate_customer_links()
+        self.assertEqual(preview['recordsWithMatches'], 3)
+        self.assertNotIn('customerId', records.get_record('lineDestinations', 'G1'))
+        migrate_customer_links(True)
+        self.assertEqual(migrate_customer_links(True)['recordsWithMatches'], 0)
+        self.send('@三青 我的工單好了嗎？', 'before-rename')
+        records.upsert_record('customers', 'owner', {'name': '改名後的公司'})
+        self.send('第一張', 'quote-rename', quote='1')
+        self.assertIn('WO-1', self.posts[-1]['messages'][0]['text'])
+        self.send('@三青 我的工單好了嗎？', 'after-rename')
+        text = self.posts[-1]['messages'][0]['text']
+        self.assertIn('改名後的公司', text)
+        self.assertIn('WO-1', text)
+        self.assertNotIn('WO-2', text)
+        destination = records.get_record('lineDestinations', 'G1')
+        with patch.object(service, 'verify_session_token', return_value={'role': 'admin'}):
+            service.configure_line_destination_payload('token', {
+                'id': 'G1', 'expectedVersion': destination['_updatedAt'],
+                'accessMode': 'customer', 'customerId': 'other-owner',
+            })
+        self.send('第一張', 'quote-reassigned', quote='1')
+        self.assertEqual(len(self.posts), 3)
+        self.send('@三青 請問 WO-1 工單好了嗎？', 'other-scope')
+        self.assertIn('查不到', self.posts[-1]['messages'][0]['text'])
+        self.assertNotIn('自己品名', self.posts[-1]['messages'][0]['text'])
 
     def test_item_number_and_estimated_completion_question_get_status(self):
         records.upsert_record('orders', 'numeric-item', {

@@ -18,15 +18,19 @@ async function harness(fetch) {
   elements.set('lineTaskNext', nextPage);
   const timers = new Map(), alerts = []; let next = 0;
   const state = { authToken: 'A', user: '員工甲', systemEvents: [] };
-  const context = vm.createContext({ fetch, console, alert: message => alerts.push(message),
+  const context = vm.createContext({ fetch, console, AbortSignal, alert: message => alerts.push(message),
     setTimeout: fn => { timers.set(++next, fn); return next; }, clearTimeout: id => timers.delete(id),
     location: { origin: 'https://example.com' } });
-  const shared = new vm.SyntheticModule(['bindLinePush','readCustomerDirectory','$', 'formatTs', 'downloadCsv', 'escapeHtml'], function () {
+  const shared = new vm.SyntheticModule(['bindLinePush','readCustomerDirectory','$', 'formatTs', 'businessDateText', 'formatBusinessTimestamp', 'downloadCsv', 'escapeHtml'], function () {
     this.setExport('bindLinePush', () => {}); this.setExport('readCustomerDirectory', async () => []);
     this.setExport('$', id => elements.get(id)); this.setExport('formatTs', String); this.setExport('downloadCsv', () => {});
+    this.setExport('businessDateText', String); this.setExport('formatBusinessTimestamp', String);
     this.setExport('escapeHtml', value => String(value ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])));
   }, { context });
-  const mod = new vm.SourceTextModule(source, { context }); await mod.link(() => shared); await mod.evaluate();
+  const http = new vm.SourceTextModule(fs.readFileSync(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
+  const mod = new vm.SourceTextModule(source, { context });
+  await mod.link(path => path.startsWith('./api-read.js') ? http : shared);
+  await mod.evaluate();
   mod.namespace.bindNotificationEvents(state, () => {}, () => {});
   const run = async () => { while(timers.size) { const fns = [...timers.values()]; timers.clear(); fns.forEach(fn => fn()); await settle(); } await settle(); };
   return { state, list, filter, nextPage, alerts, render: () => mod.namespace.renderNotifications(state), run };
@@ -52,14 +56,14 @@ test('LINE task list reads one page at a time for the selected status', async ()
 test('marking handled sends the viewed version and a conflict refreshes without false success', async () => {
   const writes = []; let reads = 0;
   const h = await harness(async (url, options) => {
-    if (options.method === 'PUT') { writes.push(JSON.parse(options.body)); return {ok:false,status:409,json:async()=>({error:'conflict'})}; }
+    if (options.method === 'POST') { writes.push(JSON.parse(options.body)); return {ok:false,status:409,json:async()=>({error:'conflict'})}; }
     reads++; return response({ok:true,pages:1,items:[task('one')]});
   });
   h.render(); await h.run();
   const button = { disabled:false, textContent:'標記已處理', dataset:{resolveLineTask:'one'}, closest(){return this;} };
   await h.list.emit('click', {target:button});
-  assert.equal(writes.length, 1); assert.equal(writes[0]._expectedVersion, 10); assert.equal(writes[0].taskStatus, 'done');
-  assert.equal(writes[0].resolvedBy, '員工甲'); assert.match(h.alerts[0], /已更新/); assert.equal(reads, 2);
+  assert.deepEqual(writes, [{ id: 'one', expectedVersion: 10 }]);
+  assert.match(h.alerts[0], /已更新/); assert.equal(reads, 2);
   assert.equal(button.disabled, false);
 });
 

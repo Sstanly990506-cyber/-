@@ -33,8 +33,8 @@ const response = (data = {}) => ({ ok: true, json: async () => data });
 
 test('audit CSV preserves quoted commas, newlines and escaped quotes', async () => {
   const context = vm.createContext({});
-  const shared = new vm.SyntheticModule(['$', 'downloadCsv', 'escapeHtml'], function () {
-    for (const name of ['$', 'downloadCsv', 'escapeHtml']) this.setExport(name, () => {});
+  const shared = new vm.SyntheticModule(['$', 'downloadCsv', 'escapeHtml', 'businessDateText', 'formatBusinessTimestamp'], function () {
+    for (const name of ['$', 'downloadCsv', 'escapeHtml', 'businessDateText', 'formatBusinessTimestamp']) this.setExport(name, () => {});
   }, { context });
   const module = new vm.SourceTextModule(await readFile(new URL('../js/audit.js', import.meta.url), 'utf8'), { context });
   await module.link(() => shared);

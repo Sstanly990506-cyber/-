@@ -51,3 +51,17 @@ class SettingsConcurrencyTests(unittest.TestCase):
             self.assertIsNotNone(access.result())
         self.assertIsNone(update_settings_if_version({'title': 'stale'}, None, baseline))
         self.assertEqual(storage.read_state()['settings'], {'title': 'new', 'openAccess': False})
+
+    def test_distinct_nested_fields_merge_without_invalidating_each_other(self):
+        settings = {'moduleInternals': {'orders': {'showExport': True, 'showAiTools': True}}}
+        storage.write_local_state_file({'settings': settings})
+        versions = settings_field_versions(settings)
+        export_path = '/moduleInternals/orders/showExport'
+        ai_path = '/moduleInternals/orders/showAiTools'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(update_settings_if_version, {path: False}, None, {path: versions[path]})
+                       for path in (export_path, ai_path)]
+            self.assertTrue(all(job.result() for job in futures))
+        self.assertEqual(storage.read_state()['settings']['moduleInternals']['orders'],
+                         {'showExport': False, 'showAiTools': False})
+        self.assertIsNone(update_settings_if_version({export_path: True}, None, {export_path: versions[export_path]}))

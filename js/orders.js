@@ -6,20 +6,20 @@ import {
   buildPriceRulesFromForm,
   renderPriceRules,
   renderPriceRuleCustomerMatches,
-} from './orders-price-rule-form.js?v=20261203-code-improvements-2';
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-2';
+} from './orders-price-rule-form.js?v=20261203-code-improvements-3';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-3';
 import { createOrderDragPreview } from './orders-drag.js?v=20261016-drag-preview-1';
 import { bindOrderDeleteHold } from './orders-delete-hold.js?v=20261017-mobile-delete-1';
 import { $, getTodayText } from './shared.js?v=20261126-workflow-1';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-2';
+import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-3';
 import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
 import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261126-workflow-1';
-import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-2';
-import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-2';
-import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-2';
+import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-3';
+import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-3';
+import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-3';
 import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrderReview, selectedOrderFields, fillReviewedFields, preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
@@ -630,7 +630,7 @@ async function reportAiCorrection(state) {
   const response = await fetch('/api/orders/recognize/corrections', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-    body: JSON.stringify({ changes, confidence: lastRecognizedOrder?.confidence }),
+    body: JSON.stringify({ changes, customerHint: $('billingCustomerInput')?.value.trim(), confidence: lastRecognizedOrder?.confidence }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !data.ok) return alert(`回報失敗：${data.error || `HTTP ${response.status}`}`);
@@ -651,6 +651,7 @@ async function recognizeOrderFromImage(state) {
   recognitionController?.abort();
   const controller = recognitionController = new AbortController();
   const generation = orderFormGeneration;
+  const customerHint = $('billingCustomerInput')?.value.trim();
   button.disabled = true;
   status.textContent = '正在提升文字對比並分區辨識，通常需要 15 至 40 秒…';
   clearAiRecognitionReview();
@@ -659,7 +660,7 @@ async function recognizeOrderFromImage(state) {
     controller.signal.throwIfAborted();
     const order = await requestOrderRecognition(state, image, (message) => {
       if (generation === orderFormGeneration) status.textContent = message;
-    }, controller.signal);
+    }, controller.signal, customerHint);
     if (generation !== orderFormGeneration) return;
     const addressFilledLocally = applyRecognizedOrder(state, order || {});
     const addressFilledFromCustomer = order?.addressSource === 'customer-system' || addressFilledLocally;

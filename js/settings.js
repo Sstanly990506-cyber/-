@@ -11,12 +11,21 @@ let settingsDraft = null;
 let settingsEditBaseline = null;
 let settingsEditVersions = null;
 
-function sameSetting(left, right) {
-  if (Object.is(left, right)) return true;
-  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length && keys.every(key =>
-    Object.hasOwn(right, key) && sameSetting(left[key], right[key]));
+function settingsChanges(next, baseline) {
+  const changes = [];
+  function visit(value, previous, path) {
+    if (Object.is(value, previous)) return;
+    if (value && previous && typeof value === 'object' && typeof previous === 'object'
+        && !Array.isArray(value) && !Array.isArray(previous)) {
+      for (const [key, child] of Object.entries(value)) visit(child, previous[key], [...path, key]);
+      return;
+    }
+    if (Array.isArray(value) && JSON.stringify(value) === JSON.stringify(previous)) return;
+    const key = path.length === 1 ? path[0] : '/' + path.map(part => part.replaceAll('~', '~0').replaceAll('/', '~1')).join('/');
+    changes.push([key, value]);
+  }
+  for (const [key, value] of Object.entries(next)) visit(value, baseline[key], [key]);
+  return changes;
 }
 let settingsDirty = false;
 let accessDirty = false;
@@ -575,16 +584,16 @@ export function bindSettingsEvents(state, saveState, renderAll) {
         let update = { action: 'update_settings', settings: next, expectedVersion: version };
         if (fieldVersions && kind !== 'reset') {
           const baseline = kind === 'access' ? state.settings : settingsEditBaseline || state.settings;
-          const keys = Object.keys(next).filter(key => !sameSetting(next[key], baseline[key]));
-          if (!keys.length) {
+          const changes = settingsChanges(next, baseline);
+          if (!changes.length) {
             if (kind === 'general' && revision === editRevision) { settingsDirty = false; status('已儲存'); }
             return true;
           }
           const baselineVersions = kind === 'general' && settingsEditVersions ? settingsEditVersions : fieldVersions;
           update = {
             ...update,
-            settings: Object.fromEntries(keys.map(key => [key, next[key]])),
-            expectedFieldVersions: Object.fromEntries(keys.map(key => [key, baselineVersions[key] ?? null])),
+            settings: Object.fromEntries(changes),
+            expectedFieldVersions: Object.fromEntries(changes.map(([key]) => [key, baselineVersions[key] ?? null])),
           };
         }
         const result = await adminAction(update);

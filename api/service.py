@@ -4,11 +4,12 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, list_statement_orders, restore_records, upsert_record
 from api import backup_archive, storage
-from api.records import customer_ids_by_name, ensure_record_storage, snapshot_entity, validate_backup_records
-from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image
+from api.business_dates import TAIPEI, business_day
+from api.finance_amounts import outstanding_balance
+from api.records import customer_ids_by_name, ensure_record_storage, snapshot_entities, snapshot_entity, validate_backup_records
+from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image, relevant_order_corrections
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
 from api.storage import authenticate_user_with_session
@@ -51,6 +52,7 @@ def account_can_view(account,view_id):
     if (account or {}).get('role')=='admin':return True
     return view_id in normalize_allowed_views((account or {}).get('allowedViews'),(account or {}).get('role') or 'viewer')
 def account_can_read_entity(account,entity):
+    if entity not in ENTITY_VIEW:return False
     if entity in {'receivables','payables'} and not finance_is_unlocked(account):return False
     if entity in {'orders','customers'} and account_can_view(account,'financeView') and finance_is_unlocked(account):return True
     if account_can_view(account,ENTITY_VIEW.get(entity,'')):return True
@@ -120,7 +122,7 @@ def dashboard_payload(token):
 
 def dashboard_summary(account):
     entities=[entity for entity in ('orders','inventory','receivables','payables','audits') if account_can_read_entity(account,entity)]
-    today=datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    today=datetime.now(TAIPEI).date().isoformat()
     counts=dashboard_counts(entities,today)
     summary={'financeLocked':not finance_is_unlocked(account)}
     fields={'orders':{'pendingOrders':'pending','todayOrders':'today','ordersTotal':'total'},
@@ -171,9 +173,48 @@ def line_tasks_page_payload(token, status='pending', page=1):
     if status not in {'pending', 'done'}:
         raise ApiError('待辦狀態無效。', 400)
     try:
-        return list_records('events', page, 50, task_status=status)
+        result = list_records('events', page, 50, task_status=status)
+        for task in result['items']:
+            task['historyCount'] = int(task.get('historyCount') or 0) + len(task.pop('history', None) or [])
+            task.pop('lineEventIds', None)
+        return result
     except (TypeError, ValueError) as err:
         raise ApiError('頁碼無效。', 400) from err
+
+
+def line_task_history_payload(token, task_id, page=1):
+    require_entity_read_access(token, 'events')
+    task = get_record('events', task_id)
+    if not task or task.get('kind') != 'line_task':
+        raise ApiError('找不到這筆 LINE 待辦。', 404)
+    try:
+        page = max(1, int(page))
+        legacy = list(reversed(task.get('history') or []))
+        if legacy:
+            start = (page - 1) * 20
+            return {'ok': True, 'page': page, 'items': legacy[start:start + 20], 'pages': (len(legacy) + 19) // 20}
+        return list_records('lineTaskHistory', page, 20, task_id=task_id)
+    except (TypeError, ValueError) as err:
+        raise ApiError('頁碼無效。', 400) from err
+
+
+def resolve_line_task_payload(token, payload):
+    account = require_entity_access(token, 'events')
+    if not isinstance(payload, dict) or not isinstance(payload.get('id'), str) or type(payload.get('expectedVersion')) is not int:
+        raise ApiError('LINE 待辦識別碼或版本無效。', 400)
+    task_id = payload['id']
+    task = get_record('events', task_id)
+    if not task or task.get('kind') != 'line_task':
+        raise ApiError('找不到這筆 LINE 待辦。', 404)
+    if task.get('taskStatus') != 'pending' or task['_updatedAt'] != payload['expectedVersion']:
+        raise ApiError('提醒已更新，請核對最新內容。', 409, conflict=True)
+    version = task.pop('_updatedAt')
+    actor = account.get('display') or account.get('username') or '員工'
+    task.update(taskStatus='done', resolvedBy=actor, resolvedAt=datetime.now(timezone.utc).isoformat())
+    try:
+        return write_record_batch([('events', task_id, task)], expected_versions={('events', task_id): version})
+    except RecordConflict as err:
+        raise ApiError('提醒已更新，請核對最新內容。', 409, conflict=True) from err
 
 
 def get_order_payload(token,record_id):
@@ -544,7 +585,7 @@ def operations_summary_payload(token):
     if not account_can_view(account, 'opsCenterView'):
         raise ApiError('permission denied', 403)
     rows = _all_records('orders')
-    taipei = timezone(timedelta(hours=8))
+    taipei = TAIPEI
     today = datetime.now(taipei).date()
     limit = int(_number((read_state().get('settings') or {}).get('orderWarningDays')) or 3)
     pending = [row for row in rows if row.get('status') not in {'已完成', '已送出', '已取消'}]
@@ -558,10 +599,10 @@ def operations_summary_payload(token):
         if row.get('status') == '已完成' and completed.tzinfo and completed.astimezone(taipei).date() == today:
             completed_today += 1
     for row in pending:
-        try:
-            age = (today - datetime.strptime(row.get('orderDate') or '', '%Y-%m-%d').date()).days
-        except (ValueError, TypeError):
+        date = business_day(row.get('orderDate'))
+        if date is None:
             continue
+        age = (today - date).days
         if age >= limit:
             delayed.append(row)
     incomplete = [row for row in pending if not row.get('address') or _number(row.get('totalPrice')) <= 0]
@@ -581,26 +622,18 @@ def report_payload(token):
     return {'ok': True, 'summary': {
         'ordersLoaded': len(orders),
         'pendingOrders': sum(row.get('status') not in {'已完成', '已送出', '已取消'} for row in orders),
-        'receivableOutstanding': _outstanding_balance(receivables, 'received'),
-        'payableOutstanding': _outstanding_balance(payables, 'paid'),
+        'receivableOutstanding': outstanding_balance(receivables, 'received'),
+        'payableOutstanding': outstanding_balance(payables, 'paid'),
         'lowInventory': sum(_number(row.get('stock')) <= _number(row.get('safetyStock')) for row in inventory),
     }}
 
 
-def _outstanding_balance(rows, paid_field):
-    def amount(value):
-        try:
-            number = Decimal(str(value or 0))
-        except InvalidOperation:
-            return Decimal(0)
-        return number if number.is_finite() and abs(number) < Decimal('1e20') else Decimal(0)
-
-    balance = sum(max(Decimal(0), amount(row.get('amount')) - amount(row.get(paid_field))) for row in rows)
-    return float(balance)
 def finance_data_payload(token):
     account = require_account(token)
     require_finance(account)
-    return {'ok': True, 'records': {entity: _all_records(entity) for entity in ('orders', 'customers', 'receivables', 'payables', 'audits')}}
+    entities = ('orders', 'customers', 'receivables', 'payables', 'audits')
+    rows = snapshot_entities(entities) if storage.DATABASE_URL else {entity: _all_records(entity) for entity in entities}
+    return {'ok': True, 'records': rows}
 
 def finance_statement_orders_payload(token, customer_id, month, include_pending):
     account = require_account(token)
@@ -629,9 +662,10 @@ def configure_line_destination_payload(token,payload):
     destination_id=str(payload.get('id') or '').strip()
     access_mode=str(payload.get('accessMode') or '').strip().lower()
     customer_name=str(payload.get('customerName') or '').strip()
+    customer_id=str(payload.get('customerId') or '').strip()
     if not destination_id:raise ApiError('missing destination id',400)
     if access_mode not in {'internal','customer'}:raise ApiError('invalid LINE access mode',400)
-    if access_mode=='customer' and not customer_name:raise ApiError('customer group requires customer name',400)
+    if access_mode=='customer' and not (customer_id or customer_name):raise ApiError('customer group requires customer',400)
     current=get_record('lineDestinations',destination_id)
     if not current:raise ApiError('LINE destination not found',404)
     version = payload.get('expectedVersion')
@@ -639,8 +673,22 @@ def configure_line_destination_payload(token,payload):
         bound = current.get('customerName') or '尚未指定客戶'
         raise ApiError(f'群組設定已更新，目前為「{bound}」。請核對後再儲存。',409,conflict=True)
     updated={key:value for key,value in current.items() if key != '_updatedAt'}
+    guards = {('lineDestinations', destination_id): version}
+    updated.pop('customerId', None)
+    if access_mode == 'customer':
+        if customer_id:
+            customer = get_record('customers', customer_id)
+            if not customer or customer.get('active') is False or not str(customer.get('name') or '').strip():
+                raise ApiError('找不到可綁定的客戶，請重新選擇。', 409, conflict=True)
+            customer_name = str(customer['name']).strip()
+            updated['customerId'] = customer_id
+            guards[('customers', customer_id)] = customer['_updatedAt']
+        else:
+            matched_id = customer_ids_by_name([customer_name]).get(customer_name.lower())
+            if matched_id:
+                updated['customerId'] = matched_id
     updated.update(accessMode=access_mode,customerName=customer_name if access_mode=='customer' else '')
-    try:write_record_batch([('lineDestinations',destination_id,updated)],expected_versions={('lineDestinations',destination_id):version})
+    try:write_record_batch([('lineDestinations',destination_id,updated)],expected_versions=guards)
     except RecordConflict as err:raise ApiError('群組設定已更新，請重新檢查後再儲存。',409,conflict=True) from err
     return {'ok':True,'destination':{'id':destination_id,'accessMode':access_mode,'customerName':updated.get('customerName') or ''}}
 def send_line_payload(token,payload):
@@ -785,7 +833,10 @@ def user_action_payload(token,payload):
         if field_versions is not None:
             if not isinstance(field_versions, dict) or not settings or field_versions.keys() != settings.keys():
                 raise ApiError('設定欄位版本不完整。', 400)
-            result = update_settings_if_version(settings, payload.get('expectedVersion'), field_versions)
+            try:
+                result = update_settings_if_version(settings, payload.get('expectedVersion'), field_versions)
+            except ValueError as err:
+                raise ApiError(str(err), 400) from err
             if result is not None:
                 tick, merged = result
                 return {'ok': True, 'syncTick': tick, 'settings': merged, 'settingsVersion': settings_version(merged),
@@ -898,7 +949,8 @@ def recognize_order_payload(token,payload):
     account=require_account(token)
     if not account_can_view(account,'ordersView'):raise ApiError('permission denied',403)
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
-    corrections=list_records('aiCorrections',1,80).get('items') or []
+    corrections = relevant_order_corrections(list_records('aiCorrections', 1, 80).get('items') or [],
+                                             str(payload.get('customerHint') or '')[:200])
     customers=_customer_names_for_ai()
     try:job=recognize_order_image(payload.get('image'),payload.get('glossOptions'),corrections,customers,True,True)
     except ValueError as err:raise ApiError(str(err),400) from err
@@ -929,5 +981,7 @@ def report_order_correction_payload(token,payload):
         changes[key]={'wrong':wrong,'correct':correct}
     if not changes:raise ApiError('沒有可回報的修正欄位',400)
     record_id=str(uuid.uuid4())
-    upsert_record('aiCorrections',record_id,{'id':record_id,'changes':changes,'confidence':payload.get('confidence'),'reportedAt':int(time.time()*1000),'reportedBy':account.get('username') or account.get('display') or ''})
+    upsert_record('aiCorrections',record_id,{'id':record_id,'changes':changes,'confidence':payload.get('confidence'),
+                    'customerHint': str(payload.get('customerHint') or '').strip()[:200],
+                    'reportedAt':int(time.time()*1000),'reportedBy':account.get('username') or account.get('display') or ''})
     return {'ok':True,'savedFields':len(changes)}

@@ -22,6 +22,8 @@ from api.service import (
     import_customers_payload,
     line_status_payload,
     line_tasks_page_payload,
+    line_task_history_payload,
+    resolve_line_task_payload,
     optimize_trip_payload,
     pricing_quote_payload,
     recognize_order_payload,
@@ -84,10 +86,14 @@ GET_ROUTES = {
         line_tasks_page_payload,
         (token, query_value(query, 'status', 'pending'), query_value(query, 'page', '1')),
     ),
+    '/api/line/task-history': lambda token, query: (
+        line_task_history_payload, (token, query_value(query, 'id'), query_value(query, 'page', '1')),
+    ),
 }
 
 
 POST_ROUTES = {
+    '/api/line/tasks/resolve': lambda token, payload: (resolve_line_task_payload, (token, payload)),
     '/api/presence': lambda token, payload: (presence_payload, (token, payload)),
     '/api/orders/move': lambda token, payload: (move_order_payload, (token, payload)),
     '/api/orders/reorder': lambda token, payload: (reorder_orders_payload, (token, payload)),

@@ -59,8 +59,10 @@ if app is not None:
         return token.strip() if scheme.lower() == 'bearer' else ''
 
     def service_response(operation, *args):
-        payload, status = run_service_operation(operation, ApiError, *args)
-        return jsonify(payload), status
+        payload, status, timing = run_service_operation(operation, ApiError, *args)
+        response = jsonify(payload)
+        response.headers['Server-Timing'] = timing
+        return response, status
 
     @app.post('/api/session/remember')
     def remember_browser_session():

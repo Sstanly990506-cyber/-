@@ -1,6 +1,7 @@
 """Durable, deduplicated notification tasks for unanswered LINE enquiries."""
 import hashlib
 import logging
+import uuid
 from datetime import datetime, timezone
 from api import records, storage
 
@@ -35,13 +36,16 @@ def _updated_task(previous, task_id, destination_id, issue_type, order_number, c
     label = customer_name or ('群組 ' + masked)
     message = (f'LINE 群組尚未綁定客戶：{label}' if issue_type == 'unbound'
                else f'LINE 查不到工單：{label}／{order_number}')
+    task.pop('history', None)
     task.update({'id': task_id, 'kind': 'line_task', 'taskStatus': 'pending',
                  'issueType': issue_type, 'customerName': customer_name,
                  'groupLabel': '群組 ' + masked, 'orderNumber': order_number,
                  'count': int(task.get('count') or 0) + 1, 'lastAt': now,
                  'at': now, 'user': 'LINE', 'level': 'warning', 'message': message,
-                 'history': history, 'lineEventIds': seen})
-    return task
+                 'historyCount': int(task.get('historyCount') or 0) + len(history), 'lineEventIds': seen})
+    rounds = [{'id': uuid.uuid4().hex, 'taskId': task_id, **{key: item.get(key) for key in ('firstAt', 'resolvedAt', 'resolvedBy', 'count')}}
+              for item in history if isinstance(item, dict)]
+    return task, rounds
 
 
 def record_group_issue(destination_id, issue_type, order_number='', customer_name='', event_id=''):
@@ -63,31 +67,39 @@ def record_group_issue(destination_id, issue_type, order_number='', customer_nam
             with storage.get_db_connection() as conn:
                 with conn.transaction():
                     with conn.cursor() as cur:
-                        # Match ordinary record writes: serialize creation and
-                        # updates, and advance the global incremental cursor.
-                        cur.execute('LOCK TABLE app_records IN SHARE ROW EXCLUSIVE MODE')
-                        cur.execute('SELECT MAX(updated_at) AS latest FROM app_records')
-                        latest = int((cur.fetchone() or {}).get('latest') or 0)
+                        records.lock_record_entities(cur, ('events', 'lineTaskHistory'))
                         cur.execute("SELECT data_json,deleted FROM app_records WHERE entity='events' AND record_id=%s", (task_id,))
                         row = cur.fetchone()
                         previous = row['data_json'] if row and not row['deleted'] else None
-                        task = _updated_task(previous, task_id, destination_id, issue_type, order_number, customer_name, event_id, now)
-                        if task is None: return True
-                        tick = max(records._now(), latest + 1)
+                        updated = _updated_task(previous, task_id, destination_id, issue_type, order_number, customer_name, event_id, now)
+                        if updated is None:
+                            return True
+                        task, rounds = updated
+                        tick = records.allocate_record_tick(cur)
                         cur.execute("""INSERT INTO app_records(entity,record_id,data_json,updated_at,deleted)
                             VALUES ('events',%s,%s,%s,FALSE) ON CONFLICT(entity,record_id) DO UPDATE
                             SET data_json=EXCLUDED.data_json,updated_at=EXCLUDED.updated_at,deleted=FALSE""",
                             (task_id, storage.Jsonb(task), tick))
+                        if rounds:
+                            cur.executemany("""INSERT INTO app_records(entity, record_id, data_json, updated_at, deleted)
+                                VALUES ('lineTaskHistory', %s, %s, %s, FALSE)""",
+                                ((item['id'], storage.Jsonb(item), tick + i) for i, item in enumerate(rounds, 1)))
         else:
             with records.RECORDS_LOCK:
                 all_data = records._load_local()
                 rows = all_data.setdefault('events', {})
                 row = rows.get(task_id)
                 previous = row.get('data') if row and not row.get('deleted') else None
-                task = _updated_task(previous, task_id, destination_id, issue_type, order_number, customer_name, event_id, now)
-                if task is None: return True
-                tick = max([records._now(), *(int(item.get('updatedAt') or 0) + 1 for items in all_data.values() for item in items.values())])
+                updated = _updated_task(previous, task_id, destination_id, issue_type, order_number, customer_name, event_id, now)
+                if updated is None:
+                    return True
+                task, rounds = updated
+                tick = records.local_record_tick(all_data)
                 rows[task_id] = {'data': task, 'updatedAt': tick, 'deleted': False}
+                if rounds:
+                    history_rows = all_data.setdefault('lineTaskHistory', {})
+                    for i, item in enumerate(rounds, 1):
+                        history_rows[item['id']] = {'data': item, 'updatedAt': tick + i, 'deleted': False}
                 records._write_local(all_data)
         return True
     except Exception:

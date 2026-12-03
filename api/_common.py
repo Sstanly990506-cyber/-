@@ -19,11 +19,13 @@ def read_json_body(handler):
         return None
 
 
-def json_response(handler, status, payload):
+def json_response(handler, status, payload, *, server_timing=None):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
+    if server_timing:
+        handler.send_header('Server-Timing', server_timing)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -69,14 +71,13 @@ def run_service_operation(operation, error_type, *args):
     try:
         payload = operation(*args)
         status = 200
-        return payload, status
     except error_type as error:
         status = error.status
-        return error.payload, status
+        payload = error.payload
     except Exception:
-        return unexpected_error_response(), status
-    finally:
-        elapsed = (time.perf_counter() - started) * 1000
-        if elapsed >= 500:
-            logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
-                                             getattr(operation, '__name__', 'unknown'), status, elapsed)
+        payload = unexpected_error_response()
+    elapsed = (time.perf_counter() - started) * 1000
+    if elapsed >= 500:
+        logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
+                                         getattr(operation, '__name__', 'unknown'), status, elapsed)
+    return payload, status, f'app;dur={elapsed:.1f}'

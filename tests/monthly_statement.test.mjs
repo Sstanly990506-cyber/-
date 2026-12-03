@@ -5,10 +5,9 @@ import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String });
 const module = new vm.SourceTextModule(fs.readFileSync(new URL('../js/monthly-statement.js', import.meta.url), 'utf8'), { context });
-const shared = new vm.SyntheticModule(['escapeHtml'], function () {
-  this.setExport('escapeHtml', value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'));
-}, { context });
-await module.link(() => shared);
+const shared = new vm.SourceTextModule(fs.readFileSync(new URL('../js/shared.js', import.meta.url), 'utf8'), { context });
+const monetary = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });
+await module.link(specifier => specifier.startsWith('./money.js') ? monetary : shared);
 await module.evaluate();
 const { buildMonthlyStatement, statementPrintHtml, fetchStatementRecords } = module.namespace;
 const customer = { id: 'c1', name: '甲公司', phone: '2223-4568', fax: '2223-5678', taxId: '12345678', address: '地址' };
@@ -71,4 +70,11 @@ test('monthly bills round the exact decimal subtotal and tax at half boundaries'
   assert.equal(bill.tax, 1);
   assert.equal(bill.total, 2.01);
   assert.equal(buildMonthlyStatement({ customers: [customer], orders }, options).subtotal, 1.01);
+});
+
+test('monthly bill uses the Taipei date for UTC timestamps at month boundaries', () => {
+  const state = { customers: [customer], orders: [{ ...order, orderDate: '2026-08-31T16:01:00Z' }] };
+  const bill = buildMonthlyStatement(state, { customerId: 'c1', month: '2026-09' });
+  assert.equal(bill.rows.length, 1);
+  assert.equal(bill.rows[0].date, '2026-09-01');
 });

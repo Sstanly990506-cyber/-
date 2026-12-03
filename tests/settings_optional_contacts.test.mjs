@@ -11,7 +11,8 @@ async function modules() {
   await shared.link(() => { throw new Error('unexpected shared import'); });
   await shared.evaluate();
   const statement = new vm.SourceTextModule(fs.readFileSync(new URL('../js/monthly-statement.js', import.meta.url), 'utf8'), { context });
-  await statement.link(() => shared);
+  const money = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });
+  await statement.link(path => path.startsWith('./money.js') ? money : shared);
   await statement.evaluate();
   return { shared: shared.namespace, statement: statement.namespace };
 }

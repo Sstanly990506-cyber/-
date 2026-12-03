@@ -1,5 +1,5 @@
 import { $, escapeHtml } from './shared.js';
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-2';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-3';
 import { DEFAULT_FACTORY } from './trips/constants.js?v=20260714-factory-address-1';
 import { optimizeTrip, evaluateRoute, buildGoogleMapsUrl, validateBusinessRoute } from './trips/core.js?v=20261015-audit-fixes-1';
 import { formatDistance, formatDuration, renderCustomerOptions, renderResult, renderManualRoute } from './trips/ui.js?v=20261015-audit-fixes-1';

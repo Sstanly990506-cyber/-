@@ -88,6 +88,28 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in records.list_statement_orders('新甲公司', '2026-11', ['已完成'], 'client1')], ['order1'])
         self.assertEqual(records.list_statement_orders('甲公司', '2026-11', ['已完成'], 'client2'), [])
 
+    def test_taipei_date_is_used_by_dashboard_and_monthly_statement(self):
+        self.save('midnight', billingCustomer='甲公司', orderDate='2026-11-30T16:05:00Z')
+        self.save('literal', number='WO-2', billingCustomer='甲公司', orderDate='2026/12/1')
+        self.save('invalid', number='WO-3', billingCustomer='甲公司', orderDate='2026-12-99')
+        self.assertEqual(records.dashboard_counts(['orders'], '2026-12-01')['orders']['today'], 2)
+        rows = records.list_statement_orders('甲公司', '2026-12', ['已完成'])
+        self.assertEqual({row['id'] for row in rows}, {'midnight', 'literal'})
+
+    def test_legacy_customer_links_leave_ambiguous_names_for_review(self):
+        from api.migrate import migrate_customer_links
+        records.upsert_record('customers', 'one', {'name': '甲公司'})
+        records.upsert_record('customers', 'two', {'name': '同名'})
+        records.upsert_record('customers', 'three', {'name': '同名'})
+        records.upsert_record('orders', 'verified', {'billingCustomer': '甲公司', 'status': '未完成'})
+        records.upsert_record('orders', 'ambiguous', {'billingCustomer': '同名', 'status': '未完成'})
+        result = migrate_customer_links(True)
+        self.assertEqual(result['recordsWithMatches'], 1)
+        self.assertEqual(result['unresolved'], [{'entity': 'orders', 'id': 'ambiguous',
+                                                'field': 'billingCustomerId', 'reason': 'ambiguous'}])
+        rows, total, _ = records.line_order_page('新公司名稱', ['未完成'], 1, 8, customer_id='one')
+        self.assertEqual((total, rows[0]['id']), (1, 'verified'))
+
     def test_schema_migration_imports_legacy_records_only_once(self):
         with storage.get_db_connection() as conn:
             conn.execute('DROP TABLE app_record_schema_versions')
@@ -98,6 +120,27 @@ class PostgresAuditTests(unittest.TestCase):
         records.delete_record('orders', 'legacy-order')
         records.migrate_record_schema()
         self.assertIsNone(records.get_record('orders', 'legacy-order'))
+
+    def test_unrelated_writer_can_commit_while_order_validation_holds_its_entity_lock(self):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with storage.connect(self.url) as conn, conn.cursor() as cur:
+                records.lock_record_entities(cur, ('orders',))
+                pending = executor.submit(records.upsert_record, 'inventory', 'material', {'stock': 3})
+                inventory = pending.result(timeout=3)
+            order = records.upsert_record('orders', 'next-order', {'orderNumber': 'next'})
+        self.assertGreater(order['updatedAt'], inventory['updatedAt'])
+
+    def test_each_write_path_advances_sync_even_when_system_time_stands_still(self):
+        with patch.object(records, '_now', return_value=100):
+            order = records.upsert_record('orders', 'one', {})
+            material = records.upsert_record('inventory', 'material', {'stock': 5})
+            inventory = local_ai_records.inventory_snapshot('material')
+            note = local_ai_records.update_inventory_note('material', local_ai_records.fingerprint(inventory), 'ok', 'fixture')
+            deletion = records.delete_record('orders', 'one')
+        ticks = [row['updatedAt'] for row in (order, material, note, deletion)]
+        self.assertEqual(ticks, [100, 101, 102, 103])
+        changes = records.changes_since(material['updatedAt'])
+        self.assertEqual({row['entity'] for row in changes['changes']}, {'inventory', 'audits', 'orders'})
 
     def test_simultaneous_duplicate_numbers_cannot_both_commit(self):
         barrier=threading.Barrier(2); original=service.get_record

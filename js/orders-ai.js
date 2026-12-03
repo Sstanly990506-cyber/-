@@ -1,5 +1,5 @@
 import { $ } from './shared.js';
-import { enhanceOrderImage } from './orders-ai-image.js?v=20261203-code-improvements-2';
+import { enhanceOrderImage } from './orders-ai-image.js?v=20261203-code-improvements-3';
 
 export const AI_RECOGNITION_FIELDS = {
   orderNumber: { input: 'orderNumber', label: '工單編號' },
@@ -83,7 +83,7 @@ export async function prepareOrderImage(file) {
 }
 
 async function prepareInWorker(file) {
-  const worker = new Worker(new URL('./orders-ai-worker.js?v=20261203-code-improvements-2', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('./orders-ai-worker.js?v=20261203-code-improvements-3', import.meta.url), { type: 'module' });
   let timeout;
   try {
     return await new Promise((resolve, reject) => {

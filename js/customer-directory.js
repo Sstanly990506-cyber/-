@@ -1,4 +1,4 @@
-import { readApiJson } from './api-read.js?v=20261203-code-improvements-2';
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-3';
 
 export async function readCustomerDirectory(state, query = '', { limit } = {}) {
   const token = state.authToken;

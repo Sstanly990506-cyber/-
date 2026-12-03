@@ -18,7 +18,7 @@ function networkErrorMessage(error) {
   return message;
 }
 
-export async function requestOrderRecognition(state, image, onProgress = () => {}, signal) {
+export async function requestOrderRecognition(state, image, onProgress = () => {}, signal, customerHint = '') {
   const token = state.authToken;
   const deadline = Date.now() + 120000;
   const checkCurrent = () => {
@@ -39,7 +39,7 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
     started = await request('/api/orders/recognize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-      body: JSON.stringify({ image, glossOptions: state.glossOptions, precision: true }),
+      body: JSON.stringify({ image, glossOptions: state.glossOptions, precision: true, customerHint }),
     });
   } catch (error) {
     if (error.name === 'AbortError') throw error;

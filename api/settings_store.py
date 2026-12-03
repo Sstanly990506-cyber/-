@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import time
+from copy import deepcopy
 from api import storage
 
 
@@ -11,8 +12,48 @@ def settings_version(settings):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _field_key(path):
+    return path[0] if len(path) == 1 else '/' + '/'.join(part.replace('~', '~0').replace('/', '~1') for part in path)
+
+
 def settings_field_versions(settings):
-    return {key: settings_version(value) for key, value in (settings or {}).items()}
+    versions = {}
+
+    def visit(value, path):
+        versions[_field_key(path)] = settings_version(value)
+        if isinstance(value, dict):
+            for child, nested in value.items():
+                visit(nested, (*path, child))
+
+    for key, value in (settings or {}).items():
+        visit(value, (key,))
+    return versions
+
+
+def _merge_settings_patch(previous, patch, expected_versions):
+    actual = settings_field_versions(previous)
+    paths = {}
+    for key, value in patch.items():
+        segments = key[1:].split('/') if key.startswith('/') else [key]
+        path = tuple(segment.replace('~1', '/').replace('~0', '~') for segment in segments)
+        if (not 1 <= len(path) <= 12 or any(not part or len(part) > 128 for part in path)
+                or _field_key(path) != key or path in paths):
+            raise ValueError('設定欄位格式無效。')
+        if expected_versions[key] != actual.get(key):
+            return None
+        paths[path] = value
+    if any(path[:i] in paths for path in paths for i in range(1, len(path))):
+        raise ValueError('設定包含重疊欄位。')
+
+    merged = deepcopy(previous)
+    for path, value in paths.items():
+        owner = merged
+        for segment in path[:-1]:
+            owner = owner.setdefault(segment, {})
+            if not isinstance(owner, dict):
+                return None
+        owner[path[-1]] = value
+    return merged
 
 
 def update_settings_if_version(settings, expected, field_versions=None):
@@ -21,11 +62,9 @@ def update_settings_if_version(settings, expected, field_versions=None):
     def updated_state(current, current_tick):
         previous = current.get('settings') or {}
         if field_versions is not None:
-            for key, version in field_versions.items():
-                actual = settings_version(previous[key]) if key in previous else None
-                if version != actual:
-                    return None, None
-            merged = {**previous, **settings}
+            merged = _merge_settings_patch(previous, settings, field_versions)
+            if merged is None:
+                return None, None
         elif (not isinstance(expected, str) or len(expected) != 64
                 or any(char not in '0123456789abcdef' for char in expected)
                 or not hmac.compare_digest(expected, settings_version(current.get('settings')))):

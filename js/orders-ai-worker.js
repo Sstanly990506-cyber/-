@@ -1,4 +1,4 @@
-import { enhanceOrderImage } from './orders-ai-image.js?v=20261203-code-improvements-2';
+import { enhanceOrderImage } from './orders-ai-image.js?v=20261203-code-improvements-3';
 
 self.onmessage = async ({ data: file }) => {
   let bitmap;

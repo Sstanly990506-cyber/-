@@ -386,12 +386,17 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
   }
 
   state[stateKey] = data.items || [];
+  const previous = state.pagination[stateKey];
+  const sameSearch = previous?.query === query && previous?.status === status && previous?.sort === inventorySort;
+  const pageCursors = page === 1 || !sameSearch ? {} : { ...previous.pageCursors };
+  pageCursors[page] = cursor;
   state.pagination[stateKey] = {
     page: data.page,
     pages: data.pages,
     total: data.total,
     query,
     nextCursor: data.nextCursor,
+    pageCursors,
     status,
     sort: inventorySort,
     ...(data.summary && { summary: data.summary }),
@@ -425,7 +430,7 @@ export function renderPager(key, anchorId) {
   prev.className = 'btn';
   prev.textContent = '上一頁';
   prev.disabled = meta.page <= 1;
-  prev.onclick = () => loadEntityPage(key, meta.page - 1, meta.query || '');
+  prev.onclick = () => loadEntityPage(key, meta.page - 1, meta.query || '', true, meta.pageCursors?.[meta.page - 1]);
 
   const text = document.createElement('span');
   text.className = 'sync-detail';
@@ -499,6 +504,9 @@ function applyInitialPages(initialPages = {}) {
       pages: data.pages || 1,
       total: data.total || 0,
       query: '',
+      status: '',
+      sort: '',
+      nextCursor: data.nextCursor,
     };
     snapshot(stateKey);
   }
