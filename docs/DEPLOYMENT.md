@@ -30,6 +30,7 @@ python api_server.py --host 0.0.0.0 --port 4173
 可先執行 `python -m api.migrate` 建立資料表和索引。舊工單與 LINE 群組的客戶關聯可先用
 `python -m api.migrate --customer-links` 預覽。確認備份及比對結果後，加上 `--apply` 寫入唯一吻合的客戶 ID。
 有填寫名稱但無法匹配或遇到同名客戶的項目會留在輸出中供人工核對。重新綁定 LINE 群組前可先完成這項遷移。
+只具備網站管理員登入時，可用 `GET /api/admin/customer-links` 取得預覽。核對結果後，向同一路徑 `POST` 並送出預覽回傳的 `preview`。若比對結果已改變，系統會回傳 `409`，需要重新預覽。
 
 有獨立遷移步驟的部署可設 `APP_REQUIRE_RECORD_SCHEMA=1`。啟動時只核對營運資料表版本，資料表更新由遷移指令負責。首次部署或升級時先執行遷移，再切換流量。
 

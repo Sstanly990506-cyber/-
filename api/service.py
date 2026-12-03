@@ -426,6 +426,17 @@ def backup_payload(token):
     return backup_service.export_payload()
 
 
+def customer_links_payload(token, payload=None):
+    require_backup_admin(token)
+    from api.migrate import migrate_customer_links
+    if payload is None:
+        return {'ok': True, **migrate_customer_links()}
+    preview = payload.get('preview') if isinstance(payload, dict) else None
+    if not isinstance(preview, str) or len(preview) != 64 or any(ch not in '0123456789abcdef' for ch in preview):
+        raise ApiError('請先預覽客戶配對結果。', 400)
+    return {'ok': True, **migrate_customer_links(True, expected_preview=preview)}
+
+
 def restore_preview_payload(token, payload):
     require_backup_admin(token)
     return backup_service.preview_restore(payload)

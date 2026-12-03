@@ -249,18 +249,33 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(records.get_record('receivables', 'other')['received'], 99)
 
     def test_legacy_customer_links_leave_ambiguous_names_for_review(self):
-        from api.migrate import migrate_customer_links
         records.upsert_record('customers', 'one', {'name': '甲公司'})
         records.upsert_record('customers', 'two', {'name': '同名'})
         records.upsert_record('customers', 'three', {'name': '同名'})
         records.upsert_record('orders', 'verified', {'billingCustomer': '甲公司', 'status': '未完成'})
         records.upsert_record('orders', 'ambiguous', {'billingCustomer': '同名', 'status': '未完成'})
-        result = migrate_customer_links(True)
+        before = service.customer_links_payload('fixture')
+        self.assertFalse(before['applied'])
+        self.assertEqual(before['fieldsWithMatches'], 1)
+        self.assertNotIn('billingCustomerId', records.get_record('orders', 'verified'))
+        records.upsert_record('orders', 'unmatched', {'billingCustomer': '找不到'})
+        with self.assertRaises(service.ApiError) as stale:
+            service.customer_links_payload('fixture', {'preview': before['preview']})
+        self.assertEqual(stale.exception.status, 409)
+        self.assertNotIn('billingCustomerId', records.get_record('orders', 'verified'))
+        records.delete_record('orders', 'unmatched')
+        result = service.customer_links_payload('fixture', {'preview': before['preview']})
+        self.assertTrue(result['applied'])
         self.assertEqual(result['recordsWithMatches'], 1)
         self.assertEqual(result['unresolved'], [{'entity': 'orders', 'id': 'ambiguous',
                                                 'field': 'billingCustomerId', 'reason': 'ambiguous'}])
         rows, total, _ = records.line_order_page('新公司名稱', ['未完成'], 1, 8, customer_id='one')
         self.assertEqual((total, rows[0]['id']), (1, 'verified'))
+        self.assertEqual(service.customer_links_payload('fixture')['recordsWithMatches'], 0)
+        with patch.object(service, 'verify_session_token', return_value={'role': 'viewer', 'username': 'reader'}):
+            with self.assertRaises(service.ApiError) as forbidden:
+                service.customer_links_payload('fixture')
+        self.assertEqual(forbidden.exception.status, 403)
 
     def test_schema_migration_imports_legacy_records_only_once(self):
         with storage.get_db_connection() as conn:

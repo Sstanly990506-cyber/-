@@ -22,8 +22,17 @@ def save(page):
 
 
 def conflict(page):
+    page.bring_to_front()
     page.locator('#saveOrderBtn').click()
-    page.locator('#orderVerifySaveBtn:visible').wait_for()
+    try:
+        page.locator('#orderVerifySaveBtn:visible').wait_for()
+    except Exception:
+        print('conflict state:', page.evaluate("""() => ({
+            status: document.querySelector('#orderSaveStatus').textContent,
+            version: document.querySelector('#orderForm').dataset.expectedVersion,
+            attempted: window.__saveGate.requests.at(-1)?.body._expectedVersion,
+        })"""), flush=True)
+        raise
     assert page.locator('#saveOrderBtn').is_disabled()
     page.locator('#orderVerifySaveBtn').click()
     page.locator('#orderReviewPanel:visible').wait_for()
