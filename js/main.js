@@ -24,11 +24,11 @@ import { renderAudits, bindAuditEvents } from './audit.js?v=20261003-system-audi
 import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261128-operations-1';
 import { renderOpsCenter, bindOpsCenterEvents } from './ops-center.js?v=20261126-workflow-1';
 import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261128-operations-1';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-audit-fixes-1';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-home-clock-1';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261203-audit-fixes-1';
+const APP_BUILD = '20261203-home-clock-1';
 import { initializeLocalAi } from './local-ai.js?v=20261128-operations-1';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;
@@ -164,8 +164,8 @@ function enterAuthenticatedSession(account, token, bootstrap) {
   state.user = account.display || account.username;
   state.userRole = account.role || 'viewer';
   state.allowedViews = Array.isArray(account.allowedViews) ? account.allowedViews : null;
-  setAuthToken(token, account.id);
   mountInternalViews();
+  setAuthToken(token, account.id);
   if (bootstrap) hydrateBootstrap(bootstrap, '登入預載', false);
   const prefix = state.settings?.welcomePrefix || '你好';
   $('welcomeText').textContent = `${prefix}，${state.user}（${state.userRole}）`;
@@ -340,7 +340,23 @@ function buildSystemAlerts() {
   return alerts;
 }
 
+const taipeiClock = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: 'Asia/Taipei', hourCycle: 'h23',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
+function updateDashboardClock() {
+  const clock = $('dashboardClock');
+  if (!clock) return;
+  const now = new Date();
+  const dateTime = `${getTodayText(now)}T${taipeiClock.format(now)}+08:00`;
+  if (clock.dateTime === dateTime) return;
+  clock.dateTime = dateTime;
+  clock.textContent = `${dateTime.slice(0, 10)} ${dateTime.slice(11, 19)}`;
+}
+
 function renderDashboard() {
+  updateDashboardClock();
   const summary = state.dashboardSummary;
   const pending = summary?.pendingOrders ?? '—';
   const financeLocked = Date.now() >= state.financeUntil || summary?.financeLocked !== false;
@@ -679,9 +695,9 @@ try {
       state.user = account.display;
       state.userRole = account.role;
       state.allowedViews = account.allowedViews;
+      mountInternalViews();
       setAuthToken(token, account.id);
       hydrateBootstrap(bootstrap, '本機假資料');
-      mountInternalViews();
       $('welcomeText').textContent = '本機假資料示範（不是正式資料）';
       showView('dashboardView');
       await startAuthenticatedSync();
@@ -722,6 +738,12 @@ try {
   setLoginBusy(false);
   restoreRememberedSession();
 
+  setInterval(() => {
+    if (activeViewId === 'dashboardView' && !document.hidden) updateDashboardClock();
+  }, 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (activeViewId === 'dashboardView' && !document.hidden) updateDashboardClock();
+  });
   setInterval(() => {
     if (!$('dashboardView')?.classList.contains('hidden')) renderDashboard();
   }, 60000);

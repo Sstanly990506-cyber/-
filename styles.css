@@ -374,6 +374,15 @@ input[type="checkbox"] { width: auto; }
   gap: 8px;
   flex-wrap: wrap;
 }
+.dashboard-clock {
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .dashboard-clock { display: none; }
+}
 .dashboard-priorities { padding: 16px; }
 .dashboard-priorities h2 { margin-bottom: 12px; font-size: 18px; }
 .dashboard-priority-grid {
