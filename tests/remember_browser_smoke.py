@@ -26,7 +26,19 @@ with sync_playwright() as p:
  requests.clear();page.reload();login_screen();page.wait_for_timeout(400);assert not any('/api/session/restore' in x for x in requests)
  page.unroute('**/api/session/logout');page.reload();login_screen();page.wait_for_function("localStorage.getItem('sanqingLogoutPending') === null");assert not any(x['name']=='__Secure-sanqing_remember' for x in c.cookies());print('offline logout: reload cannot restore, later online cleanup clears cookie',flush=True)
  login(remember=True);page.route('**/api/session/logout',lambda route: route.abort());requests.clear()
- page.evaluate("document.getElementById('logoutBtn').click(); location.reload()")
- login_screen();page.wait_for_timeout(600);assert page.evaluate("localStorage.getItem('sanqingLogoutPending')")=='1';assert not any('/api/session/restore' in x for x in requests)
+ # Hold the old page's logout request until navigation interrupts it. A fast
+ # network rejection can otherwise open an alert while Chromium swaps pages.
+ page.evaluate("""() => {
+   const originalFetch = window.fetch;
+   window.fetch = (url, ...args) => url === '/api/session/logout'
+     ? new Promise(() => {}) : originalFetch(url, ...args);
+   document.getElementById('logoutBtn').click();
+ }""")
+ assert page.evaluate("localStorage.getItem('sanqingLogoutPending')") == '1'
+ page.reload(wait_until='domcontentloaded')
+ login_screen()
+ page.wait_for_function("!document.querySelector('#loginForm button[type=submit]').disabled")
+ assert page.evaluate("localStorage.getItem('sanqingLogoutPending')") == '1'
+ assert not any('/api/session/restore' in x for x in requests)
  page.unroute('**/api/session/logout');page.reload();login_screen();page.wait_for_function("localStorage.getItem('sanqingLogoutPending') === null");assert not any(x['name']=='__Secure-sanqing_remember' for x in c.cookies());print('reload racing logout cannot restore old cookie',flush=True)
  b.close()
