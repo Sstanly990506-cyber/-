@@ -10,13 +10,29 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def read_json_body(handler):
-    length = int(handler.headers.get("Content-Length", "0"))
-    raw = handler.rfile.read(length) if length else b"{}"
-    try:
-        return json.loads(raw.decode("utf-8"))
-    except Exception:
+def parse_json_body(raw, content_type):
+    mimetype = (content_type or '').split(';', 1)[0].strip().lower()
+    if mimetype != 'application/json' and not (mimetype.startswith('application/') and mimetype.endswith('+json')):
         return None
+    try:
+        return json.loads(raw)
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+
+
+def read_json_body(handler):
+    try:
+        length = int(handler.headers.get('Content-Length') or 0)
+    except ValueError:
+        return None
+    raw = handler.rfile.read(length) if length > 0 else b''
+    return parse_json_body(raw, handler.headers.get('Content-Type'))
+
+
+def api_response_headers(path):
+    if path.startswith('/api/') or path in {'/state', '/users', '/health', '/trips/optimize', '/trips/execute'}:
+        return {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+    return {}
 
 
 def json_response(handler, status, payload, *, server_timing=None):
@@ -30,8 +46,8 @@ def json_response(handler, status, payload, *, server_timing=None):
     handler.wfile.write(body)
 
 
-def get_bearer_token(handler):
-    value = handler.headers.get("Authorization", "")
+def get_bearer_token(headers):
+    value = headers.get("Authorization", "")
     scheme, _, token = value.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
         return ""

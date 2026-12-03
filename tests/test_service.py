@@ -771,7 +771,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_admin_can_clear_test_data(self):
         cleared = {'ok': True, 'cleared': {'orders': 2}, 'updatedAt': 10}
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.clear_records', return_value=cleared) as clear:
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.backup_service.clear_records', return_value=cleared) as clear:
             result = clear_test_data_payload('token', {'confirm': '清空測試資料'})
         clear.assert_called_once_with()
         self.assertEqual(result['cleared']['orders'], 2)
@@ -833,7 +833,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_admin_can_restore_backup(self):
         backup = {'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA'], 'records': {'orders': []}}
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.read_state', return_value={'syncTick': 1}), patch('api.service.write_state', return_value=(True, 10)) as write, patch('api.service.restore_records', return_value={'restored': {'orders': 0}}) as restore:
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.read_state', return_value={'syncTick': 1}), patch('api.service.write_state', return_value=(True, 10)) as write, patch('api.backup_service.restore_records', return_value={'restored': {'orders': 0}}) as restore:
             result = restore_backup_payload('token', {'confirm': '還原備份', 'backup': backup})
         self.assertEqual(result['restored']['orders'], 0)
         write.assert_not_called()

@@ -538,8 +538,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('highlightedOrderId = order.id', orders)
         self.assertIn('is-just-completed', orders)
         responsive = (ROOT / 'responsive.css').read_text(encoding='utf-8')
-        self.assertIn('createOrderDragPreview(', orders)
-        self.assertIn('finished.preview.drop(', orders)
         self.assertIn('.order-drag-preview.is-dropping', responsive)
         self.assertRegex(responsive, r'(?s)@media \(prefers-reduced-motion: reduce\).*?\.order-drag-preview[^{}]*\{[^}]*transition:\s*none')
 
@@ -566,8 +564,6 @@ class StaticStructureTests(unittest.TestCase):
     def test_order_preview_rows_open_for_edit(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
         self.assertIn('tr.dataset.edit = order.id', orders)
-        self.assertIn("e.target.closest('tr[data-edit]')", orders)
-        self.assertIn('scheduleRowEdit(row,', orders)
         self.assertIn('openOrderForEdit(state, id)', orders)
 
     def test_preview_actions_offer_move_and_menu(self):
@@ -665,11 +661,6 @@ class StaticStructureTests(unittest.TestCase):
     def test_orders_can_be_deleted_and_enter_moves_between_fields(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
-        self.assertIn('bindOrderDeleteHold(orderBody', orders)
-        delete = orders[orders.index('function requestDeleteOrder('):orders.index('bindOrderDeleteHold(orderBody')]
-        self.assertIn('window.confirm(', delete)
-        self.assertIn('刪除此工單', delete)
-        self.assertLess(delete.index('window.confirm('), delete.index('state.orders.splice('))
         self.assertIn('id="saveOrderBtn"', view)
         self.assertIn('ORDER_ENTRY_FIELD_IDS', orders)
         self.assertIn('bindOrderEnterNavigation', orders)
@@ -679,9 +670,7 @@ class StaticStructureTests(unittest.TestCase):
     def test_orders_can_be_reordered_and_copied_as_new(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
         store = (ROOT / 'js' / 'store.js').read_text(encoding='utf-8')
-        self.assertIn('moveOrder(finished.id, finished.targetId, finished.after)', orders)
         self.assertIn('sortOrder:normalizeSortOrder(o.sortOrder)', store)
-        self.assertIn('copyOrderAsNew(state, orderId)', orders)
         copy = orders[orders.index('function copyOrderAsNew('):orders.index('function applyRecognizedOrder(')]
         self.assertIn('clearOrderForm()', copy)
         self.assertIn("$('orderNumber').value = ''", copy)

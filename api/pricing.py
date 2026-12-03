@@ -1,6 +1,8 @@
 """Quotation rules shared by the API surfaces."""
 
 import math
+from fractions import Fraction
+from math import prod
 
 PRICING_TIERS = {'BIG', 'REGULAR', 'SMALL'}
 REAM_TIERS = {'BIG', 'REGULAR'}
@@ -172,11 +174,12 @@ def classify_pricing_tier_with_bounds(width, height, bounds=None, rules=None):
     return 'BIG'
 
 
-def _round_price(value):
-    # Match Math.round for nonnegative monetary values in the order form.
-    if not math.isfinite(value):
-        raise ValueError("估價金額超出範圍。")
-    return math.floor(value + 0.5)
+def _round_price(factors, divisor=1):
+    number = prod(Fraction(str(value)) for value in factors) / Fraction(str(divisor))
+    rounded = (2 * number.numerator + number.denominator) // (2 * number.denominator)
+    if abs(rounded) > 2**53 - 1:
+        raise ValueError('估價金額超出範圍。')
+    return rounded
 
 
 def calculate_quote(payload, rules=None, customer_unit_price=None, *, legacy_price=False):
@@ -197,19 +200,19 @@ def calculate_quote(payload, rules=None, customer_unit_price=None, *, legacy_pri
 
     if legacy_price:
         unit_price = _non_negative_number(customer_unit_price, 0)
-        amount = _round_price(quantity * unit_price)
+        amount = _round_price((quantity, unit_price))
         return {'unitPrice': unit_price, 'calculatedPrice': amount, 'finalPrice': amount,
                 'minimumApplied': False, 'pricingTier': tier, 'pricingMode': 'sheet'}
     unit_price = _positive_number(customer_unit_price, settings['tierPrices'][tier][coating_type])
     pricing_mode = 'sheet' if tier == 'SMALL' else 'ream'
     if pricing_mode == 'sheet':
-        calculated = _round_price(quantity * unit_price)
+        calculated = _round_price((quantity, unit_price))
     else:
-        calculated = _round_price((width * height * quantity * unit_price) / (settings['divisor'] * 100))
+        calculated = _round_price((width, height, quantity, unit_price), Fraction(str(settings['divisor'])) * 100)
     minimum = settings['minimumCharges'][tier]
-    final = max(calculated, _round_price(minimum))
+    final = max(calculated, _round_price((minimum,)))
     return {
-        'unitPrice': _round_price(unit_price * 100) / 100,
+        'unitPrice': _round_price((unit_price, 100)) / 100,
         'calculatedPrice': calculated,
         'finalPrice': final,
         'minimumApplied': calculated < minimum,

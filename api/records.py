@@ -1,6 +1,7 @@
 """Normalized record storage used by paginated CRUD and incremental sync APIs."""
 import json
 import math
+import os
 import time
 from pathlib import Path
 from threading import Lock
@@ -43,16 +44,74 @@ def snapshot_entity(entity):
     return snapshot_entities((entity,))[entity]
 
 
-def snapshot_entities(entities):
+def finance_overview_rows(start, end):
+    ensure_record_storage()
+    fields = {
+        'orders': ('status', 'orderDate', 'orderNumber', 'totalPrice'),
+        'receivables': ('date', 'orderNumber', 'orderId', 'amount', 'received'),
+        'payables': ('date', 'amount', 'paid'),
+    }
+    if not storage.DATABASE_URL:
+        with RECORDS_LOCK:
+            source = _load_local()
+        result = {}
+        for entity, keys in fields.items():
+            rows = sorted(source.get(entity, {}).items(), key=lambda item: (-int(item[1].get('updatedAt') or 0), item[0]))
+            result[entity] = []
+            for rid, value in rows:
+                data = value['data']
+                if value.get('deleted') or (entity == 'orders' and data.get('status') not in ('已完成', '已送出')):
+                    continue
+                day = business_day(data.get('orderDate' if entity == 'orders' else 'date'))
+                if entity != 'payables' and day and not start <= day <= end:
+                    continue
+                result[entity].append({**{key: data.get(key) for key in keys}, 'id': rid})
+        return result
+
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT entity, record_id, (
+                SELECT jsonb_object_agg(key, data_json->key)
+                FROM unnest(CASE entity WHEN 'orders' THEN %s::text[]
+                    WHEN 'receivables' THEN %s::text[] ELSE %s::text[] END) AS fields(key)
+            ) AS values
+            FROM app_records
+            WHERE entity=ANY(%s) AND NOT deleted
+              AND (entity<>'orders' OR data_json->>'status' IN ('已完成', '已送出'))
+              AND (entity='payables' OR COALESCE(app_business_day(data_json->>(CASE entity WHEN 'orders' THEN 'orderDate' ELSE 'date' END))
+                  BETWEEN %s::date AND %s::date, TRUE))
+            ORDER BY updated_at DESC, record_id
+        """, (*(list(keys) for keys in fields.values()), list(fields), start, end))
+        result = {entity: [] for entity in fields}
+        for row in cur.fetchall():
+            result[row['entity']].append({**row['values'], 'id': row['record_id']})
+    return result
+
+
+def snapshot_entities(entities, *, with_cursor=False):
     ensure_record_storage()
     result = {entity: [] for entity in entities}
-    with storage.get_read_connection() as conn, conn.cursor() as cur:
+    if not storage.DATABASE_URL:
+        with RECORDS_LOCK:
+            source = _load_local()
+        for entity in result:
+            rows = [(rid, row) for rid, row in source.get(entity, {}).items() if not row.get('deleted')]
+            rows.sort(key=lambda item: (-int(item[1].get('updatedAt') or 0), item[0]))
+            result[entity] = [{**row['data'], 'id': rid, '_updatedAt': int(row.get('updatedAt') or 0)} for rid, row in rows]
+        cursor = max((int(row.get('updatedAt') or 0) for rows in source.values() for row in rows.values()), default=0)
+        return (result, cursor) if with_cursor else result
+    with storage.get_read_connection() as conn, conn.transaction(), conn.cursor() as cur:
+        cursor = None
+        if with_cursor:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            cur.execute('SELECT COALESCE(MAX(updated_at), 0) AS tick FROM app_records')
+            cursor = cur.fetchone()['tick']
         cur.execute('''SELECT entity, record_id, data_json, updated_at FROM app_records
                        WHERE entity=ANY(%s) AND NOT deleted ORDER BY entity, updated_at DESC, record_id''',
                     (list(result),))
         for row in cur.fetchall():
             result[row['entity']].append({**row['data_json'], 'id': row['record_id'], '_updatedAt': row['updated_at']})
-    return result
+    return (result, cursor) if with_cursor else result
 
 
 def _now():
@@ -72,7 +131,12 @@ def ensure_record_storage():
         if RECORD_STORAGE_READY:
             return
         if storage.DATABASE_URL:
-            migrate_record_schema()
+            if os.environ.get('APP_REQUIRE_RECORD_SCHEMA') == '1':
+                with storage.get_read_connection() as conn, conn.cursor() as cur:
+                    if _record_schema_version(cur) < RECORD_SCHEMA_VERSION:
+                        raise RuntimeError('營運資料庫版本未更新，請先執行 python -m api.migrate。')
+            else:
+                migrate_record_schema()
         else:
             _migrate_local_once()
         RECORD_STORAGE_READY = True

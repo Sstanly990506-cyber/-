@@ -1,5 +1,5 @@
-import { $, escapeHtml } from './shared.js?v=20261126-workflow-1';
-import { calculateOrderQuote, coatingTypeCode, normalizeCustomerTierBounds, normalizePricingTier } from './pricing.js';
+import { $, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
+import { calculateOrderQuote, coatingTypeCode, normalizeCustomerTierBounds, normalizePricingTier } from './pricing.js?v=20261203-code-improvements-4';
 import { COATING_LABELS, formatRuleSize, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
 
 function clearPriceMatrix() {

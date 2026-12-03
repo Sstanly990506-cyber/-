@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const context = vm.createContext({ Map, Number, String });
+const context = vm.createContext({ Map, Number, String, URLSearchParams, AbortSignal });
 const module = new vm.SourceTextModule(fs.readFileSync(new URL('../js/monthly-statement.js', import.meta.url), 'utf8'), { context });
 const shared = new vm.SourceTextModule(fs.readFileSync(new URL('../js/shared.js', import.meta.url), 'utf8'), { context });
 const monetary = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });

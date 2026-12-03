@@ -1,15 +1,16 @@
 """Transport-independent API operations shared by Flask and the built-in server."""
-import json
 import re
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
-from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, list_statement_orders, restore_records, upsert_record
-from api import backup_archive, storage
-from api.business_dates import TAIPEI
+from datetime import date, datetime, timedelta, timezone
+from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, list_statement_orders, upsert_record
+from api import backup_service, storage
+from api.errors import ApiError
+from api.business_dates import TAIPEI, business_day
+from api.finance_overview import finance_overview
 from api.finance_amounts import outstanding_balance
 from api.operations_summary import summarize_operations
-from api.records import customer_ids_by_name, ensure_record_storage, orders_by_number, related_receivables, snapshot_entities, snapshot_entity, validate_backup_records
+from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entities, snapshot_entity
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image, relevant_order_corrections
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
@@ -20,8 +21,6 @@ from api.settings_store import settings_field_versions, settings_version, update
 REQUIRED_STATE_KEYS=('glossOptions','customers','orders','audits','receivables','payables')
 ENTITY_VIEW={'orders':'ordersView','customers':'customersView','inventory':'inventoryView','events':'notificationsView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','aiCorrections':'ordersView','lineDestinations':'notificationsView'}
 STATE_FIELD_VIEW={'glossOptions':'ordersView','customers':'customersView','orders':'ordersView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','systemEvents':'notificationsView','inventoryItems':'inventoryView','lineDestinations':'notificationsView'}
-class ApiError(Exception):
-    def __init__(self,message,status=400,**extra):super().__init__(message);self.status=status;self.payload={'ok':False,'error':message,**extra}
 def require_account(token):
     account=verify_session_token(token)
     if not account:raise ApiError('login required',401)
@@ -154,6 +153,12 @@ def update_state_payload(token,payload):
     current=read_state();merged=merge_state_for_account(current,dict(payload),account);ok,tick=write_state(merged)
     if not ok:raise ApiError('stale syncTick',409,serverSyncTick=tick)
     return {'ok':True,'syncTick':tick}
+def _cursor_options(after_tick, after_id):
+    if bool(after_tick) != bool(after_id) or len(str(after_id)) > 512:
+        raise ValueError('分頁位置無效。')
+    return {'after': (after_tick, after_id)} if after_tick else {}
+
+
 def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort='',after_tick='',after_id=''):
     account=require_entity_read_access(token,entity)
     try:
@@ -161,20 +166,20 @@ def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status=
         if entity == 'inventory' and inventory_sort:
             filters['inventory_sort'] = inventory_sort
         if after_tick or after_id:
-            if not (after_tick and after_id) or inventory_sort not in ('', 'updatedAt-desc'):
+            if inventory_sort not in ('', 'updatedAt-desc'):
                 raise ValueError('分頁位置無效。')
-            filters['after'] = (after_tick, after_id)
+            filters.update(_cursor_options(after_tick, after_id))
         result=list_records(entity,page,page_size,query,**filters)
         result['items']=[visible_record(account,entity,row) for row in result.get('items',[])]
         return result
     except ValueError as err:raise ApiError(str(err),400) from err
 
-def line_tasks_page_payload(token, status='pending', page=1):
+def line_tasks_page_payload(token, status='pending', page=1, after_tick='', after_id=''):
     require_entity_read_access(token, 'events')
     if status not in {'pending', 'done'}:
         raise ApiError('待辦狀態無效。', 400)
     try:
-        result = list_records('events', page, 50, task_status=status)
+        result = list_records('events', page, 50, task_status=status, **_cursor_options(after_tick, after_id))
         for task in result['items']:
             task['historyCount'] = int(task.get('historyCount') or 0) + len(task.pop('history', None) or [])
             task.pop('lineEventIds', None)
@@ -183,18 +188,19 @@ def line_tasks_page_payload(token, status='pending', page=1):
         raise ApiError('頁碼無效。', 400) from err
 
 
-def line_task_history_payload(token, task_id, page=1):
+def line_task_history_payload(token, task_id, page=1, after_tick='', after_id=''):
     require_entity_read_access(token, 'events')
     task = get_record('events', task_id)
     if not task or task.get('kind') != 'line_task':
         raise ApiError('找不到這筆 LINE 待辦。', 404)
     try:
         page = max(1, int(page))
+        paging = _cursor_options(after_tick, after_id)
         legacy = list(reversed(task.get('history') or []))
         if legacy:
             start = (page - 1) * 20
             return {'ok': True, 'page': page, 'items': legacy[start:start + 20], 'pages': (len(legacy) + 19) // 20}
-        return list_records('lineTaskHistory', page, 20, task_id=task_id)
+        return list_records('lineTaskHistory', page, 20, task_id=task_id, **paging)
     except (TypeError, ValueError) as err:
         raise ApiError('頁碼無效。', 400) from err
 
@@ -318,10 +324,10 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
     return writes, linked_deletes, guards
 
 
-def inventory_export_payload(token, query='', page=1):
+def inventory_export_payload(token, query='', page=1, after_tick='', after_id=''):
     require_entity_read_access(token, 'inventory')
     try:
-        return list_records('inventory', page, 250, query)
+        return list_records('inventory', page, 250, query, **_cursor_options(after_tick, after_id))
     except ValueError as err:
         raise ApiError(str(err), 400) from err
 
@@ -482,73 +488,27 @@ def require_backup_admin(token):
 
 def clear_test_data_payload(token, payload):
     require_backup_admin(token)
-    if not isinstance(payload, dict) or payload.get('confirm') not in ('清空全部營運資料', '清空測試資料'):
-        raise ApiError('confirmation required', 400)
-    result = clear_records()
-    result['message'] = '營運資料已清空。帳號、財務密碼與系統設定已保留。'
-    return result
+    return backup_service.clear_test_data(payload)
 
 
 def backup_payload(token):
     require_backup_admin(token)
-    return {'ok': True, 'backup': export_backup()}
-
-
-def _backup_contents(payload):
-    backup = payload.get('backup') if isinstance(payload, dict) else None
-    if not isinstance(backup, dict) or not isinstance(backup.get('records'), dict):
-        raise ApiError('找不到備份資料，請選擇系統匯出的 JSON 檔。', 400)
-    if backup.get('app', 'sanqing-operations') != 'sanqing-operations' or backup.get('version', 1) != 1:
-        raise ApiError('此檔案的應用程式或備份版本不受支援。', 400)
-    updates = {}
-    for field, kind in [('settings', dict), ('glossOptions', list)]:
-        if field in backup:
-            if not isinstance(backup[field], kind):
-                raise ApiError('備份內的系統設定或上光選項格式錯誤。', 400)
-            updates[field] = backup[field]
-    return backup, updates
+    return backup_service.export_payload()
 
 
 def restore_preview_payload(token, payload):
     require_backup_admin(token)
-    backup, updates = _backup_contents(payload)
-    try:
-        validate_backup_records(backup['records'])
-        json.dumps(updates, allow_nan=False)
-    except (TypeError, ValueError) as err:
-        raise ApiError(str(err), 400) from err
-    return {'ok': True, 'requestId': str(uuid.uuid4()), 'exportedAt': backup.get('exportedAt'),
-            'counts': {key: len(rows) for key, rows in backup['records'].items()},
-            'settings': 'settings' in updates, 'glossOptions': 'glossOptions' in updates}
+    return backup_service.preview_restore(payload)
 
 
 def restore_points_payload(token, point_id=''):
     require_backup_admin(token)
-    ensure_record_storage()
-    if not point_id:
-        return {'ok': True, 'points': backup_archive.read()}
-    try:
-        point_id = str(uuid.UUID(str(point_id)))
-    except ValueError as err:
-        raise ApiError('復原檔識別碼錯誤。', 400) from err
-    backup = backup_archive.read(point_id)
-    if backup is None:
-        raise ApiError('找不到此復原檔，請重新查看可用檔案。', 404)
-    return {'ok': True, 'backup': backup}
+    return backup_service.restore_points(point_id)
 
 
 def restore_backup_payload(token, payload):
     require_backup_admin(token)
-    if not isinstance(payload, dict) or payload.get('confirm') != '還原備份':
-        raise ApiError('confirmation required', 400)
-    backup, updates = _backup_contents(payload)
-    try:
-        request = {'request_id': str(uuid.UUID(str(payload['requestId'])))} if 'requestId' in payload else {}
-        result = restore_records(backup['records'], state_updates=updates, **request)
-    except (ValueError, TypeError) as err:
-        raise ApiError(str(err), 400) from err
-    return {'ok': True, 'restored': result.get('restored') or {}, 'syncTick': result.get('updatedAt'),
-            'restorePointId': result.get('restorePointId'), 'message': '備份已還原，還原前的資料已另外備份。'}
+    return backup_service.restore_backup(payload)
 
 
 def changes_payload(token,since=0,limit=1000):
@@ -618,12 +578,27 @@ def report_payload(token):
     }}
 
 
+def finance_overview_payload(token, start=None, end=None):
+    account = require_account(token)
+    require_finance(account)
+    today = datetime.now(TAIPEI).date()
+    start_date = today.replace(day=1) if start is None else (business_day(start) if start else date.min)
+    end_date = today if end is None else (business_day(end) if end else date.max)
+    if not start_date or not end_date or start_date > end_date:
+        raise ApiError('報表日期區間無效。', 400)
+    settings = read_state().get('settings') or {}
+    summary = finance_overview(start_date, end_date, today,
+                               _number(settings.get('receivableOverdueDays')) or 30,
+                               _number(settings.get('payableWarningDays')) or 14)
+    return {'ok': True, 'summary': summary}
+
+
 def finance_data_payload(token):
     account = require_account(token)
     require_finance(account)
     entities = ('orders', 'customers', 'receivables', 'payables', 'audits')
-    rows = snapshot_entities(entities) if storage.DATABASE_URL else {entity: _all_records(entity) for entity in entities}
-    return {'ok': True, 'records': rows}
+    rows, cursor = snapshot_entities(entities, with_cursor=True)
+    return {'ok': True, 'records': rows, 'cursor': cursor}
 
 def finance_statement_orders_payload(token, customer_id, month, include_pending):
     account = require_account(token)
@@ -850,9 +825,7 @@ def trip_orders_payload(token, page=1, query='', selected='', after_tick='', aft
     if len(ids) > 200 or any(len(order_id) > 128 for order_id in ids):
         raise ApiError('待配送工單選取數量超過上限。', 400)
     try:
-        if bool(after_tick) != bool(after_id):
-            raise ValueError('分頁位置無效。')
-        paging = {'after': (after_tick, after_id)} if after_tick else {}
+        paging = _cursor_options(after_tick, after_id)
         result = list_records('orders', page, 100, query, for_dispatch=True, **paging)
     except ValueError as err:
         raise ApiError(str(err), 400) from err

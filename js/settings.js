@@ -1,4 +1,4 @@
-import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
+import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 
 function ensureSettings(state) {
@@ -820,6 +820,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
   const entityLabels = {
     orders: '工單', customers: '客戶', receivables: '應收', payables: '應付', inventory: '庫存',
     priceRules: '價格規則', audits: '稽核', events: '通知', aiCorrections: 'AI 修正', lineDestinations: 'LINE 綁定',
+    lineTaskHistory: 'LINE 待辦歷史',
   };
   let selectedBackup = null;
   let previewRevision = 0;

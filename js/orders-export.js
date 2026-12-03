@@ -1,5 +1,5 @@
-import { COMPANY_INFO, escapeHtml } from './shared.js?v=20261126-workflow-1';
-import { toTaiInch } from './pricing.js';
+import { COMPANY_INFO, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
+import { toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 
 function renderOrderTable(order) {
   const taiInch = toTaiInch(order.sizeLength, order.sizeUnit);

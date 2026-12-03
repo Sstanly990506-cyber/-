@@ -1,4 +1,4 @@
-import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261126-workflow-1';
+import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261203-code-improvements-4';
 
 const ENTITY_MAP = {
   customers:'customers',
@@ -84,6 +84,9 @@ export const state = {
   authToken: null,
   financeUntil: 0,
   financeRecords: null,
+  financeSnapshotCursor: 0,
+  financeOverview: null,
+  financeRevision: 0,
 };
 
 let onRefresh = () => {};
@@ -95,6 +98,7 @@ let changeCursor = 0;
 let initializedRemote = false;
 let searchBound = false;
 let saveQueue = Promise.resolve();
+let financeDataRequest;
 let sessionVersion = 0;
 let pullRequest = null;
 let dashboardRequest = null;
@@ -122,7 +126,7 @@ async function jsonRequest(url, options = {}) {
   }
   if (!res.ok) {
     if (res.status === 401 && state.authToken && requestVersion === sessionVersion) window.dispatchEvent(new Event('app:session-expired'));
-    if (data?.financeLocked && requestVersion === sessionVersion) { state.financeUntil = 0; window.dispatchEvent(new Event('app:finance-locked')); }
+    if (data?.financeLocked && requestVersion === sessionVersion) expireFinanceData();
     const error = new Error(data?.error || `HTTP ${res.status}`);
     error.conflict = !!data?.conflict;
     error.duplicateOrderNumber = res.status === 409 && data?.duplicateOrderNumber === true;
@@ -263,6 +267,9 @@ export function setAuthToken(token, accountId = null) {
     state.dashboardSummary = null;
     state.financeUntil = 0;
     state.financeRecords = null;
+    state.financeSnapshotCursor = 0;
+    state.financeOverview = null;
+    state.financeRevision = 0;
   }
   state.authToken = nextToken;
   state.accountId = nextAccountId;
@@ -277,33 +284,84 @@ export async function unlockFinanceSession(token, until) {
   state.authToken = token;
   state.financeUntil = until * 1000;
   window.dispatchEvent(new Event('app:auth-changed'));
-  await loadFinanceData();
+  refreshDashboardInBackground();
 }
 
 export function isRecordDirty(entity, row) { return snapshots[entity]?.get(row.id) !== JSON.stringify(row); }
 
-export async function loadFinanceData() {
+export function expireFinanceData(notify = true) {
+  const wasLoaded = !!(state.financeRecords || state.financeOverview || state.financeUntil);
+  state.financeUntil = 0;
+  state.financeRecords = null;
+  state.financeSnapshotCursor = 0;
+  state.financeOverview = null;
+  for (const key of ['receivables', 'payables']) { state[key] = []; snapshots[key] = new Map(); }
+  if (notify && wasLoaded) window.dispatchEvent(new Event('app:finance-locked'));
+}
+
+export function loadFinanceData() {
   if (Date.now() >= state.financeUntil) {
-    const wasLoaded = !!state.financeRecords;
-    state.financeRecords = null;
-    if (wasLoaded) window.dispatchEvent(new Event('app:finance-locked'));
-    for (const key of ['receivables', 'payables']) { state[key] = []; snapshots[key] = new Map(); }
-    return;
+    expireFinanceData();
+    return Promise.resolve();
   }
+  if (state.financeRecords) return Promise.resolve();
+  if (financeDataRequest?.version === sessionVersion) return financeDataRequest.promise;
+  const entry = { version: sessionVersion, changes: [] };
+  financeDataRequest = entry;
+  entry.promise = fetchFinanceData(entry).finally(() => {
+    if (financeDataRequest === entry) financeDataRequest = null;
+  });
+  return entry.promise;
+}
+
+async function fetchFinanceData(entry) {
   const version = sessionVersion;
-  const data = await jsonRequest('/api/finance/data', { headers: headers(), cache: 'no-store' });
+  const data = await jsonRequest('/api/finance/data', {
+    headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(25000),
+  });
   if (version !== sessionVersion || Date.now() >= state.financeUntil) return;
   state.financeRecords = data.records;
+  const cursor = Number(data.cursor || 0);
+  state.financeSnapshotCursor = cursor;
+  const changes = entry.changes.filter(change => Number(change.updatedAt) > cursor);
+  updateFinanceSnapshot(changes);
   for (const key of ['receivables', 'payables']) {
     const baseline = snapshots[key] || new Map();
-    const dirty = new Map((state[key] || []).filter(row => baseline.get(row.id) !== JSON.stringify(row)).map(row => [row.id, row]));
-    const rows = new Map((data.records[key] || []).map(row => [row.id, row]));
-    for (const [id, row] of baseline) if (!(state[key] || []).some(item => item.id === id)) rows.delete(id);
-    for (const [id, row] of dirty) rows.set(id, row);
+    const current = new Map(state[key].map(row => [row.id, row]));
+    const server = new Map((state.financeRecords[key] || []).map(row => [row.id, row]));
+    const tombstones = new Set();
+    for (const change of changes) {
+      if (change.entity !== key || Number(server.get(change.id)?._updatedAt || 0) >= Number(change.updatedAt)) continue;
+      if (change.deleted) {
+        server.delete(change.id);
+        tombstones.add(change.id);
+      } else {
+        server.set(change.id, { ...change.data, id: change.id, _updatedAt: change.updatedAt });
+        tombstones.delete(change.id);
+      }
+    }
+    for (const [id, encoded] of baseline) {
+      const row = JSON.parse(encoded);
+      const cutoff = Math.max(cursor, Number(server.get(id)?._updatedAt || 0));
+      if (Number(row._updatedAt || 0) > cutoff && !tombstones.has(id)) server.set(id, row);
+    }
+    const rows = new Map(server);
+    for (const id of baseline.keys()) if (!current.has(id)) rows.delete(id);
+    for (const [id, row] of current) if (baseline.get(id) !== JSON.stringify(row)) rows.set(id, row);
     state[key] = [...rows.values()];
-    snapshots[key] = new Map((data.records[key] || []).map(row => [row.id, JSON.stringify(row)]));
+    snapshots[key] = new Map([...server].map(([id, row]) => [id, JSON.stringify(row)]));
   }
-  await loadDashboardSummary();
+  refreshDashboardInBackground();
+}
+
+export async function loadFinanceOverview(start, end) {
+  const version = sessionVersion;
+  const params = new URLSearchParams({ start, end });
+  const data = await jsonRequest(`/api/finance/overview?${params}`, {
+    headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(20000),
+  });
+  if (version !== sessionVersion || Date.now() >= state.financeUntil) return null;
+  return data.summary;
 }
 
 export async function loadDashboardSummary() {
@@ -528,7 +586,7 @@ export function hydrateBootstrap(base = {}, source = '登入預載', refreshUi =
   changeCursor = Number(base.syncTick || 0);
   initializedRemote = true;
 
-  const keys = dataKeysForAccount();
+  const keys = dataKeysForAccount().filter(key => !['receivables', 'payables'].includes(key));
   applyInitialPages(base.initialPages || {});
   normalizeStateData();
   for (const entity of Object.keys(base.initialPages || {})) snapshot(REVERSE_ENTITY[entity] || entity);
@@ -960,6 +1018,7 @@ export function moveOrder(id, targetId, after = false) {
 function applyChange(change, loadedRows) {
   const key = REVERSE_ENTITY[change.entity];
   if (!key) return;
+  if (['receivables', 'payables'].includes(key) && Number(change.updatedAt) <= state.financeSnapshotCursor) return;
 
   if (!loadedRows.has(key)) loadedRows.set(key, new Map((state[key] || []).map(row => [row.id, row])));
   const rows = loadedRows.get(key);
@@ -1003,7 +1062,7 @@ function updateFinanceSnapshot(changes) {
   const updated = new Map();
   for (const change of changes) {
     const key = change.entity;
-    if (!['orders', 'customers', 'audits'].includes(key)) continue;
+    if (!['orders', 'customers', 'audits'].includes(key) || Number(change.updatedAt) <= state.financeSnapshotCursor) continue;
     if (!updated.has(key)) updated.set(key, new Map((state.financeRecords[key] || []).map(row => [row.id, row])));
     const rows = updated.get(key);
     const previous = rows.get(change.id);
@@ -1051,11 +1110,22 @@ async function pullServerChanges() {
     }
     changeCursor = Math.max(changeCursor, Number(data.cursor || 0));
     const financeUnlocked = Date.now() < state.financeUntil;
-    const loadFinance = financeUnlocked && !state.financeRecords;
-    if (loadFinance || !financeUnlocked) await loadFinanceData();
-    else updateFinanceSnapshot(data.changes || []);
+    if (financeUnlocked) {
+      const changes = data.changes || [];
+      if (financeDataRequest?.version === version) {
+        for (const change of changes) {
+          if (['orders', 'customers', 'receivables', 'payables', 'audits'].includes(change.entity)) {
+            financeDataRequest.changes.push(change);
+          }
+        }
+      }
+      updateFinanceSnapshot(changes);
+      if (changes.some(change => ['orders', 'receivables', 'payables'].includes(change.entity))) state.financeRevision++;
+    } else if (state.financeUntil || state.financeRecords || state.financeOverview) {
+      expireFinanceData();
+    }
     if (version !== sessionVersion) return;
-    if (data.changes?.length || loadFinance) refresh();
+    if (data.changes?.length) refresh();
     const inventoryPage = state.pagination.inventoryItems;
     if (inventoryPage?.summary && loadedRows.has('inventoryItems')) {
       const inventory = document.getElementById('inventoryView');

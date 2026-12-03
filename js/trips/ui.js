@@ -1,4 +1,4 @@
-import { $, escapeHtml } from '../shared.js';
+import { $, escapeHtml } from '../shared.js?v=20261203-code-improvements-4';
 
 export function formatDuration(sec) {
   if (sec == null) return '尚未取得道路資料';

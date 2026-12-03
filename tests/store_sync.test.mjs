@@ -5,7 +5,7 @@ import test from 'node:test';
 
 async function harness(fetch, events = [], hooks = {}) {
   const context = vm.createContext({
-    fetch, console, setTimeout: hooks.setTimeout || setTimeout, clearTimeout: hooks.clearTimeout || clearTimeout, AbortController, setInterval: hooks.setInterval || setInterval,
+    fetch, console, setTimeout: hooks.setTimeout || setTimeout, clearTimeout: hooks.clearTimeout || clearTimeout, AbortController, AbortSignal, URLSearchParams, setInterval: hooks.setInterval || setInterval,
     queueMicrotask: () => {},
     document: hooks.document || { getElementById: () => null },
     window: { dispatchEvent: event => events.push(event.type), alert: hooks.alert },
@@ -116,13 +116,15 @@ test('invalid saved UI JSON does not block initialization', async () => {
   assert.doesNotThrow(() => store.initializeStore());
 });
 
-test('finance unlock loads complete data without resetting the current order page', async () => {
+test('finance unlock defers details, which load without resetting the current order page', async () => {
   const records = { orders: [{ id: 'o1' }, { id: 'o2' }], customers: [], receivables: [{ id: 'r1', amount: 20 }], payables: [], audits: [] };
   const store = await harness(async () => response({ records }));
   store.state.orders = [{ id: 'visible-order' }];
   store.state.userRole = 'finance';
   store.state.allowedViews = ['financeView'];
   await store.unlockFinanceSession('unlocked-account', Math.floor(Date.now() / 1000) + 900);
+  assert.equal(store.state.financeRecords, null);
+  await store.loadFinanceData();
   assert.equal(store.state.orders[0].id, 'visible-order');
   assert.equal(store.state.financeRecords.orders.length, 2);
   assert.equal(store.state.receivables.length, 1);
@@ -130,16 +132,63 @@ test('finance unlock loads complete data without resetting the current order pag
 
 test('finance data from an old account is discarded after switching accounts', async () => {
   let release;
-  const store = await harness(async () => {
+  const store = await harness(async url => {
+    if (url !== '/api/finance/data') return response({});
     await new Promise(resolve => { release = resolve; });
     return response({ records: { orders: [{ id: 'private' }], receivables: [{ id: 'private-receivable' }], payables: [] } });
   });
-  const pending = store.unlockFinanceSession('unlocked', Math.floor(Date.now() / 1000) + 900);
+  await store.unlockFinanceSession('unlocked', Math.floor(Date.now() / 1000) + 900);
+  const pending = store.loadFinanceData();
   while (!release) await new Promise(resolve => setImmediate(resolve));
   store.setAuthToken('second-account');
   release(); await pending;
   assert.equal(store.state.financeRecords, null);
   assert.equal(store.state.receivables.length, 0);
+});
+
+test('changes received while finance details load are applied once over the snapshot', async () => {
+  let release;
+  const events = [
+    { entity: 'orders', id: 'already-deleted', data: { orderNumber: 'OLD' }, updatedAt: 17 },
+    { entity: 'receivables', id: 'already-deleted', data: { amount: 100 }, updatedAt: 18 },
+    { entity: 'receivables', id: 'updated', data: { amount: 25 }, updatedAt: 30 },
+    { entity: 'receivables', id: 'removed', deleted: true, updatedAt: 40 },
+    { entity: 'orders', id: 'new-order', data: { orderNumber: 'NEW' }, updatedAt: 41 },
+  ];
+  const store = await harness(async url => {
+    if (url === '/api/finance/data') {
+      await new Promise(resolve => { release = resolve; });
+      return response({ cursor: 20, records: { orders: [], customers: [], audits: [], payables: [],
+        receivables: [{ id: 'updated', amount: 4, _updatedAt: 19 }, { id: 'removed', amount: 2, _updatedAt: 20 }] } });
+    }
+    if (url.startsWith('/api/changes')) return response({ changes: events, cursor: 41 });
+    return response({ summary: {} });
+  });
+  await store.unlockFinanceSession('finance-account', Math.floor(Date.now() / 1000) + 900);
+  const load = store.loadFinanceData();
+  assert.equal(store.loadFinanceData(), load);
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  await store.pullServerState();
+  release();
+  await load;
+  assert.deepEqual(Array.from(store.state.receivables, row => [row.id, row.amount]), [['updated', 25]]);
+  assert.deepEqual(Array.from(store.state.financeRecords.orders, row => row.orderNumber), ['NEW']);
+});
+
+test('a finance snapshot does not reintroduce deletions when older changes arrive afterwards', async () => {
+  const store = await harness(async url => {
+    if (url === '/api/finance/data') return response({ cursor: 50, records: { orders: [], customers: [], audits: [], receivables: [], payables: [] } });
+    if (url.startsWith('/api/changes')) return response({ cursor: 41, changes: [
+      { entity: 'orders', id: 'deleted-order', data: { orderNumber: 'OLD' }, updatedAt: 40 },
+      { entity: 'payables', id: 'deleted-payable', data: { amount: 75 }, updatedAt: 41 },
+    ] });
+    return response({ summary: {} });
+  });
+  await store.unlockFinanceSession('finance-account', Math.floor(Date.now() / 1000) + 900);
+  await store.loadFinanceData();
+  await store.pullServerState();
+  assert.equal(store.state.payables.length, 0);
+  assert.equal(store.state.financeRecords.orders.length, 0);
 });
 
 test('expired finance data is removed without contacting the server', async () => {
@@ -476,6 +525,8 @@ test('incremental finance changes update balances without rereading the full sna
     return response({ changes, cursor: 50 });
   }, [], { refreshFn: () => { paints++; } });
   await store.unlockFinanceSession('finance-unlocked', Math.floor(Date.now() / 1000) + 900);
+  await store.loadFinanceData();
+  await new Promise(resolve => setImmediate(resolve));
   store.state.dashboardSummary = {};
   paints = 0;
   for (let i = 0; i < 3; i++) await store.pullServerState();

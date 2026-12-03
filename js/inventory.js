@@ -1,4 +1,4 @@
-import { $, money, downloadCsv, escapeHtml, formatBusinessTimestamp } from './shared.js';
+import { $, money, downloadCsv, escapeHtml, formatBusinessTimestamp } from './shared.js?v=20261203-code-improvements-4';
 
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { parseInventoryCsv } from './csv.js?v=20261015-audit-fixes-1';
@@ -156,14 +156,19 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     const query = $('inventorySearch')?.value || '';
     run(exportButton, async (token, current) => {
       const matches = new Map();
-      let page = 1, pages = 1;
-      do {
+      let cursor;
+      for (let page = 1; ; page++) {
         const args = new URLSearchParams({ page, q: query });
+        if (cursor) {
+          args.set('afterTick', cursor[0]);
+          args.set('afterId', cursor[1]);
+        }
         const data = await request('/api/inventory/export?' + args, token);
         if (!current()) return;
         for (const item of data.items) matches.set(item.id, item);
-        pages = data.pages;
-      } while (++page <= pages);
+        cursor = data.nextCursor;
+        if ('nextCursor' in data ? !cursor : page >= data.pages) break;
+      }
       const items = sortInventoryItems(matches.values());
       const rows = [['品項', '分類', '庫存', '單位', '安全庫存', '備註', '更新時間']];
       items.forEach(item => rows.push([item.material || item.name, item.category, item.stock, item.unit, item.safetyStock, item.note, item.updatedAt]));

@@ -1,4 +1,4 @@
-﻿import { $, downloadCsv, businessDateText, formatBusinessTimestamp, escapeHtml } from './shared.js';
+﻿import { $, downloadCsv, businessDateText, formatBusinessTimestamp, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
 export function parseAuditCsv(text) {
   const rows = [];

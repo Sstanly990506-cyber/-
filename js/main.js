@@ -1,7 +1,7 @@
-import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
+import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
 import { initializePresence } from './presence.js?v=20261023-collaboration-1';
-import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-code-improvements-3';
+import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-code-improvements-4';
 import {
   state,
   configureStore,
@@ -17,33 +17,41 @@ import {
   setAuthToken,
   getIntegrityReport,
   appendSystemEvent,
-} from './store.js?v=20261203-code-improvements-3';
+} from './store.js?v=20261203-code-improvements-4';
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
-import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-3';
-import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261203-code-improvements-3';
-import { renderFinance, bindFinanceEvents } from './finance.js?v=20261203-code-improvements-3';
-import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261203-code-improvements-3';
-import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261203-code-improvements-3';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-code-improvements-3';
+import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-4';
+import { unlockFinanceSession } from './store.js?v=20261203-code-improvements-4';
+import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261203-code-improvements-4';
+import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261203-code-improvements-4';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-code-improvements-4';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261203-code-improvements-3';
-import { initializeLocalAi } from './local-ai.js?v=20261203-code-improvements-3';
+const APP_BUILD = '20261203-code-improvements-4';
+import { initializeLocalAi } from './local-ai.js?v=20261203-code-improvements-4';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;
 let internalViewsMounted = true;
 let storeSyncStarted = false;
 let financeUnlockedUntil = 0;
+let financeGatePending = false;
 let activeViewId = 'loginView';
 const lazyViews = {
+  financeView: async () => {
+    const controls = [...$('financeView').querySelectorAll('button[data-finance-screen]')];
+    for (const button of controls) button.disabled = true;
+    const finance = await import('./finance.js?v=20261203-code-improvements-4');
+    finance.bindFinanceEvents(state, saveState, renderAll);
+    for (const button of controls) button.disabled = false;
+    return finance.renderFinance;
+  },
   auditView: async () => {
     const audit = await import('./audit.js?v=20261003-system-audit-1');
     audit.bindAuditEvents(state, saveState, renderAll);
     return audit.renderAudits;
   },
   opsCenterView: async () => {
-    const ops = await import('./ops-center.js?v=20261203-code-improvements-3');
+    const ops = await import('./ops-center.js?v=20261203-code-improvements-4');
     ops.bindOpsCenterEvents();
     return ops.renderOpsCenter;
   },
@@ -487,7 +495,7 @@ function renderAll() {
       renderLazyView('auditView');
       break;
     case 'financeView':
-      if (isModuleEnabled('financeView') && Date.now() < financeUnlockedUntil) renderFinance(state);
+      if (Date.now() < financeUnlockedUntil) renderLazyView('financeView');
       break;
     case 'tripsView':
       if (isModuleEnabled('tripsView')) renderTrips(state);
@@ -594,14 +602,14 @@ async function verifyFinancePassword(password) {
 }
 
 async function openFinanceGate() {
-  let refreshed = false;
+  if (financeGatePending) return;
   if (!hasViewPermission('financeView')) return alert(isModuleEnabled('financeView') ? '此帳號沒有財經模組權限。' : '財經模組目前已停用。');
   if (Date.now() >= financeUnlockedUntil) {
     const password = window.prompt('請輸入財經系統額外密碼');
     if (!password) return;
+    financeGatePending = true;
     try {
       await verifyFinancePassword(password);
-      refreshed = true;
       financeUnlockedUntil = state.financeUntil;
       appendSystemEvent('財經系統額外密碼驗證成功', 'info', { role: state.userRole || 'viewer' });
       saveState();
@@ -609,9 +617,10 @@ async function openFinanceGate() {
       appendSystemEvent('財經系統額外密碼驗證失敗', 'warning', { role: state.userRole || 'viewer' });
       saveState();
       return alert(err?.message === 'finance role required' ? '此帳號沒有財經模組權限。' : err?.message === 'invalid finance password' ? '財經系統密碼錯誤或尚未設定。' : err?.message || '財務資料讀取失敗，請稍後重試。');
+    } finally {
+      financeGatePending = false;
     }
   }
-  try { if (!refreshed) await loadFinanceData(); } catch (err) { return alert(err.message); }
   showView('financeView');
 }
 
@@ -772,7 +781,6 @@ try {
   bindCoreEvents();
   bindCustomerEvents(state, saveRecordConfirmed, renderAll);
   bindOrderEvents(state, saveState, renderAll);
-  bindFinanceEvents(state, saveState, renderAll);
   bindTripEvents(state, saveState, renderAll);
   bindInventoryEvents(state, saveRecordConfirmed, loadEntityPage);
   bindNotificationEvents(state, saveState, renderAll);

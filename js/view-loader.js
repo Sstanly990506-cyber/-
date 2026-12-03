@@ -1,11 +1,14 @@
 window.__appBootstrapped = false;
 
-const APP_ASSET_VERSION = '20261203-code-improvements-3';
+const APP_ASSET_VERSION = '20261203-code-improvements-4';
 let mount = document.getElementById('appMount');
 const apiWarmup = fetch('/api/health', { cache: 'no-store' }).catch(() => null);
 
 async function loadApplicationView() {
-  const response = await fetch(`views/app-shell.html?v=${APP_ASSET_VERSION}`, { cache: 'no-store' });
+  const [response, { initializeTheme }] = await Promise.all([
+    fetch(`views/app-shell.html?v=${APP_ASSET_VERSION}`, { cache: 'no-store' }),
+    import(`./theme.js?v=${APP_ASSET_VERSION}`),
+  ]);
   if (!response.ok) throw new Error(`無法載入畫面元件：HTTP ${response.status}`);
 
   const source = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -15,7 +18,6 @@ async function loadApplicationView() {
   const loadedShell = document.importNode(applicationMain, true);
   mount.replaceWith(loadedShell);
   mount = loadedShell;
-  const { initializeTheme } = await import(`./theme.js?v=${APP_ASSET_VERSION}`);
   initializeTheme();
   await import(`./main.js?v=${APP_ASSET_VERSION}`);
   performance.measure('sanqing:app-ready', { start: 0, end: performance.now() });

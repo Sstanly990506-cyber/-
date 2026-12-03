@@ -5,6 +5,7 @@ import threading
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from unittest.mock import patch
 
@@ -96,6 +97,33 @@ class PostgresAuditTests(unittest.TestCase):
         rows = records.list_statement_orders('甲公司', '2026-12', ['已完成'])
         self.assertEqual({row['id'] for row in rows}, {'midnight', 'literal'})
 
+    def test_finance_overview_applies_range_and_associates_receipts_without_duplicate_amounts(self):
+        from api.finance_overview import finance_overview
+
+        records.write_record_batch([
+            ('orders', 'first', {'orderNumber': 'ONE', 'status': '已完成', 'orderDate': '2026-12-02', 'totalPrice': '100.3'}),
+            ('orders', 'old', {'status': '已送出', 'orderDate': '2026-11-01', 'totalPrice': 99}),
+            ('receivables', 'linked', {'orderId': 'first', 'amount': '100.3', 'received': '0.1', 'date': '2026-12-02'}),
+            ('receivables', 'manual', {'amount': 3, 'received': '0.2', 'date': '2026-12-05'}),
+            ('payables', 'recent', {'amount': 1, 'paid': '0.1', 'date': '2026-12-07'}),
+            ('payables', 'older', {'amount': 400, 'paid': 30, 'date': '2026-11-01'}),
+        ])
+        summary = finance_overview(date(2026, 12, 1), date(2026, 12, 10), date(2026, 12, 10), 7, 14)
+        self.assertEqual(summary, {'receivable': 103.0, 'payable': 0.9, 'income': 0.3,
+                                   'expense': 0.1, 'net': 0.2, 'concerns': 2})
+
+    def test_managed_startup_requires_the_explicit_record_migration(self):
+        with storage.get_db_connection() as conn:
+            conn.execute('DELETE FROM app_record_schema_versions')
+        with patch.dict(os.environ, {'APP_REQUIRE_RECORD_SCHEMA': '1'}), patch.object(records, 'RECORD_STORAGE_READY', False):
+            with self.assertRaisesRegex(RuntimeError, 'api.migrate'):
+                records.ensure_record_storage()
+            self.assertFalse(records.RECORD_STORAGE_READY)
+            records.migrate_record_schema()
+            with patch.object(records, 'migrate_record_schema', side_effect=AssertionError('unexpected startup migration')):
+                records.ensure_record_storage()
+            self.assertTrue(records.RECORD_STORAGE_READY)
+
     def test_operations_summary_returns_only_relevant_order_details(self):
         self.save('waiting', number='OLD', orderDate='2020-01-01', status='未完成',
                   totalPrice=15.1, note='不應出現在摘要')
@@ -143,6 +171,16 @@ class PostgresAuditTests(unittest.TestCase):
         records.delete_record('orders', 'legacy-order')
         records.migrate_record_schema()
         self.assertIsNone(records.get_record('orders', 'legacy-order'))
+
+    def test_explicit_migration_mode_requires_schema_version_before_startup(self):
+        with storage.get_db_connection() as conn:
+            conn.execute('DROP TABLE app_record_schema_versions')
+        with patch.dict(os.environ, {'APP_REQUIRE_RECORD_SCHEMA': '1'}), patch.object(records, 'RECORD_STORAGE_READY', False):
+            with self.assertRaisesRegex(RuntimeError, 'api.migrate'):
+                records.ensure_record_storage()
+            records.migrate_record_schema()
+            records.ensure_record_storage()
+            self.assertTrue(records.RECORD_STORAGE_READY)
 
     def test_unrelated_writer_can_commit_while_order_validation_holds_its_entity_lock(self):
         with ThreadPoolExecutor(max_workers=1) as executor:

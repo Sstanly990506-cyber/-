@@ -1,8 +1,8 @@
-import { bindLinePush } from './line-push.js?v=20261203-code-improvements-3';
-import { readApiJson } from './api-read.js?v=20261203-code-improvements-3';
-import { $, formatTs, businessDateText, formatBusinessTimestamp, downloadCsv, escapeHtml } from './shared.js';
+import { bindLinePush } from './line-push.js?v=20261203-code-improvements-4';
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-4';
+import { $, formatTs, businessDateText, formatBusinessTimestamp, downloadCsv, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-3';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
 
 const LINE_OFFICIAL_ACCOUNT_ID = '@971smwet';
 const LINE_OFFICIAL_ACCOUNT_LINK = `https://line.me/R/ti/p/${LINE_OFFICIAL_ACCOUNT_ID}`;
@@ -14,14 +14,23 @@ let lineTaskTimer = null;
 let lineTaskPage = 1;
 let lineTaskPages = 0;
 let lineTaskRenderKey = '';
+let lineTaskCursors = new Map();
+let lineTaskNextCursor;
+const historyCursors = new WeakMap();
+
+function setCursor(params, cursor) {
+  if (!cursor) return;
+  params.set('afterTick', cursor[0]);
+  params.set('afterId', cursor[1]);
+}
 
 function renderLineTaskPager() {
   const pager = $('lineTaskPager');
   if (!pager) return;
-  pager.hidden = lineTaskPages <= 1;
-  $('lineTaskPage').textContent = `第 ${lineTaskPage} / ${lineTaskPages} 頁`;
+  pager.hidden = lineTaskPages <= 1 && lineTaskPage <= 1 && !lineTaskNextCursor;
+  $('lineTaskPage').textContent = `第 ${lineTaskPage} / ${Math.max(lineTaskPage, lineTaskPages)} 頁`;
   $('lineTaskPrevious').disabled = lineTaskPage <= 1;
-  $('lineTaskNext').disabled = lineTaskPage >= lineTaskPages;
+  $('lineTaskNext').disabled = !lineTaskNextCursor && lineTaskPage >= lineTaskPages;
 }
 
 function renderLineTasks() {
@@ -53,14 +62,18 @@ async function loadLineTaskHistory(state, details, page) {
   const current = () => token === state.authToken && details.isConnected;
   try {
     const params = new URLSearchParams({ id: details.dataset.lineTaskHistory, page });
+    const cursors = historyCursors.get(details) || new Map();
+    setCursor(params, cursors.get(page));
     const data = await readApiJson(`/api/line/task-history?${params}`, token);
     if (!current()) return;
-    const pages = Math.max(1, Number(data.pages) || 1);
+    const pages = Math.max(page, Number(data.pages) || 1);
+    cursors.set(page + 1, data.nextCursor);
+    historyCursors.set(details, cursors);
     const rows = data.items.map(item => `<li>${escapeHtml(formatBusinessTimestamp(item.resolvedAt))}｜${escapeHtml(item.resolvedBy || '員工')}｜${Number(item.count || 1)} 次詢問</li>`).join('');
     target.innerHTML = `<ul>${rows}</ul>${pages > 1 ? `<div class="filter-row">
       <button class="btn small" type="button" data-history-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一頁</button>
       <span>第 ${page} / ${pages} 頁</span>
-      <button class="btn small" type="button" data-history-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一頁</button>
+      <button class="btn small" type="button" data-history-page="${page + 1}" ${!data.nextCursor && page >= pages ? 'disabled' : ''}>下一頁</button>
     </div>` : ''}`;
     details.dataset.loaded = 'true';
   } catch (error) {
@@ -79,14 +92,17 @@ async function refreshLineTasks(state) {
     && status === ($('lineTaskFilter')?.value || 'pending');
   lineTaskLoad = (async () => {
     try {
-      const data = await readApiJson(`/api/line/tasks?page=${page}&status=${encodeURIComponent(status)}`, token);
+      const params = new URLSearchParams({ page, status });
+      setCursor(params, lineTaskCursors.get(page));
+      const data = await readApiJson(`/api/line/tasks?${params}`, token);
       if (!current()) return;
       lineTaskPages = Number(data.pages || 0);
-      if (page > Math.max(1, lineTaskPages)) {
-        lineTaskPage = Math.max(1, lineTaskPages);
+      if (page > 1 && !data.items.length) {
+        lineTaskPage = Math.min(page - 1, Math.max(1, lineTaskPages));
         lineTaskAgain = true;
         return;
       }
+      lineTaskNextCursor = data.nextCursor;
       lineTasks = data.items || [];
       renderLineTaskPager();
       const renderKey = JSON.stringify([status, page, lineTasks]);
@@ -113,6 +129,8 @@ function scheduleLineTaskRefresh(state) {
     lineTaskRenderKey = '';
     lineTaskPage = 1;
     lineTaskPages = 0;
+    lineTaskCursors = new Map();
+    lineTaskNextCursor = null;
     $('lineTaskList').textContent = '載入中…';
     renderLineTaskPager();
   }
@@ -275,10 +293,18 @@ export function bindNotificationEvents(state, saveState, renderAll) {
   };
   $('lineTaskFilter')?.addEventListener('change', () => {
     lineTaskPages = 0;
+    lineTaskCursors.clear();
+    lineTaskNextCursor = null;
     return selectPage(1);
   });
   $('lineTaskPrevious')?.addEventListener('click', () => lineTaskPage > 1 && selectPage(lineTaskPage - 1));
-  $('lineTaskNext')?.addEventListener('click', () => lineTaskPage < lineTaskPages && selectPage(lineTaskPage + 1));
+  $('lineTaskNext')?.addEventListener('click', () => {
+    if (!lineTaskNextCursor && lineTaskPage >= lineTaskPages) return;
+    const nextPage = lineTaskPage + 1;
+    lineTaskCursors.set(nextPage, lineTaskNextCursor);
+    lineTaskNextCursor = null;
+    return selectPage(nextPage);
+  });
   const taskList = $('lineTaskList');
   taskList?.addEventListener('toggle', event => {
     const details = event.target;

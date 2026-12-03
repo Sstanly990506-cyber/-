@@ -31,6 +31,7 @@ from api.service import (
     report_order_correction_payload,
     report_payload,
     finance_data_payload,
+    finance_overview_payload,
     finance_statement_orders_payload,
     restore_backup_payload,
     restore_points_payload,
@@ -50,6 +51,10 @@ def query_value(query, key, default=''):
     return value if value is not None else default
 
 
+def cursor_values(query):
+    return query_value(query, 'afterTick'), query_value(query, 'afterId')
+
+
 GET_ROUTES = {
     '/api/line/push-key': lambda token, query: (line_push_key_payload, (token,)),
     '/api/orders/draft-key': lambda token, query: (order_draft_key_payload, (token,)),
@@ -58,11 +63,13 @@ GET_ROUTES = {
     '/api/health': lambda token, query: (health_payload, ()),
     '/health': lambda token, query: (health_payload, ()),
     '/api/bootstrap': lambda token, query: (bootstrap_payload, (token,)),
-    '/api/inventory/export': lambda token, query: (inventory_export_payload, (token, query_value(query, 'q'), query_value(query, 'page', '1'))),
+    '/api/inventory/export': lambda token, query: (
+        inventory_export_payload, (token, query_value(query, 'q'), query_value(query, 'page', '1'), *cursor_values(query)),
+    ),
     '/api/trips/orders': lambda token, query: (
         trip_orders_payload,
         (token, query_value(query, 'page', '1'), query_value(query, 'q'), query_value(query, 'selected'),
-         query_value(query, 'afterTick'), query_value(query, 'afterId')),
+         *cursor_values(query)),
     ),
     '/api/operations/summary': lambda token, query: (operations_summary_payload, (token,)),
     '/api/dashboard': lambda token, query: (dashboard_payload, (token,)),
@@ -80,6 +87,9 @@ GET_ROUTES = {
         (token, query_value(query, 'customerId'), query_value(query, 'month'), query_value(query, 'includePending')),
     ),
     '/api/finance/data': lambda token, query: (finance_data_payload, (token,)),
+    '/api/finance/overview': lambda token, query: (
+        finance_overview_payload, (token, query_value(query, 'start', None), query_value(query, 'end', None)),
+    ),
     '/api/reports/summary': lambda token, query: (report_payload, (token,)),
     '/api/orders/recognize/status': lambda token, query: (
         recognize_order_status_payload,
@@ -88,10 +98,10 @@ GET_ROUTES = {
     '/api/line/status': lambda token, query: (line_status_payload, (token,)),
     '/api/line/tasks': lambda token, query: (
         line_tasks_page_payload,
-        (token, query_value(query, 'status', 'pending'), query_value(query, 'page', '1')),
+        (token, query_value(query, 'status', 'pending'), query_value(query, 'page', '1'), *cursor_values(query)),
     ),
     '/api/line/task-history': lambda token, query: (
-        line_task_history_payload, (token, query_value(query, 'id'), query_value(query, 'page', '1')),
+        line_task_history_payload, (token, query_value(query, 'id'), query_value(query, 'page', '1'), *cursor_values(query)),
     ),
 }
 

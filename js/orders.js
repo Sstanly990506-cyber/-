@@ -6,20 +6,19 @@ import {
   buildPriceRulesFromForm,
   renderPriceRules,
   renderPriceRuleCustomerMatches,
-} from './orders-price-rule-form.js?v=20261203-code-improvements-3';
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-3';
-import { createOrderDragPreview } from './orders-drag.js?v=20261016-drag-preview-1';
-import { bindOrderDeleteHold } from './orders-delete-hold.js?v=20261017-mobile-delete-1';
-import { $, getTodayText } from './shared.js?v=20261126-workflow-1';
+} from './orders-price-rule-form.js?v=20261203-code-improvements-4';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
+import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-3';
-import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js';
+import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-4';
+import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
-import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261126-workflow-1';
-import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-3';
-import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-3';
-import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-3';
+import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261203-code-improvements-4';
+import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-4';
+import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-4';
+import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-4';
 import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrderReview, selectedOrderFields, fillReviewedFields, preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
@@ -931,183 +930,23 @@ export function bindOrderEvents(state, saveState, renderAll) {
     if (!canLeaveOrderForm()) event.preventDefault();
   });
 
-  let pendingRowClick = null;
-  let pendingRowId = null;
-  let armedRow = null;
-  const cancelRowClick = () => {
-    clearTimeout(pendingRowClick);
-    armedRow?.classList.remove('is-tap-armed');
-    armedRow = null;
-    pendingRowClick = null;
-    pendingRowId = null;
-  };
-  const orderBody = $('ordersTbody');
-  function requestDeleteOrder(id) {
-    cancelRowClick();
-    const index = state.orders.findIndex(order => order.id === id);
-    if (index < 0) return;
-    const label = state.orders[index].orderNumber || '未命名工單';
-    if (!window.confirm(`確認刪除此工單「${label}」？刪除後無法復原。`)) return;
-    state.orders.splice(index, 1);
-    saveState();
-    renderAll();
-  }
-  bindOrderDeleteHold(orderBody, id => state.orders.find(order => order.id === id), requestDeleteOrder, cancelRowClick);
-  let drag = null;
-  let suppressRowClickUntil = 0;
-  let touchTap = null;
-  let suppressTouchClickUntil = 0;
-  function scheduleRowEdit(row, delay) {
-    cancelRowClick();
-    pendingRowId = row.dataset.edit;
-    armedRow = row;
-    row.classList.add('is-tap-armed');
-    pendingRowClick = setTimeout(() => {
-      const id = pendingRowId;
-      cancelRowClick();
-      openOrderForEdit(state, id);
-    }, delay);
-  }
-  function beginRowHold(event, point) {
-    const fromHandle = !!event.target.closest('button[data-drag-order]');
-    if (!fromHandle && event.target.closest('button, input, select, textarea, a')) return;
-    const row = event.target.closest('tr[data-edit]');
-    if (!row || !fromHandle && (!pendingRowClick || pendingRowId !== row.dataset.edit)) return;
-    cancelRowClick();
-    event.preventDefault();
-    drag = { row, id: row.dataset.edit, fromHandle, x: point.clientX, y: point.clientY, held: false, targetId: null, after: false };
-    drag.point = { clientX: point.clientX, clientY: point.clientY };
-    drag.timer = setTimeout(() => {
-      if (!drag) return;
-      liftRow();
-    }, 300);
-  }
-  function liftRow() {
-    if (!drag || drag.held) return;
-    clearTimeout(drag.timer);
-    drag.held = true;
-    drag.preview = createOrderDragPreview(orderBody, drag.row, { clientX: drag.x, clientY: drag.y }, (targetId, after) => {
-      if (!drag) return;
-      drag.targetId = targetId;
-      drag.after = after;
-    }, () => finishRowHold(true));
-    drag.preview.move(drag.point);
-  }
-  function moveRowHold(event, point) {
-    if (!drag) return;
-    event.preventDefault();
-    drag.point = { clientX: point.clientX, clientY: point.clientY };
-    if (Math.hypot(point.clientX - drag.x, point.clientY - drag.y) > 8) liftRow();
-    drag.preview?.move(drag.point);
-  }
-  function finishRowHold(cancelled = false) {
-    if (!drag) return;
-    // Resolve the last move before capturing the drop target for persistence.
-    if (!cancelled) drag.preview?.flush();
-    const finished = drag;
-    clearTimeout(finished.timer);
-    drag = null;
-    suppressRowClickUntil = Date.now() + 500;
-    const restoreList = () => {
+  bindOrderRowInteractions($('ordersTbody'), {
+    orderById: id => state.orders.find(order => order.id === id),
+    openOrder: id => openOrderForEdit(state, id),
+    copyOrder: id => copyOrderAsNew(state, id),
+    moveOrder,
+    renderAll,
+    removeOrder(id) {
+      const index = state.orders.findIndex(order => order.id === id);
+      if (index < 0) return;
+      state.orders.splice(index, 1);
+      saveState();
       renderAll();
-    };
-    if (!cancelled && finished.held && finished.targetId) {
-      const ordered = sortedOrders(state).filter(order => order.id !== finished.id);
-      const moved = state.orders.find(order => order.id === finished.id);
-      const index = ordered.findIndex(order => order.id === finished.targetId);
-      if (moved && index >= 0) {
-        ordered.splice(index + (finished.after ? 1 : 0), 0, moved);
-        // Send only movement intent; the server uses the latest list and never
-        // writes business fields from a stale browser snapshot.
-        moveOrder(finished.id, finished.targetId, finished.after)
-          .catch(error => window.alert(error.uncertainMove
-            ? '無法確認排序是否已儲存。請先保留其他未儲存的資料，再重新整理並核對順序。'
-            : `排序未儲存：${error.message}`));
-      }
-      finished.preview.drop(restoreList);
-    } else if (!cancelled && !finished.held) {
-      if (finished.fromHandle) restoreList();
-      else copyOrderAsNew(state, finished.id);
-    } else if (finished.preview) {
-      if (cancelled) finished.preview.cancel(restoreList);
-      else finished.preview.drop(restoreList);
-    } else {
-      restoreList();
-    }
-  }
-  orderBody?.addEventListener('touchstart', event => {
-    touchTap = null;
-    if (event.touches.length !== 1) {
-      cancelRowClick();
-      finishRowHold(true);
-      return;
-    }
-    if (event.target.closest('button, input, select, textarea, a') && !event.target.closest('button[data-drag-order]')) return;
-    const row = event.target.closest('tr[data-edit]');
-    if (!row) return;
-    const point = event.touches[0];
-    // Start the second press from the first touch release, without waiting for
-    // Safari to synthesize a click (which can be delayed or omitted).
-    beginRowHold(event, point);
-    if (!drag) {
-      cancelRowClick();
-      touchTap = { row, x: point.clientX, y: point.clientY, startedAt: Date.now() };
-    }
-  }, { passive: false });
-  document.addEventListener('touchmove', event => {
-    if (touchTap && (event.touches.length !== 1
-      || Math.hypot(event.touches[0].clientX - touchTap.x, event.touches[0].clientY - touchTap.y) > 12)) touchTap = null;
-    if (event.touches.length === 1) moveRowHold(event, event.touches[0]);
-  }, { passive: false });
-  document.addEventListener('touchend', event => {
-    if (drag) {
-      touchTap = null;
-      suppressTouchClickUntil = Date.now() + 700;
-      finishRowHold();
-      return;
-    }
-    if (!touchTap) return;
-    const tap = touchTap;
-    touchTap = null;
-    suppressTouchClickUntil = Date.now() + 700;
-    if (!event.defaultPrevented && !event.touches.length && tap.row.isConnected
-      && Date.now() - tap.startedAt < 700) scheduleRowEdit(tap.row, 500);
-  });
-  document.addEventListener('touchcancel', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
-  document.addEventListener('scroll', () => {
-    touchTap = null;
-    if (!drag) cancelRowClick();
-  }, true);
-  orderBody?.addEventListener('contextmenu', event => { if (drag) event.preventDefault(); });
-  orderBody?.addEventListener('pointerdown', event => {
-    if (event.pointerType === 'mouse' && event.button === 0) beginRowHold(event, event);
-  });
-  document.addEventListener('pointermove', event => {
-    if (event.pointerType === 'mouse') moveRowHold(event, event);
-  });
-  document.addEventListener('pointerup', event => {
-    if (event.pointerType === 'mouse') finishRowHold();
-  });
-  document.addEventListener('pointercancel', event => {
-    if (event.pointerType === 'mouse') finishRowHold(true);
-  });
-  window.addEventListener('blur', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
-  window.addEventListener('resize', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
-  $('ordersTbody')?.addEventListener('click', (e) => {
-    if (Date.now() < suppressRowClickUntil) return;
-    if (e.target.closest('button')) cancelRowClick();
-    const deleteBtn = e.target.closest('button[data-delete-order]');
-    if (deleteBtn) {
-      requestDeleteOrder(deleteBtn.dataset.deleteOrder);
-      return;
-    }
-    const quickBtn = e.target.closest('button[data-quick-status]');
-    if (quickBtn) {
-      const order = state.orders.find((o) => o.id === quickBtn.dataset.id);
-      if (!order) return;
-      if (order.status === '已送出') return;
+    },
+    quickStatus(quickBtn) {
+      const order = state.orders.find(row => row.id === quickBtn.dataset.id);
+      if (!order || order.status === '已送出') return;
       const shouldPrint = quickBtn.dataset.quickStatus === '已完成' && order.status !== '已完成';
-      const before = order.status;
       order.status = quickBtn.dataset.quickStatus;
       order.updatedAt = new Date().toISOString();
       syncOrderToReceivables(order);
@@ -1115,22 +954,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
       saveState();
       renderAll();
       if (shouldPrint) openOrderExportWindowFromModule(order);
-      return;
-    }
-
-    if (e.target.closest('button, input, select, textarea, a')) return;
-    if (Date.now() < suppressTouchClickUntil) return;
-    const row = e.target.closest('tr[data-edit]');
-    if (!row) return;
-    const orderId = row.dataset.edit;
-    if (pendingRowClick && pendingRowId === orderId) {
-      cancelRowClick();
-      e.preventDefault();
-      copyOrderAsNew(state, orderId);
-      return;
-    }
-    cancelRowClick();
-    scheduleRowEdit(row, 350);
+    },
   });
 
   $('clearOrderBtn')?.addEventListener('click', () => { clearOrderForm(); updateTaiInchPreview(); updateOrderSmartHint(state); });

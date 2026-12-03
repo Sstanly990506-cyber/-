@@ -14,15 +14,19 @@ from order_save_browser_smoke import PASSWORD, ROOT, wait_for_server
 
 def populate(directory):
     orders = {
-        'a': dict(id='a', orderNumber='ABC01', billingCustomer='甲公司', totalPrice=100),
+        'a': dict(id='a', orderNumber='ABC01', billingCustomer='甲公司', billingCustomerId='customer-a', totalPrice=100),
         'b': dict(id='b', orderNumber='ABC02', billingCustomer='乙公司', totalPrice=800),
+        'same-name': dict(id='same-name', orderNumber='ABC03', billingCustomer='甲公司', billingCustomerId='other-customer', totalPrice=25),
+        'legacy': dict(id='legacy', orderNumber='ABC04', billingCustomer='甲公司', totalPrice=50),
     }
     snapshot = {
         rid: {'data': {**order, 'status': '已完成', 'orderDate': '2026-11-15'},
               'updatedAt': 1000, 'deleted': False}
         for rid, order in orders.items()
     }
-    (directory / 'records.json').write_text(json.dumps({'orders': snapshot}), encoding='utf-8')
+    customers = {rid: {'data': {'id': rid, 'name': '甲公司', 'taxId': tax_id}, 'updatedAt': 900, 'deleted': False}
+                 for rid, tax_id in [('customer-a', '12345678'), ('other-customer', '87654321')]}
+    (directory / 'records.json').write_text(json.dumps({'orders': snapshot, 'customers': customers}), encoding='utf-8')
 
 
 def verify(page, base):
@@ -31,9 +35,20 @@ def verify(page, base):
     page.locator('#username').fill('admin')
     page.locator('#password').fill(PASSWORD)
     page.locator('#loginForm button[type=submit]').click()
-    page.locator('[data-target="financeView"]').click()
+    detail_reads = []
+    page.on('request', lambda request: detail_reads.append(request.url) if request.url.endswith('/api/finance/data') else None)
+    with page.expect_response(lambda response: '/api/finance/overview?' in response.url) as overview:
+        page.locator('[data-target="financeView"]').click()
+    assert overview.value.ok
+    assert set(overview.value.json()) == {'ok', 'summary'}
     finance = page.locator('#financeView')
-    finance.locator('[data-finance-screen="entry"]').first.click()
+    expect(page.locator('#kpiIncome')).to_have_text('0')
+    finance.locator('[data-finance-screen="billing"]').first.click()
+    expect(page.locator('#financeBillingScreen')).to_be_visible()
+    assert detail_reads == []
+    with page.expect_response(lambda response: response.url.endswith('/api/finance/data')) as details:
+        finance.locator('[data-finance-screen="entry"]').first.click()
+    assert details.value.ok and len(detail_reads) == 1
     number = page.locator('#recvOrderNumber')
     number.fill('ABC0')
     expect(page.locator('#recvAmount')).to_have_value('')
@@ -49,14 +64,19 @@ def verify(page, base):
     assert (entry['orderNumber'], entry['customer'], entry['amount']) == ('ABC01', '甲公司', 100)
 
     finance.locator('[data-finance-screen="workspace"]').first.click()
+    expect(page.locator('[data-invoice-order-id="legacy"]')).to_be_disabled()
     page.locator('[data-invoice-order-id="a"]').check()
+    expect(page.locator('#invoiceBuyerTaxId')).to_have_value('12345678')
     expect(page.locator('[data-invoice-order-id="b"]')).to_be_disabled()
+    expect(page.locator('[data-invoice-order-id="same-name"]')).to_be_disabled()
     page.locator('#invoiceSelectAllBtn').click()
     expect(page.locator('#invoiceSelectSummary')).to_contain_text('已選 1 筆')
     with page.expect_popup() as popup:
         page.locator('#exportInvoiceBtn').click()
     expect(popup.value.locator('body')).to_contain_text('ABC01')
     expect(popup.value.locator('body')).not_to_contain_text('ABC02')
+    expect(popup.value.locator('body')).not_to_contain_text('ABC03')
+    expect(popup.value.locator('body')).not_to_contain_text('ABC04')
     popup.value.close()
 
     finance.locator('[data-finance-screen="concerns"]').first.click()
@@ -103,7 +123,7 @@ def main():
                     browser.close()
             finally:
                 server.terminate()
-    print('Receivable selection, single-company invoice, and LINE retry after reload: OK')
+    print('Finance summary and deferred details, receivable and invoice selection, and LINE retry after reload: OK')
 
 
 if __name__ == '__main__':

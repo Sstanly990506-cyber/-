@@ -69,19 +69,6 @@ test('dragging and removed rows never open delete; cancelling the menu keeps the
   assert.equal(h.deletes.length, 0);
 });
 
-test('confirmation cancellation preserves data; confirmation deletes only the selected order', () => {
-  const source = fs.readFileSync(new URL('../js/orders.js', import.meta.url), 'utf8');
-  const start = source.indexOf('  function requestDeleteOrder(');
-  const end = source.indexOf('\n  bindOrderDeleteHold(', start);
-  let confirmed = false, saves = 0, renders = 0;
-  const state = { orders: [{ id: 'A', orderNumber: 'A' }, { id: 'B', orderNumber: 'B' }] };
-  const context = { state, cancelRowClick() {}, window: { confirm: () => confirmed }, saveState: () => saves++, renderAll: () => renders++ };
-  vm.runInNewContext(source.slice(start, end), context);
-  context.requestDeleteOrder('A'); assert.equal(state.orders.length, 2); assert.equal(saves, 0);
-  confirmed = true; context.requestDeleteOrder('A');
-  assert.deepEqual(state.orders.map(o => o.id), ['B']); assert.equal(saves, 1); assert.equal(renders, 1);
-});
-
 test('mobile hold survives pointer cancellation and small finger drift', () => {
   const h = harness();
   const point = { identifier: 7, clientX: 10, clientY: 10 };

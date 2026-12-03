@@ -30,3 +30,25 @@ export function subtractMoney(left, right) {
   const result = combine(decimalParts(left), decimalParts(right), -1n);
   return Number(`${result.digits}e${-result.places}`);
 }
+
+// Price quantities are nonnegative. Keep the ratio exact up to the final
+// half-up rounding so the displayed quote uses the same rule as the API.
+export function roundedPrice(factors, divisors = []) {
+  let numerator = 1n;
+  let denominator = 1n;
+  let places = 0;
+  for (const factor of factors) {
+    const part = decimalParts(factor);
+    numerator *= part.digits;
+    places += part.places;
+  }
+  for (const divisor of divisors) {
+    const part = decimalParts(divisor);
+    denominator *= part.digits;
+    places -= part.places;
+  }
+  if (places >= 0) denominator *= 10n ** BigInt(places);
+  else numerator *= 10n ** BigInt(-places);
+  const value = Number((2n * numerator + denominator) / (2n * denominator));
+  return Number.isSafeInteger(value) ? value : null;
+}

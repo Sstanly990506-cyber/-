@@ -1,5 +1,5 @@
-import { decimalParts, roundInteger } from './money.js?v=20261203-code-improvements-3';
-import { businessDateText, escapeHtml } from './shared.js';
+import { decimalParts, roundInteger } from './money.js?v=20261203-code-improvements-4';
+import { businessDateText, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
 const number = value => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 const key = value => String(value || '').trim().toLocaleLowerCase();
@@ -17,13 +17,22 @@ function statementAmounts(rows, taxRate) {
 
 export async function fetchStatementRecords(entity, token, query = '', request = fetch) {
   const rows = new Map();
-  let pages = 1;
-  for (let page = 1; page <= pages; page++) {
-    const response = await request(`/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+  let cursor;
+  for (let page = 1; ; page++) {
+    const params = new URLSearchParams({ page, pageSize: 100, q: query });
+    if (cursor) {
+      params.set('afterTick', cursor[0]);
+      params.set('afterId', cursor[1]);
+    }
+    const response = await request(`/api/data/${entity}?${params}`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+      ...(typeof AbortSignal !== 'undefined' ? { signal: AbortSignal.timeout(20000) } : {}),
+    });
     if (!response.ok) throw new Error(`月帳單資料讀取失敗（HTTP ${response.status}），請重新登入或稍後再試。`);
     const data = await response.json();
-    pages = Math.max(1, Number(data.pages) || 1);
     for (const row of data.items || []) rows.set(row.id, row);
+    cursor = data.nextCursor;
+    if ('nextCursor' in data ? !cursor : page >= (Number(data.pages) || 1)) break;
   }
   return [...rows.values()];
 }

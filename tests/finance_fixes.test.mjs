@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String, Date });
 const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8'), { context });
-const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml', 'readApiJson'];
+const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml', 'readApiJson', 'loadFinanceData', 'loadFinanceOverview'];
 const imports = new vm.SyntheticModule(exports, function () {
   for (const name of exports) this.setExport(name, name === 'isRecordDirty' ? row => false : () => {});
 }, { context });
@@ -49,6 +49,12 @@ test('invoice selection agrees with completed and sent status labels', () => {
 test('a stale loaded order does not overwrite a newer complete report record', () => {
   const data = { ...state, orders: [{ ...orders[0], totalPrice: 1, _updatedAt: 1 }] };
   assert.equal(reportState(data).orders[0].totalPrice, 100);
+});
+
+test('a visible order deleted before the finance snapshot is omitted from finance', () => {
+  const staleOrder = { id: 'deleted-order', _updatedAt: 5 };
+  const data = { ...state, orders: [staleOrder], financeSnapshotCursor: 10 };
+  assert.equal(reportState(data).orders.some(order => order.id === staleOrder.id), false);
 });
 
 test('deleting an account payable does not resurrect it from the report snapshot', () => {

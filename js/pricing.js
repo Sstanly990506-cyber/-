@@ -1,3 +1,5 @@
+import { roundedPrice } from './money.js?v=20261203-code-improvements-4';
+
 export const PRICING_TIERS = ['BIG', 'REGULAR', 'SMALL'];
 export const REAM_TIERS = ['BIG', 'REGULAR'];
 export const COATING_TYPES = ['PVA', 'PVB', 'WEAR', 'PRESS'];
@@ -20,12 +22,11 @@ export const DEFAULT_PRICING_RULES = {
 
 export function toTaiInch(value, unit = 'mm') {
   const num = Number(value || 0);
-  if (!num) return 0;
+  if (!Number.isFinite(num) || num <= 0) return 0;
   const normalizedUnit = String(unit || 'mm').trim().toLowerCase();
+  if (['tai-inch', 'tai-cun', '台吋', '台寸'].includes(normalizedUnit)) return num;
   const mm = normalizedUnit === 'cm' ? num * 10
-    : ['inch', 'in', '英吋'].includes(normalizedUnit) ? num * 25.4
-      : ['tai-inch', 'tai-cun', '台吋', '台寸'].includes(normalizedUnit) ? num * 30.3
-        : num;
+    : ['inch', 'in', '英吋'].includes(normalizedUnit) ? num * 25.4 : num;
   return mm / 30.3;
 }
 
@@ -265,26 +266,32 @@ export function calculateOrderQuote(state, order = {}) {
   const height = toTaiInch(order.sizeLength, order.sizeUnit);
   const quantity = Number(order.sheetCount || 0);
   const coatingType = coatingTypeCode(order.glossType);
-  if (!width || !height || !quantity || !coatingType) return null;
+  if (!width || !height || !Number.isFinite(quantity) || quantity <= 0 || !coatingType) return null;
 
   const settings = normalizePricingRules(state.settings?.moduleInternals?.orders?.pricingRules);
   const tier = normalizePricingTier(order.machineType || classifyOrderPricingTier(state, order));
   const customerRule = findCustomerPriceRule(state, { ...order, machineType: tier });
   if (customerRule && customerRule.pricingMode !== 'formula') {
-    const finalPrice = Math.round(quantity * Number(customerRule.unitPrice || 0));
-    return { unitPrice: Number(customerRule.unitPrice || 0), calculatedPrice: finalPrice, finalPrice, minimumApplied: false, source: 'legacy-customer', customerRule, pricingTier: tier, pricingMode: 'sheet' };
+    const oldPrice = Number(customerRule.unitPrice || 0);
+    const unitPrice = Number.isFinite(oldPrice) ? Math.max(0, oldPrice) : 0;
+    const finalPrice = roundedPrice([quantity, unitPrice]);
+    if (finalPrice === null) return null;
+    return { unitPrice, calculatedPrice: finalPrice, finalPrice, minimumApplied: false, source: 'legacy-customer', customerRule, pricingTier: tier, pricingMode: 'sheet' };
   }
 
   const unitPrice = positive(customerRule?.unitPrice, settings.tierPrices[tier]?.[coatingType] || settings.tierPrices.BIG[coatingType]);
   const pricingMode = tier === 'SMALL' ? 'sheet' : 'ream';
   const calculatedPrice = pricingMode === 'sheet'
-    ? Math.round(quantity * unitPrice)
-    : Math.round((width * height * quantity * unitPrice) / (settings.divisor * 100));
+    ? roundedPrice([quantity, unitPrice])
+    : roundedPrice([width, height, quantity, unitPrice], [settings.divisor, 100]);
   const minimum = settings.minimumCharges[tier] || 0;
+  const minimumAmount = roundedPrice([minimum]);
+  const roundedUnit = roundedPrice([unitPrice, 100]);
+  if ([calculatedPrice, minimumAmount, roundedUnit].includes(null)) return null;
   return {
-    unitPrice: Math.round(unitPrice * 100) / 100,
+    unitPrice: roundedUnit / 100,
     calculatedPrice,
-    finalPrice: Math.max(calculatedPrice, Math.round(minimum)),
+    finalPrice: Math.max(calculatedPrice, minimumAmount),
     minimumApplied: calculatedPrice < minimum,
     source: customerRule ? 'customer-formula' : 'default-formula',
     customerRule,
@@ -296,6 +303,6 @@ export function calculateOrderQuote(state, order = {}) {
 export function estimateOrderPriceFromRule(rule, sheetCount) {
   const count = Number(sheetCount || 0);
   const unitPrice = Number(rule?.unitPrice || 0);
-  if (!rule || !count || !unitPrice) return 0;
-  return Math.round(count * unitPrice);
+  if (!rule || !Number.isFinite(count) || count <= 0 || !Number.isFinite(unitPrice) || unitPrice <= 0) return 0;
+  return roundedPrice([count, unitPrice]) ?? 0;
 }

@@ -18,7 +18,7 @@ async function harness(fetch) {
   elements.set('lineTaskNext', nextPage);
   const timers = new Map(), alerts = []; let next = 0;
   const state = { authToken: 'A', user: '員工甲', systemEvents: [] };
-  const context = vm.createContext({ fetch, console, AbortSignal, alert: message => alerts.push(message),
+  const context = vm.createContext({ fetch, console, AbortSignal, URLSearchParams, alert: message => alerts.push(message),
     setTimeout: fn => { timers.set(++next, fn); return next; }, clearTimeout: id => timers.delete(id),
     location: { origin: 'https://example.com' } });
   const shared = new vm.SyntheticModule(['bindLinePush','readCustomerDirectory','$', 'formatTs', 'businessDateText', 'formatBusinessTimestamp', 'downloadCsv', 'escapeHtml'], function () {

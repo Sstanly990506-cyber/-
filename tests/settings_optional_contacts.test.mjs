@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 async function modules() {
   const context = vm.createContext({
+    URLSearchParams, AbortSignal,
     document: { documentElement: { style: { setProperty() {} } }, body: { dataset: {} } },
   });
   const shared = new vm.SourceTextModule(fs.readFileSync(new URL('../js/shared.js', import.meta.url), 'utf8'), { context });
