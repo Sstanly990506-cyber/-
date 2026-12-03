@@ -2,16 +2,15 @@
 import re
 import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
-from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, list_statement_orders, upsert_record
-from api import backup_service, storage
+from datetime import datetime, timedelta, timezone
+from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
+from api import backup_service, finance_service, storage
 from api.errors import ApiError
 from api._common import unexpected_error_response
-from api.business_dates import TAIPEI, business_day
-from api.finance_overview import finance_overview
+from api.business_dates import TAIPEI
 from api.finance_amounts import outstanding_balance
 from api.operations_summary import summarize_operations
-from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entities, snapshot_entity
+from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entity
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image, relevant_order_corrections
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
@@ -588,40 +587,18 @@ def report_payload(token):
 
 
 def finance_overview_payload(token, start=None, end=None):
-    account = require_account(token)
-    require_finance(account)
-    today = datetime.now(TAIPEI).date()
-    start_date = today.replace(day=1) if start is None else (business_day(start) if start else date.min)
-    end_date = today if end is None else (business_day(end) if end else date.max)
-    if not start_date or not end_date or start_date > end_date:
-        raise ApiError('報表日期區間無效。', 400)
-    settings = read_state().get('settings') or {}
-    summary = finance_overview(start_date, end_date, today,
-                               _number(settings.get('receivableOverdueDays')) or 30,
-                               _number(settings.get('payableWarningDays')) or 14)
-    return {'ok': True, 'summary': summary}
+    require_finance(require_account(token))
+    return finance_service.overview_payload(start, end)
 
 
 def finance_data_payload(token):
-    account = require_account(token)
-    require_finance(account)
-    entities = ('orders', 'customers', 'receivables', 'payables', 'audits')
-    rows, cursor = snapshot_entities(entities, with_cursor=True)
-    return {'ok': True, 'records': rows, 'cursor': cursor}
+    require_finance(require_account(token))
+    return finance_service.details_payload()
+
 
 def finance_statement_orders_payload(token, customer_id, month, include_pending):
-    account = require_account(token)
-    require_finance(account)
-    if not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
-        raise ApiError('請選擇正確的帳單月份。', 400)
-    customer = get_record('customers', customer_id)
-    name = str((customer or {}).get('name') or '').strip()
-    if not name:
-        raise ApiError('找不到帳單客戶。', 404)
-    statuses = ['已完成', '已送出']
-    if include_pending == '1':
-        statuses.extend(['未完成', '進行中'])
-    return {'ok': True, 'items': list_statement_orders(name, month, statuses, customer_id)}
+    require_finance(require_account(token))
+    return finance_service.statement_payload(customer_id, month, include_pending)
 
 
 def line_status_payload(token):

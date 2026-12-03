@@ -1092,6 +1092,8 @@ async function pullServerChanges() {
   try {
     const data = await jsonRequest(`/api/changes?since=${changeCursor}&limit=5000`, { headers: headers() });
     if (version !== sessionVersion) return;
+    const timing = globalThis.performance;
+    const mergeStart = timing?.now();
     const loadedRows = new Map();
     const changedKeys = new Set();
     for (const change of data.changes || []) {
@@ -1124,11 +1126,17 @@ async function pullServerChanges() {
     }
     if (version !== sessionVersion) return;
     if (data.changes?.length) {
+      timing?.measure?.('sanqing:sync-merge', { start: mergeStart, end: timing.now(), detail: { records: data.changes.length } });
       const entities = new Set(data.changes.map(change => change.entity));
       if (data.changes.some(change => change.entity === 'events' && (change.deleted || change.data?.kind === 'line_task'))) {
         state.lineTaskRevision++;
       }
+      const renderStart = timing?.now();
       refresh(new Set([...entities].map(entity => REVERSE_ENTITY[entity] || entity)));
+      timing?.measure?.('sanqing:sync-render', { start: renderStart, end: timing.now(), detail: { records: data.changes.length } });
+      for (const name of ['sanqing:sync-merge', 'sanqing:sync-render']) {
+        if (timing?.getEntriesByName?.(name).length >= 50) timing.clearMeasures(name);
+      }
     }
     const inventoryPage = state.pagination.inventoryItems;
     if (inventoryPage?.summary && changedKeys.has('inventoryItems')) {

@@ -8,6 +8,7 @@ import {
   renderPriceRuleCustomerMatches,
 } from './orders-price-rule-form.js?v=20261203-code-improvements-4';
 import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { buildOrderFromForm as readOrderForm, fillOrderForm } from './order-form.js';
 import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
 import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
@@ -31,6 +32,12 @@ function closeOrderReview() {
     panel.hidden = true;
     panel.querySelector('[data-order-review-fields]').replaceChildren();
   }
+}
+
+function buildOrderFromForm(state) {
+  return readOrderForm(state, {
+    machineType: getSelectedPricingTier(state), defaultStatus: getEnabledOrderStatuses(state)[0],
+  });
 }
 
 function currentOrderFields(state) {
@@ -275,37 +282,6 @@ function updateOrderSmartHint(state) {
   }
 }
 
-function buildOrderFromForm(state) {
-  const sheetCount = Number($('sheetCount').value || 0);
-  const billingCustomer = $('billingCustomerInput')?.value.trim() || '';
-  const order = {
-    orderNumber: $('orderNumber').value.trim(),
-    itemName: $('orderItemName').value.trim(),
-    orderDate: $('orderDate').value,
-    billingCustomer,
-    upstream: $('upstreamInput')?.value.trim() || '',
-    downstream: $('downstreamInput').value.trim(),
-    address: $('orderAddress').value.trim(),
-    sheetCount,
-    sheetCountText: $('sheetCountText').value.trim() || (sheetCount ? String(sheetCount) : ''),
-    sizeNotation: $('sizeNotation').value.trim(),
-    sizeLength: Number($('sizeLength').value || 0),
-    sizeWidth: Number($('sizeWidth').value || 0),
-    sizeUnit: $('sizeUnit').value || 'mm',
-    machineType: getSelectedPricingTier(state),
-    glossType: $('glossType').value || '',
-    actualCost: $('actualCost').value === '' ? null : Number($('actualCost').value),
-    totalPrice: Number($('totalPrice').value || 0),
-    status: $('orderStatus').value || getEnabledOrderStatuses(state)[0],
-  };
-  const quote = calculateOrderQuote(state, order);
-  const enteredPrice = $('orderUnitPrice').value;
-  const existing = state.orders.find(row => row.id === $('orderId').value);
-  order.unitPrice = enteredPrice !== '' ? Number(enteredPrice) : existing ? null : quote?.unitPrice ?? null;
-  order.pricingMode = existing?.pricingMode || quote?.pricingMode || (order.machineType === 'SMALL' ? 'sheet' : 'ream');
-  return order;
-}
-
 export function renderOrderScreen(state) {
   const listScreen = $('ordersListScreen');
   const formScreen = $('ordersFormScreen');
@@ -516,26 +492,7 @@ export function openOrderForEdit(state, orderId) {
   delete $('orderForm').dataset.pendingVersion;
   $('orderForm').dataset.expectedVersion = String(Number(order._updatedAt) || 0);
   updateOrderSaveStatus();
-  $('orderId').value = order.id;
-  $('orderNumber').value = order.orderNumber || '';
-  $('orderItemName').value = order.itemName || '';
-  $('orderUnitPrice').value = order.unitPrice ?? '';
-  $('orderDate').value = order.orderDate || '';
-  $('billingCustomerInput').value = order.billingCustomer || order.upstream || '';
-  $('upstreamInput').value = order.upstream || '';
-  $('downstreamInput').value = order.downstream || '';
-  $('orderAddress').value = order.address || '';
-  $('sheetCountText').value = order.sheetCountText || (order.sheetCount ? String(order.sheetCount) : '');
-  $('sheetCount').value = order.sheetCount || '';
-  $('sizeNotation').value = order.sizeNotation || '';
-  $('sizeLength').value = order.sizeLength || '';
-  $('sizeWidth').value = order.sizeWidth || '';
-  $('sizeUnit').value = order.sizeUnit || 'tai-inch';
-  $('machineType').value = order.machineType || 'BIG';
-  $('glossType').value = order.glossType || '';
-  $('totalPrice').value = order.totalPrice || '';
-  $('actualCost').value = order.actualCost ?? '';
-  $('orderStatus').value = order.status || '未完成';
+  fillOrderForm(order);
   state.orderScreen = 'form';
   renderOrderScreen(state);
   updateOrderSmartHint(state);

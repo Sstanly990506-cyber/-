@@ -43,7 +43,7 @@ class SessionTests(unittest.TestCase):
         with patch('api.service.list_records',return_value={'items':[row]}):
             self.assertEqual(service.list_entity_payload(unlocked['token'],'orders')['items'][0]['totalPrice'],123)
         with self.assertRaises(service.ApiError):service.upsert_entity_payload(unlocked['token'],'orders','o1',row)
-        with patch('api.service.snapshot_entities', return_value=({'orders': [row]}, 1)):
+        with patch('api.finance_service.snapshot_entities', return_value=({'orders': [row]}, 1)):
             self.assertEqual(len(service.finance_data_payload(unlocked['token'])['records']['orders']),1)
         with patch('api.storage.time.time',return_value=unlocked['financeUntil']+1):
             with self.assertRaises(service.ApiError):service.finance_data_payload(unlocked['token'])
