@@ -96,6 +96,29 @@ class PostgresAuditTests(unittest.TestCase):
         rows = records.list_statement_orders('甲公司', '2026-12', ['已完成'])
         self.assertEqual({row['id'] for row in rows}, {'midnight', 'literal'})
 
+    def test_operations_summary_returns_only_relevant_order_details(self):
+        self.save('waiting', number='OLD', orderDate='2020-01-01', status='未完成',
+                  totalPrice=15.1, note='不應出現在摘要')
+        self.save('missing', number='MISSING', status='未完成', totalPrice=0.2)
+        self.save('finished', number='DONE')
+        with patch.object(service, '_all_records', side_effect=AssertionError('full order scan')):
+            summary = service.operations_summary_payload('fixture')
+        self.assertEqual((summary['total'], summary['pending'], summary['completedToday']), (3, 2, 1))
+        self.assertEqual(summary['waitingRevenue'], 15.3)
+        self.assertEqual([row['id'] for row in summary['delayed']], ['waiting'])
+        self.assertNotIn('note', summary['delayed'][0])
+
+    def test_order_save_does_not_read_unrelated_receivables(self):
+        self.save('original')
+        old = records.get_record('orders', 'original')
+        records.upsert_record('receivables', 'other', {'source': 'auto-order', 'orderId': 'someone-else',
+                                                       'orderNumber': 'WO-1', 'received': 99})
+        with patch.object(service, '_all_records', side_effect=AssertionError('full receivable scan')):
+            self.save('original', number='WO-2', _expectedVersion=old['_updatedAt'])
+        saved = records.get_record('receivables', 'auto-order-original')
+        self.assertEqual(saved['orderNumber'], 'WO-2')
+        self.assertEqual(records.get_record('receivables', 'other')['received'], 99)
+
     def test_legacy_customer_links_leave_ambiguous_names_for_review(self):
         from api.migrate import migrate_customer_links
         records.upsert_record('customers', 'one', {'name': '甲公司'})

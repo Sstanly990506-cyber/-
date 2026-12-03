@@ -97,7 +97,7 @@ export function updatePriceRuleFormulaPreview(state) {
 export function buildPriceRulesFromForm() {
   const customer = $('priceRuleCustomer')?.value.trim() || '';
   const note = $('priceRuleNote')?.value.trim() || '';
-  const updatedAt = new Date().toLocaleString();
+  const updatedAt = new Date().toISOString();
   const tierBounds = {};
   document.querySelectorAll('#priceRuleBounds input[data-price-bound-tier][data-price-bound-edge]').forEach((input) => {
     const tier = input.dataset.priceBoundTier;

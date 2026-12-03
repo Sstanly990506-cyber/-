@@ -1,4 +1,4 @@
-import { $, money, downloadCsv, escapeHtml } from './shared.js';
+import { $, money, downloadCsv, escapeHtml, formatBusinessTimestamp } from './shared.js';
 
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { parseInventoryCsv } from './csv.js?v=20261015-audit-fixes-1';
@@ -12,7 +12,7 @@ function buildItem(state) {
     unit: $('inventoryUnit').value.trim() || 'kg',
     safetyStock: Number($('inventorySafetyStock').value || state.settings?.inventoryLowStockDefault || 100),
     note: $('inventoryNote').value.trim(),
-    updatedAt: new Date().toLocaleString(),
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -67,7 +67,7 @@ export function renderInventory(state) {
       <td>${money(item.safetyStock)} ${escapeHtml(item.unit || '')}</td>
       <td><span class="tag ${danger ? 'danger' : low ? 'warn' : ''}">${danger ? '危險' : low ? '偏低' : '正常'}</span></td>
       <td>${escapeHtml(item.note || '-')}</td>
-      <td>${escapeHtml(item.updatedAt || '-')}</td>
+      <td>${escapeHtml(formatBusinessTimestamp(item.updatedAt) || '-')}</td>
       <td><button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button></td>
     </tr>`;
   }).join('');

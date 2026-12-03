@@ -55,7 +55,7 @@ function findCustomer(customers, keyword) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-export async function loadTripOrders(state, page = 1) {
+export async function loadTripOrders(state, page = 1, cursor = null) {
   if (!state.authToken) return;
   const token = state.authToken;
   const request = ++tripListRequest;
@@ -64,6 +64,10 @@ export async function loadTripOrders(state, page = 1) {
   const query = new URLSearchParams({
     page, q: $('tripOrderSearch')?.value.trim() || '', selected: [...selectedOrders.keys()].join(','),
   });
+  if (cursor) {
+    query.set('afterTick', cursor[0]);
+    query.set('afterId', cursor[1]);
+  }
   try {
     const response = await fetch(`/api/trips/orders?${query}`, {
       headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
@@ -71,7 +75,9 @@ export async function loadTripOrders(state, page = 1) {
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || '讀取失敗');
     if (token !== state.authToken || request !== tripListRequest) return;
-    tripPool = data;
+    const pageCursors = page === 1 || tripPool.query !== query.get('q') ? {} : { ...tripPool.pageCursors };
+    pageCursors[page] = cursor;
+    tripPool = { ...data, pageCursors, query: query.get('q') };
     // Selection belongs to this trip, even when a selected row is on another page.
     for (const row of [...data.items, ...data.selected]) {
       if (selectedOrders.has(row.id)) selectedOrders.set(row.id, row);
@@ -125,7 +131,7 @@ function renderOrdersPool(state) {
   const prev = $('tripOrdersPrev');
   const next = $('tripOrdersNext');
   if (prev) prev.disabled = tripPool.page <= 1;
-  if (next) next.disabled = tripPool.page >= tripPool.pages;
+  if (next) next.disabled = !tripPool.nextCursor && tripPool.page >= tripPool.pages;
   if (!orders.length) {
     body.innerHTML = '<tr><td colspan="6">目前沒有尚未送出的工單</td></tr>';
     return;
@@ -295,7 +301,7 @@ async function executeSelectedOrders(state, renderAllApp) {
     if (token !== state.authToken) return;
     if (response.status === 409) {
       invalidateRoute();
-      await loadTripOrders(state, tripPool.page);
+      await loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
     }
     if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
 
@@ -314,7 +320,7 @@ async function executeSelectedOrders(state, renderAllApp) {
     manualRouteConfirmed = false;
     plannedSignature = null;
     renderAllApp();
-    void loadTripOrders(state, tripPool.page);
+    void loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
     alert(`車趟已執行，${data.updated} 筆工單已改成「已送出」。`);
   } catch (error) {
     if (token === state.authToken) alert(`未能完成車趟：${error.message}。請核對待配送清單後再試。`);
@@ -354,8 +360,8 @@ export function bindTripEvents(state, _saveState, renderAllApp) {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => loadTripOrders(state), 250);
   });
-  $('tripOrdersPrev')?.addEventListener('click', () => loadTripOrders(state, tripPool.page - 1));
-  $('tripOrdersNext')?.addEventListener('click', () => loadTripOrders(state, tripPool.page + 1));
+  $('tripOrdersPrev')?.addEventListener('click', () => loadTripOrders(state, tripPool.page - 1, tripPool.pageCursors?.[tripPool.page - 1]));
+  $('tripOrdersNext')?.addEventListener('click', () => loadTripOrders(state, tripPool.page + 1, tripPool.nextCursor));
   const customerName = $('tripCustomerName');
   const customerAddress = $('tripCustomerAddress');
   const lookupCustomer = () => {

@@ -6,9 +6,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, list_statement_orders, restore_records, upsert_record
 from api import backup_archive, storage
-from api.business_dates import TAIPEI, business_day
+from api.business_dates import TAIPEI
 from api.finance_amounts import outstanding_balance
-from api.records import customer_ids_by_name, ensure_record_storage, snapshot_entities, snapshot_entity, validate_backup_records
+from api.operations_summary import summarize_operations
+from api.records import customer_ids_by_name, ensure_record_storage, orders_by_number, related_receivables, snapshot_entities, snapshot_entity, validate_backup_records
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image, relevant_order_corrections
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
@@ -370,12 +371,15 @@ def inventory_import_payload(token, payload):
 def order_receivable_changes(order, record_id, previous=None, receivables=None, orders=None):
     key=str(order.get('orderNumber') or '').strip() or f'ORDER-{record_id}'
     old_key=str((previous or {}).get('orderNumber') or '').strip() or key
-    rows=[row for row in (receivables if receivables is not None else _all_records('receivables')) if row.get('source')=='auto-order']
+    if receivables is None:
+        receivables = _related_receivables([record_id], {key, old_key})
+    rows=[row for row in receivables if row.get('source')=='auto-order']
     existing=next((row for row in rows if row.get('orderId')==record_id),None)
     if not existing:
         legacy=[row for row in rows if not row.get('orderId') and str(row.get('orderNumber') or '').strip() in {key,old_key}]
         if legacy:
-            others=[row for row in (orders if orders is not None else _all_records('orders')) if row.get('id')!=record_id and str(row.get('orderNumber') or '').strip() in {key,old_key}]
+            candidates = orders if orders is not None else _orders_by_number({key, old_key})
+            others=[row for row in candidates if row.get('id')!=record_id and str(row.get('orderNumber') or '').strip() in {key,old_key}]
             if len(legacy)>1 or others:
                 raise ApiError('舊帳款存在重複工號，請先在財務資料核對工單關聯，避免覆蓋收款。',409,conflict=True)
             existing=legacy[0]
@@ -394,6 +398,14 @@ def order_receivable_changes(order, record_id, previous=None, receivables=None, 
         'received':_number((existing or {}).get('received')),
     }
     return [('receivables',row_id,row)], [], guards
+
+
+def _related_receivables(ids, numbers):
+    return related_receivables(ids, numbers) if storage.DATABASE_URL else _all_records('receivables')
+
+
+def _orders_by_number(numbers):
+    return orders_by_number(numbers) if storage.DATABASE_URL else _all_records('orders')
 
 def reorder_orders_payload(token, payload):
     require_entity_access(token, 'orders')
@@ -438,7 +450,7 @@ def move_order_payload(token, payload):
 def delete_entity_payload(token,entity,record_id,expected_version=None,require_version=False):
     require_entity_access(token,entity)
     if entity=='orders':
-        order=next((row for row in _all_records('orders') if str(row.get('id') or '')==str(record_id or '')),None)
+        order = get_record('orders', record_id)
         if require_version and expected_version is None:
             raise ApiError('刪除前必須核對工單版本，請重新整理後再試。',409,conflict=True)
         if expected_version is not None:
@@ -447,8 +459,12 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
             if expected_version != int((order or {}).get('_updatedAt') or 0):
                 raise ApiError('這張工單已被其他人更新，已取消刪除，請先核對最新資料。',409,conflict=True)
         order_number=str((order or {}).get('orderNumber') or '').strip()
-        ambiguous=any(row.get('id')!=record_id and str(row.get('orderNumber') or '').strip()==order_number for row in _all_records('orders'))
-        linked=[row for row in _all_records('receivables') if row.get('source')=='auto-order' and
+        candidates = _related_receivables([record_id], {order_number})
+        has_legacy_match = order_number and any(not row.get('orderId') and str(row.get('orderNumber') or '').strip() == order_number
+                                                for row in candidates)
+        ambiguous = has_legacy_match and any(row.get('id') != record_id and str(row.get('orderNumber') or '').strip() == order_number
+                                             for row in _orders_by_number({order_number}))
+        linked=[row for row in candidates if row.get('source')=='auto-order' and
                 (row.get('orderId')==record_id or (not row.get('orderId') and order_number and not ambiguous and str(row.get('orderNumber') or '').strip()==order_number))]
         if any(_number(row.get('received')) != 0 for row in linked):
             raise ApiError('這張工單已有收款紀錄，請先請財務人員核對帳款。', 409, conflict=True)
@@ -584,35 +600,9 @@ def operations_summary_payload(token):
     account = require_account(token)
     if not account_can_view(account, 'opsCenterView'):
         raise ApiError('permission denied', 403)
-    rows = _all_records('orders')
-    taipei = TAIPEI
-    today = datetime.now(taipei).date()
+    today = datetime.now(TAIPEI).date()
     limit = int(_number((read_state().get('settings') or {}).get('orderWarningDays')) or 3)
-    pending = [row for row in rows if row.get('status') not in {'已完成', '已送出', '已取消'}]
-    delayed = []
-    completed_today = 0
-    for row in rows:
-        try:
-            completed = datetime.fromisoformat(row.get('completedAt') or '')
-        except (TypeError, ValueError):
-            continue
-        if row.get('status') == '已完成' and completed.tzinfo and completed.astimezone(taipei).date() == today:
-            completed_today += 1
-    for row in pending:
-        date = business_day(row.get('orderDate'))
-        if date is None:
-            continue
-        age = (today - date).days
-        if age >= limit:
-            delayed.append(row)
-    incomplete = [row for row in pending if not row.get('address') or _number(row.get('totalPrice')) <= 0]
-    def summarize(items):
-        fields = ('id', 'orderNumber', 'downstream', 'upstream', 'status', 'orderDate', 'address', 'totalPrice')
-        return [{key: row.get(key) for key in fields} for row in items[:8]]
-    return {'ok': True, 'total': len(rows), 'pending': len(pending), 'delayedCount': len(delayed),
-            'incompleteCount': len(incomplete), 'completedToday': completed_today,
-            'waitingRevenue': sum(_number(row.get('totalPrice')) for row in pending),
-            'delayed': summarize(delayed), 'incomplete': summarize(incomplete)}
+    return summarize_operations(today, limit, lambda: _all_records('orders'))
 
 
 def report_payload(token):
@@ -852,7 +842,7 @@ def optimize_trip_payload(token,payload):
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     try:return optimize_trip(payload)
     except ValueError as err:raise ApiError(str(err),400) from err
-def trip_orders_payload(token, page=1, query='', selected=''):
+def trip_orders_payload(token, page=1, query='', selected='', after_tick='', after_id=''):
     account = require_account(token)
     if not account_can_view(account, 'tripsView'):
         raise ApiError('permission denied', 403)
@@ -860,7 +850,10 @@ def trip_orders_payload(token, page=1, query='', selected=''):
     if len(ids) > 200 or any(len(order_id) > 128 for order_id in ids):
         raise ApiError('待配送工單選取數量超過上限。', 400)
     try:
-        result = list_records('orders', page, 100, query, for_dispatch=True)
+        if bool(after_tick) != bool(after_id):
+            raise ValueError('分頁位置無效。')
+        paging = {'after': (after_tick, after_id)} if after_tick else {}
+        result = list_records('orders', page, 100, query, for_dispatch=True, **paging)
     except ValueError as err:
         raise ApiError(str(err), 400) from err
     by_id = {row['id']: row for row in result['items']}
@@ -891,9 +884,12 @@ def execute_trip_payload(token,payload):
     )):
         raise ApiError('工單版本不完整，請重新載入待配送清單。', 400)
 
-    orders = _all_records('orders')
+    orders = get_records_by_ids('orders', order_ids) if storage.DATABASE_URL else _all_records('orders')
     orders_by_id = {row['id']: row for row in orders}
-    receivables = _all_records('receivables')
+    numbers = {str(row.get('orderNumber') or '').strip() or f"ORDER-{row['id']}" for row in orders}
+    receivables = _related_receivables(order_ids, numbers)
+    legacy_numbers = {str(row.get('orderNumber') or '').strip() for row in receivables if not row.get('orderId')}
+    possible_duplicates = _orders_by_number(legacy_numbers & numbers) if legacy_numbers & numbers else []
     changed_at = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds')
     writes, deletes, guards, updated_orders, missing = [], [], {}, [], []
     already_sent = 0
@@ -913,7 +909,7 @@ def execute_trip_payload(token,payload):
             raise ApiError('待配送工單已變更，整趟未更新。請重新核對路線。', 409, conflict=True)
         order = {key: value for key, value in source.items() if key != '_updatedAt'}
         order.update(status='已送出', updatedAt=changed_at)
-        batch, removals, reasons = prepare_order_write(account, order_id, order, source, receivables, orders)
+        batch, removals, reasons = prepare_order_write(account, order_id, order, source, receivables, possible_duplicates)
         writes.extend(batch)
         deletes.extend(removals)
         guards.update(reasons)

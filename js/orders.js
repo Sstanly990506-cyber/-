@@ -770,7 +770,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
       id,
       ...currentOrderFields(state),
       sortOrder: existing?.sortOrder ?? Math.min(0, ...state.orders.map((order) => Number(order.sortOrder) || 0)) - 1,
-      updatedAt: new Date().toLocaleString(),
+      updatedAt: new Date().toISOString(),
     };
 
     const duplicated = payload.orderNumber && state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
@@ -1109,7 +1109,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
       const shouldPrint = quickBtn.dataset.quickStatus === '已完成' && order.status !== '已完成';
       const before = order.status;
       order.status = quickBtn.dataset.quickStatus;
-      order.updatedAt = new Date().toLocaleString();
+      order.updatedAt = new Date().toISOString();
       syncOrderToReceivables(order);
       highlightedOrderId = order.id;
       saveState();

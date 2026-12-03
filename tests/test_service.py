@@ -744,6 +744,7 @@ class ServiceTests(unittest.TestCase):
         }
         with patch('api.service.verify_session_token', return_value={'role': 'ops'}), \
                 patch('api.service._all_records', side_effect=lambda entity: records[entity]), \
+                patch('api.service.get_record', return_value=records['orders'][0]), \
                 patch('api.service.write_record_batch', return_value={'ok': True}) as remove:
             result = delete_entity_payload('token', 'orders', 'o-1')
         self.assertEqual(remove.call_args.args[1], [('orders', 'o-1'), ('receivables', 'r-1')])

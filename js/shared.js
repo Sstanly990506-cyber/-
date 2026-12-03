@@ -61,9 +61,10 @@ const taipeiDate = new Intl.DateTimeFormat('sv-SE', {
 export const getTodayText = (instant = new Date()) => taipeiDate.format(instant);
 export function businessDateText(value) {
   const text = String(value ?? '').trim();
-  const instant = typeof value === 'number' || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)
-    ? new Date(value).getTime() : NaN;
-  if (Number.isFinite(instant)) return getTodayText(instant);
+  if (typeof value === 'number' || /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    const instant = new Date(value).getTime();
+    return Number.isFinite(instant) ? getTodayText(instant) : '';
+  }
   const match = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?=$|[ T])/);
   if (!match) return '';
   const day = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;

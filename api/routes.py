@@ -59,7 +59,11 @@ GET_ROUTES = {
     '/health': lambda token, query: (health_payload, ()),
     '/api/bootstrap': lambda token, query: (bootstrap_payload, (token,)),
     '/api/inventory/export': lambda token, query: (inventory_export_payload, (token, query_value(query, 'q'), query_value(query, 'page', '1'))),
-    '/api/trips/orders': lambda token, query: (trip_orders_payload, (token, query_value(query, 'page', '1'), query_value(query, 'q'), query_value(query, 'selected'))),
+    '/api/trips/orders': lambda token, query: (
+        trip_orders_payload,
+        (token, query_value(query, 'page', '1'), query_value(query, 'q'), query_value(query, 'selected'),
+         query_value(query, 'afterTick'), query_value(query, 'afterId')),
+    ),
     '/api/operations/summary': lambda token, query: (operations_summary_payload, (token,)),
     '/api/dashboard': lambda token, query: (dashboard_payload, (token,)),
     '/api/state': lambda token, query: (get_state_payload, (token,)),

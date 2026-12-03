@@ -78,7 +78,7 @@ def ensure_record_storage():
         RECORD_STORAGE_READY = True
 
 
-RECORD_SCHEMA_VERSION = 5
+RECORD_SCHEMA_VERSION = 6
 
 
 def _record_schema_version(cur):
@@ -140,6 +140,16 @@ def migrate_record_schema():
         cur.execute("""CREATE INDEX IF NOT EXISTS app_records_line_task_history_idx
             ON app_records ((data_json->>'taskId'), updated_at DESC)
             WHERE entity='lineTaskHistory' AND NOT deleted""")
+        cur.execute("""CREATE INDEX IF NOT EXISTS app_records_auto_receivable_order_idx
+            ON app_records ((data_json->>'orderId'))
+            WHERE entity='receivables' AND NOT deleted AND data_json->>'source'='auto-order'""")
+        cur.execute("""CREATE INDEX IF NOT EXISTS app_records_legacy_receivable_number_idx
+            ON app_records ((btrim(data_json->>'orderNumber')))
+            WHERE entity='receivables' AND NOT deleted AND data_json->>'source'='auto-order'
+              AND COALESCE(data_json->>'orderId', '')=''""")
+        cur.execute("""CREATE INDEX IF NOT EXISTS app_records_visible_order_number_idx
+            ON app_records ((btrim(data_json->>'orderNumber')))
+            WHERE entity='orders' AND NOT deleted""")
         _migrate_postgres_once(cur)
         cur.execute('CREATE TABLE IF NOT EXISTS app_record_schema_versions (version INTEGER PRIMARY KEY)')
         cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
@@ -606,6 +616,26 @@ def get_records_by_ids(entity, ids):
         table = _load_local().get(entity, {})
     return [{**row['data'], 'id': rid, '_updatedAt': int(row['updatedAt'])}
             for rid in ids if (row := table.get(rid)) and not row.get('deleted')]
+
+
+def related_receivables(order_ids, order_numbers):
+    ensure_record_storage()
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT record_id, data_json, updated_at FROM app_records
+            WHERE entity='receivables' AND NOT deleted AND data_json->>'source'='auto-order'
+              AND (data_json->>'orderId'=ANY(%s)
+                OR (COALESCE(data_json->>'orderId', '')='' AND btrim(data_json->>'orderNumber')=ANY(%s)))
+            ORDER BY updated_at DESC, record_id""", (list(order_ids), sorted(set(order_numbers) - {''})))
+        return [{**row['data_json'], 'id': row['record_id'], '_updatedAt': row['updated_at']} for row in cur.fetchall()]
+
+
+def orders_by_number(order_numbers):
+    ensure_record_storage()
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT record_id, data_json->>'orderNumber' AS number
+            FROM app_records WHERE entity='orders' AND NOT deleted
+                AND btrim(data_json->>'orderNumber')=ANY(%s)""", (sorted(set(order_numbers)),))
+        return [{'id': row['record_id'], 'orderNumber': row['number']} for row in cur.fetchall()]
 
 
 def get_record(entity, record_id):
