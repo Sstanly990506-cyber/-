@@ -1,24 +1,33 @@
-import { $, daysSinceBusinessDate, getTodayText, money, escapeHtml } from './shared.js?v=20261126-workflow-1';
+import { $, money, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
-export function renderOpsCenter(state) {
-  const warningDays = Number(state.settings?.orderWarningDays || 3);
-  const pendingOrders = state.orders.filter((o) => !['已完成', '已送出', '已取消'].includes(o.status || '未完成'));
-  const today = getTodayText();
-  const delayedOrders = pendingOrders.filter(order => order.orderDate && daysSinceBusinessDate(order.orderDate, today) >= warningDays);
-  const missingDataOrders = pendingOrders.filter((order) => !order.address || Number(order.totalPrice || 0) <= 0);
-  const doneToday = state.orders.filter(order => {
-    if (order.status !== '已完成') return false;
-    const timestamp = order._updatedAt || Date.parse(order.updatedAt);
-    return Number.isFinite(timestamp) && getTodayText(timestamp) === today;
-  });
-  $('opsCountScope').textContent = `以下統計依目前已載入的 ${state.orders.length} 筆工單計算。`;
-  const waitingRevenue = pendingOrders.reduce((sum, order) => sum + Number(order.totalPrice || 0), 0);
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-4';
 
-  if ($('opsPendingCount')) $('opsPendingCount').textContent = String(pendingOrders.length);
-  if ($('opsDelayedCount')) $('opsDelayedCount').textContent = String(delayedOrders.length);
-  if ($('opsMissingDataCount')) $('opsMissingDataCount').textContent = String(missingDataOrders.length);
-  if ($('opsDoneTodayCount')) $('opsDoneTodayCount').textContent = String(doneToday.length);
-  if ($('opsWaitingRevenue')) $('opsWaitingRevenue').textContent = `NT$ ${money(waitingRevenue)}`;
+let latestRequest = 0;
+let summaryRequest;
+
+export async function renderOpsCenter(state) {
+  const token = state.authToken;
+  const request = ++latestRequest;
+  summaryRequest?.abort();
+  summaryRequest = new AbortController();
+  const scope = $('opsCountScope');
+  scope.textContent = '正在更新工單統計…';
+  let summary;
+  try {
+    summary = await readApiJson('/api/operations/summary', token, { signal: summaryRequest.signal });
+  } catch (error) {
+    if (request === latestRequest && token === state.authToken) scope.textContent = `無法更新統計：${error.message}`;
+    return;
+  }
+  if (request !== latestRequest || token !== state.authToken) return;
+  scope.textContent = `統計範圍共 ${summary.total} 筆工單。`;
+  const { delayed: delayedOrders, incomplete: missingDataOrders } = summary;
+
+  $('opsPendingCount').textContent = String(summary.pending);
+  $('opsDelayedCount').textContent = String(summary.delayedCount);
+  $('opsMissingDataCount').textContent = String(summary.incompleteCount);
+  $('opsDoneTodayCount').textContent = String(summary.completedToday);
+  $('opsWaitingRevenue').textContent = `NT$ ${money(summary.waitingRevenue)}`;
 
   if ($('opsDelayedList')) {
     $('opsDelayedList').innerHTML = delayedOrders.length

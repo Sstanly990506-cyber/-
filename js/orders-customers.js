@@ -1,5 +1,5 @@
-import { readCustomerDirectory } from './customer-directory.js';
-import { $ } from './shared.js';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { $ } from './shared.js?v=20261203-code-improvements-4';
 
 const ORDER_COMPANY_FIELDS = {
   billingCustomerInput: { label: '客人', role: '兩者' },
@@ -127,7 +127,7 @@ function bindCompanyAutocomplete(state, input, fieldId) {
     if (!query) return;
     timer = setTimeout(async () => {
       try {
-        const customers = await readCustomerDirectory(state, query);
+        const customers = await readCustomerDirectory(state, query, { limit: 40 });
         if (token === state.authToken && input.value.trim() === query && document.activeElement === input)
           renderCompanySuggestions({customers}, input, fieldId, list);
       } catch { /* The blur check displays a lookup error before offering creation. */ }

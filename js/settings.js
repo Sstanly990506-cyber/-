@@ -1,4 +1,4 @@
-import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
+import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 
 function ensureSettings(state) {
@@ -8,6 +8,25 @@ function ensureSettings(state) {
 
 let activeSettingsModuleId = null;
 let settingsDraft = null;
+let settingsEditBaseline = null;
+let settingsEditVersions = null;
+
+function settingsChanges(next, baseline) {
+  const changes = [];
+  function visit(value, previous, path) {
+    if (Object.is(value, previous)) return;
+    if (value && previous && typeof value === 'object' && typeof previous === 'object'
+        && !Array.isArray(value) && !Array.isArray(previous)) {
+      for (const [key, child] of Object.entries(value)) visit(child, previous[key], [...path, key]);
+      return;
+    }
+    if (Array.isArray(value) && JSON.stringify(value) === JSON.stringify(previous)) return;
+    const key = path.length === 1 ? path[0] : '/' + path.map(part => part.replaceAll('~', '~0').replaceAll('/', '~1')).join('/');
+    changes.push([key, value]);
+  }
+  for (const [key, value] of Object.entries(next)) visit(value, baseline[key], [key]);
+  return changes;
+}
 let settingsDirty = false;
 let accessDirty = false;
 let accessDraft = false;
@@ -156,7 +175,7 @@ function renderCapacity(payload) {
   const statusText = payload.status === 'ok' ? '正常' : payload.status === 'watch' ? '需觀察' : '有錯誤';
   const queryText = payload.countMs != null ? `｜批次查詢 ${Number(payload.countMs || 0).toLocaleString()} ms` : '';
   summary.textContent = `${statusText}｜${payload.storageMode || '-'}｜總資料 ${Number(payload.totalRecords || 0).toLocaleString()} 筆${queryText}｜檢測 ${new Date(Number(payload.checkedAt || Date.now())).toLocaleString()}`;
-  metrics.innerHTML = Object.entries(payload.counts || {}).map(([entity, count]) => `<div class="kpi"><span>${CAPACITY_LABELS[entity] || entity}</span><strong>${Number(count || 0).toLocaleString()}</strong><small>已批次檢測</small></div>`).join('');
+  metrics.innerHTML = Object.entries(payload.counts || {}).map(([entity, count]) => `<div class="kpi"><span>${CAPACITY_LABELS[entity] || entity}</span><strong>${Number(count || 0).toLocaleString()}</strong><small>${payload.timingsMs?.[entity] == null ? '未取得耗時' : `${Number(payload.timingsMs[entity]).toLocaleString()} ms`}</small></div>`).join('');
   const lines = [...(payload.warnings || [])];
   Object.entries(payload.errors || {}).forEach(([entity, message]) => lines.push(`${CAPACITY_LABELS[entity] || entity} 檢測失敗：${message}`));
   warnings.innerHTML = lines.length ? lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('') : '<li>目前沒有明顯容量警訊。</li>';
@@ -248,6 +267,7 @@ function optionalText(id, fallback) {
 
 function collectSettings() {
   const defaults = getDefaultSettings();
+  const internal = (settingsDraft || defaults).moduleInternals;
   const next = mergeSettings({
     ...(settingsDraft || defaults),
     appTitle: $('settingsAppTitle')?.value.trim() || defaults.appTitle,
@@ -272,17 +292,17 @@ function collectSettings() {
     inventoryLowStockDefault: toPositiveInt($('settingsInventoryLowStockDefault')?.value, defaults.inventoryLowStockDefault),
     moduleInternals: {
       orders: {
-        showFilters: !!$('settingsOrderShowFilters')?.checked,
-        showExport: !!$('settingsOrderShowExport')?.checked,
-        showAiTools: !!$('settingsOrderShowAiTools')?.checked,
+        showFilters: ($('settingsOrderShowFilters')?.checked ?? internal.orders.showFilters),
+        showExport: ($('settingsOrderShowExport')?.checked ?? internal.orders.showExport),
+        showAiTools: ($('settingsOrderShowAiTools')?.checked ?? internal.orders.showAiTools),
         statuses: {
-          '未完成': !!$('settingsOrderStatusPending')?.checked,
-          '已送出': !!$('settingsOrderStatusSent')?.checked,
-          '已完成': !!$('settingsOrderStatusDone')?.checked,
+          '未完成': ($('settingsOrderStatusPending')?.checked ?? internal.orders.statuses.未完成),
+          '已送出': ($('settingsOrderStatusSent')?.checked ?? internal.orders.statuses.已送出),
+          '已完成': ($('settingsOrderStatusDone')?.checked ?? internal.orders.statuses.已完成),
         },
         quickActions: {
-          '已送出': !!$('settingsOrderQuickSent')?.checked,
-          '已完成': !!$('settingsOrderQuickDone')?.checked,
+          '已送出': ($('settingsOrderQuickSent')?.checked ?? internal.orders.quickActions.已送出),
+          '已完成': ($('settingsOrderQuickDone')?.checked ?? internal.orders.quickActions.已完成),
         },
         pricingRules: {
           sizePresets: $('settingsPricingSizePresets')?.value.trim().slice(0, 2000) || '',
@@ -326,19 +346,19 @@ function collectSettings() {
       },
       customers: {
         roles: {
-          '上游': !!$('settingsCustomerRoleUpstream')?.checked,
-          '下游': !!$('settingsCustomerRoleDownstream')?.checked,
-          '兩者': !!$('settingsCustomerRoleBoth')?.checked,
+          '上游': ($('settingsCustomerRoleUpstream')?.checked ?? internal.customers.roles.上游),
+          '下游': ($('settingsCustomerRoleDownstream')?.checked ?? internal.customers.roles.下游),
+          '兩者': ($('settingsCustomerRoleBoth')?.checked ?? internal.customers.roles.兩者),
         },
       },
       trips: {
         stopTypes: {
-          delivery: !!$('settingsTripTypeDelivery')?.checked,
-          pickup: !!$('settingsTripTypePickup')?.checked,
+          delivery: ($('settingsTripTypeDelivery')?.checked ?? internal.trips.stopTypes.delivery),
+          pickup: ($('settingsTripTypePickup')?.checked ?? internal.trips.stopTypes.pickup),
         },
-        showManualStopForm: !!$('settingsTripShowManualStopForm')?.checked,
-        showOrderPool: !!$('settingsTripShowOrderPool')?.checked,
-        showManualRoute: !!$('settingsTripShowManualRoute')?.checked,
+        showManualStopForm: ($('settingsTripShowManualStopForm')?.checked ?? internal.trips.showManualStopForm),
+        showOrderPool: ($('settingsTripShowOrderPool')?.checked ?? internal.trips.showOrderPool),
+        showManualRoute: ($('settingsTripShowManualRoute')?.checked ?? internal.trips.showManualRoute),
       },
     },
   });
@@ -439,6 +459,8 @@ export function renderSettings(state) {
     return;
   }
   fillForm(settings);
+  settingsEditBaseline = settingsDraft;
+  settingsEditVersions = state.settingsFieldVersions;
   if (accessDirty && $('settingsOpenAccess')) $('settingsOpenAccess').checked = accessDraft;
 }
 
@@ -558,13 +580,37 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     else status('儲存中…');
     const task = (async () => {
       try {
-        const result = await adminAction({ action: 'update_settings', settings: next, expectedVersion: version });
+        const fieldVersions = state.settingsFieldVersions;
+        let update = { action: 'update_settings', settings: next, expectedVersion: version };
+        if (fieldVersions && kind !== 'reset') {
+          const baseline = kind === 'access' ? state.settings : settingsEditBaseline || state.settings;
+          const changes = settingsChanges(next, baseline);
+          if (!changes.length) {
+            if (kind === 'general' && revision === editRevision) { settingsDirty = false; status('已儲存'); }
+            return true;
+          }
+          const baselineVersions = kind === 'general' && settingsEditVersions ? settingsEditVersions : fieldVersions;
+          update = {
+            ...update,
+            settings: Object.fromEntries(changes),
+            expectedFieldVersions: Object.fromEntries(changes.map(([key]) => [key, baselineVersions[key] ?? null])),
+          };
+        }
+        const result = await adminAction(update);
         if (!result.settingsVersion) throw new Error('伺服器未回傳設定版本，無法確認儲存結果。');
         if (state.authToken !== token) return false;
         state.settingsVersion = result.settingsVersion;
-        state.settings = next;
+        state.settings = result.settings ? mergeSettings(result.settings) : next;
+        if (result.settingsFieldVersions) state.settingsFieldVersions = result.settingsFieldVersions;
+        else if (kind === 'reset') state.settingsFieldVersions = null;
         if (kind === 'general') {
-          if (revision === editRevision) { settingsDirty = false; settingsDraft = next; status('已儲存'); }
+          settingsEditBaseline = next;
+          if (result.settingsFieldVersions) {
+            const savedVersions = Object.fromEntries(Object.keys(update.settings)
+              .map(key => [key, result.settingsFieldVersions[key]]));
+            settingsEditVersions = { ...(settingsEditVersions || fieldVersions), ...savedVersions };
+          }
+          if (revision === editRevision) { settingsDirty = false; settingsDraft = state.settings; status('已儲存'); }
           else status('已儲存先前修改，新的修改等待儲存…');
         } else if (kind === 'access') {
           if (accessDraft === requestedAccess) accessDirty = false;
@@ -611,6 +657,8 @@ export function bindSettingsEvents(state, saveState, renderAll) {
       settingsDirty = false;
       accessDirty = false;
       settingsDraft = null;
+      settingsEditBaseline = null;
+      settingsEditVersions = null;
       settingsBlocked = false;
       autosaveQueued = false;
       activeSettingsModuleId = null;
@@ -772,6 +820,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
   const entityLabels = {
     orders: '工單', customers: '客戶', receivables: '應收', payables: '應付', inventory: '庫存',
     priceRules: '價格規則', audits: '稽核', events: '通知', aiCorrections: 'AI 修正', lineDestinations: 'LINE 綁定',
+    lineTaskHistory: 'LINE 待辦歷史',
   };
   let selectedBackup = null;
   let previewRevision = 0;

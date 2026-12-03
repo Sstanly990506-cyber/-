@@ -3,7 +3,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs,unquote,urlparse
-from api._common import get_bearer_token,json_response,read_json_body,discard_small_rejected_body
+from api._common import api_response_headers,get_bearer_token,json_response,read_json_body,discard_small_rejected_body,run_service_operation,unexpected_error_response
 from api.line_bot import LineBotError,handle_line_webhook
 from api.routes import resolve_get_route,resolve_post_route
 from api.service import ApiError,delete_entity_payload,get_order_payload,list_entity_payload,upsert_entity_payload
@@ -24,9 +24,9 @@ def resolve_public_file(rel):
 class AppRequestHandler(BaseHTTPRequestHandler):
     server_version='GlossApp/2.0'
     def end_headers(self):
-        if self.path.startswith('/api/'):
-            self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
+        headers = {'X-Content-Type-Options': 'nosniff', **api_response_headers(urlparse(getattr(self, 'path', '')).path)}
+        for key, value in headers.items():
+            self.send_header(key, value)
         self.send_header('Referrer-Policy', 'no-referrer')
         if local_ai.DEMO:
             self.send_header('Content-Security-Policy', "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
@@ -47,9 +47,8 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             json_response(self,err.status,err.payload);return False
     def log_message(self,format,*args):return
     def send_service_response(self,op,*args):
-        try:json_response(self,200,op(*args))
-        except ApiError as err:json_response(self,err.status,err.payload)
-        except Exception as err:json_response(self,500,{'ok':False,'error':str(err)})
+        payload, status, timing = run_service_operation(op, ApiError, *args)
+        json_response(self, status, payload, server_timing=timing)
     def session_response(self,status,payload,cookie=None):
         body=json.dumps(payload,ensure_ascii=False).encode('utf-8')
         self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8')
@@ -58,11 +57,11 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         self.end_headers();self.wfile.write(body)
     def do_GET(self):
         if not self.local_ai_guard():return
-        p=urlparse(self.path);path=p.path or '/';q=parse_qs(p.query);token=get_bearer_token(self)
+        p=urlparse(self.path);path=p.path or '/';q=parse_qs(p.query);token=get_bearer_token(self.headers)
         if path=='/api/session/restore':
             try:self.session_response(200,remember_session.restore(remember_session.read_cookie(self.headers.get('Cookie'))))
             except ApiError as err:self.session_response(err.status,err.payload,remember_session.clear_cookie_header())
-            except Exception as err:self.session_response(500,{'ok':False,'error':str(err)})
+            except Exception:self.session_response(500,unexpected_error_response())
             return
         route=resolve_get_route(path,token,q)
         if route:
@@ -70,7 +69,11 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         elif path.startswith('/api/data/orders/') and len(path.split('/')) == 5:
             self.send_service_response(get_order_payload,token,unquote(path.split('/')[4]))
         elif path.startswith('/api/data/'):
-            entity=path.split('/')[3];self.send_service_response(list_entity_payload,token,entity,q.get('page',['1'])[0],q.get('pageSize',['100'])[0],q.get('q',[''])[0])
+            entity = path.split('/')[3]
+            self.send_service_response(list_entity_payload, token, entity, q.get('page', ['1'])[0],
+                                       q.get('pageSize', ['100'])[0], q.get('q', [''])[0],
+                                       q.get('status', [''])[0], q.get('sort', [''])[0],
+                                       q.get('afterTick', [''])[0], q.get('afterId', [''])[0])
         elif path=='/':self.serve_file('index.html')
         else:
             rel=unquote(path.lstrip('/'))
@@ -79,7 +82,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             else:self.serve_file(rel)
     def do_POST(self):
         if not self.local_ai_guard():return
-        path=urlparse(self.path).path or '/';token=get_bearer_token(self)
+        path=urlparse(self.path).path or '/';token=get_bearer_token(self.headers)
         if path in ('/api/session/remember','/api/session/logout'):
             read_json_body(self)
             try:
@@ -87,13 +90,13 @@ class AppRequestHandler(BaseHTTPRequestHandler):
                 cookie=remember_session.remember(token) if path.endswith('/remember') else remember_session.clear_cookie_header()
                 self.session_response(200,{'ok':True},cookie)
             except ApiError as err:self.session_response(err.status,err.payload)
-            except Exception as err:self.session_response(500,{'ok':False,'error':str(err)})
+            except Exception:self.session_response(500,unexpected_error_response())
             return
         if path=='/api/line/webhook':
             length=int(self.headers.get('Content-Length') or 0);body=self.rfile.read(length) if length else b''
             try:json_response(self,200,handle_line_webhook(body,self.headers.get('X-Line-Signature','')))
             except LineBotError as err:json_response(self,err.status,{'ok':False,'error':str(err)})
-            except Exception as err:json_response(self,500,{'ok':False,'error':str(err)})
+            except Exception:json_response(self,500,unexpected_error_response())
             return
         route=resolve_post_route(path,token,read_json_body(self))
         if route:
@@ -101,12 +104,12 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         else:self.send_error(404)
     def do_PUT(self):
         if not self.local_ai_guard():return
-        parts=urlparse(self.path).path.split('/');token=get_bearer_token(self)
+        parts=urlparse(self.path).path.split('/');token=get_bearer_token(self.headers)
         if len(parts)>=5 and parts[1:3]==['api','data']:self.send_service_response(upsert_entity_payload,token,parts[3],unquote('/'.join(parts[4:])),read_json_body(self))
         else:self.send_error(404)
     def do_DELETE(self):
         if not self.local_ai_guard():return
-        parts=urlparse(self.path).path.split('/');token=get_bearer_token(self)
+        parts=urlparse(self.path).path.split('/');token=get_bearer_token(self.headers)
         if len(parts)>=5 and parts[1:3]==['api','data']:self.send_service_response(delete_entity_payload,token,parts[3],unquote('/'.join(parts[4:])),parse_qs(urlparse(self.path).query).get('expectedVersion',[None])[0],True)
         else:self.send_error(404)
     def serve_file(self,rel):

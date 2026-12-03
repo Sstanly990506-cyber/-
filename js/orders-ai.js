@@ -1,4 +1,5 @@
-import { $ } from './shared.js';
+import { $ } from './shared.js?v=20261203-code-improvements-4';
+import { enhanceOrderImage } from './orders-ai-image.js?v=20261203-code-improvements-4';
 
 export const AI_RECOGNITION_FIELDS = {
   orderNumber: { input: 'orderNumber', label: '工單編號' },
@@ -62,6 +63,10 @@ export function renderAiRecognitionReview(order = {}) {
 export async function prepareOrderImage(file) {
   if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('請選擇 JPEG、PNG 或 WebP 圖片。');
   if (file.size > 12 * 1024 * 1024) throw new Error('原始圖片不可超過 12 MB。');
+  if (typeof Worker === 'function' && typeof OffscreenCanvas === 'function') {
+    try { return await prepareInWorker(file); }
+    catch { /* The main-thread path supports browsers without worker canvas capabilities. */ }
+  }
   const source = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
@@ -74,28 +79,21 @@ export async function prepareOrderImage(file) {
     value.onerror = () => reject(new Error('圖片格式無法解析。'));
     value.src = source;
   });
-  let maxDimension = 1600;
-  let quality = 0.82;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-    for (let index = 0; index < pixels.data.length; index += 4) {
-      const gray = (pixels.data[index] * 0.299) + (pixels.data[index + 1] * 0.587) + (pixels.data[index + 2] * 0.114);
-      const contrast = Math.max(0, Math.min(255, ((gray - 128) * 1.35) + 128));
-      pixels.data[index] = contrast;
-      pixels.data[index + 1] = contrast;
-      pixels.data[index + 2] = contrast;
-    }
-    context.putImageData(pixels, 0, 0);
-    const encoded = canvas.toDataURL('image/jpeg', quality);
-    if (encoded.length <= 1_800_000) return encoded;
-    maxDimension = Math.round(maxDimension * 0.82);
-    quality = Math.max(0.6, quality - 0.06);
+  return enhanceOrderImage(image, () => document.createElement('canvas'), (canvas, quality) => canvas.toDataURL('image/jpeg', quality));
+}
+
+async function prepareInWorker(file) {
+  const worker = new Worker(new URL('./orders-ai-worker.js?v=20261203-code-improvements-4', import.meta.url), { type: 'module' });
+  let timeout;
+  try {
+    return await new Promise((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error('圖片處理逾時。')), 8000);
+      worker.onmessage = ({ data }) => data.image ? resolve(data.image) : reject(new Error(data.error));
+      worker.onerror = reject;
+      worker.postMessage(file);
+    });
+  } finally {
+    clearTimeout(timeout);
+    worker.terminate();
   }
-  throw new Error('圖片壓縮後仍過大，請裁切圖片或改拍較清晰的工單。');
 }

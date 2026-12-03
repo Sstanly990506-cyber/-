@@ -57,7 +57,8 @@ def new_page(browser, base, deny_draft_key=False):
     page = ctx.new_page()
     dialogs = []
     page.on('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
-    page.goto(base, wait_until='networkidle')
+    page.goto(base, wait_until='domcontentloaded')
+    page.wait_for_function('window.__appBootstrapped === true', timeout=15000)
     page.locator('#username').fill('admin')
     page.locator('#password').fill(PASSWORD)
     page.locator('#loginForm button[type=submit]').click()
@@ -262,7 +263,8 @@ def main():
                           return {status:res.status, data:await res.json()};
                         }""")
                         assert created['status'] == 200, created
-                        page.reload(wait_until='networkidle')
+                        page.reload(wait_until='domcontentloaded')
+                        page.wait_for_function('window.__appBootstrapped === true', timeout=15000)
                         page.locator('#loginView:not(.hidden)').wait_for(timeout=15000)
                         page.locator('#username').fill('admin')
                         page.locator('#password').fill(PASSWORD)

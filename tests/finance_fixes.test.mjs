@@ -5,11 +5,12 @@ import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String, Date });
 const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8'), { context });
-const exports = ['bindLinePush', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml'];
+const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'fetchStatementRecords', 'statementTableHtml', 'statementPrintHtml', 'readApiJson', 'loadFinanceData', 'loadFinanceOverview'];
 const imports = new vm.SyntheticModule(exports, function () {
   for (const name of exports) this.setExport(name, name === 'isRecordDirty' ? row => false : () => {});
 }, { context });
-await source.link(() => imports);
+const monetary = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });
+await source.link(specifier => specifier.startsWith('./money.js') ? monetary : imports);
 await source.evaluate();
 const { reportState, getReportBData, getInvoiceEligibleOrders } = source.namespace;
 const orders = Array.from({ length: 603 }, (_, i) => ({ id: String(i), orderNumber: String(i), totalPrice: 100, actualCost: 40, status: '已完成', _updatedAt: 2 }));
@@ -33,6 +34,13 @@ test('gross profit uses actual cost and leaves missing or invalid cost unknown',
   for (const row of margins.slice(2)) { assert.equal(row.cost, null); assert.equal(row.gross, null); }
 });
 
+test('money totals and balances use decimal arithmetic across reports', () => {
+  assert.equal(monetary.namespace.sumMoney([0.1, 0.2]), 0.3);
+  assert.equal(monetary.namespace.subtractMoney(0.3, 0.1), 0.2);
+  const data = { ...state, financeRecords: null, orders: [{ totalPrice: 0.3, actualCost: 0.1 }] };
+  assert.equal(getReportBData(data)[0].gross, 0.2);
+});
+
 test('invoice selection agrees with completed and sent status labels', () => {
   const data = { ...state, financeRecords: null, orders: ['已完成', '已送出', '未完成', '進行中', '已取消'].map(status => ({ status })) };
   assert.deepEqual(Array.from(getInvoiceEligibleOrders(data), row => row.status), ['已完成', '已送出']);
@@ -41,6 +49,12 @@ test('invoice selection agrees with completed and sent status labels', () => {
 test('a stale loaded order does not overwrite a newer complete report record', () => {
   const data = { ...state, orders: [{ ...orders[0], totalPrice: 1, _updatedAt: 1 }] };
   assert.equal(reportState(data).orders[0].totalPrice, 100);
+});
+
+test('a visible order deleted before the finance snapshot is omitted from finance', () => {
+  const staleOrder = { id: 'deleted-order', _updatedAt: 5 };
+  const data = { ...state, orders: [staleOrder], financeSnapshotCursor: 10 };
+  assert.equal(reportState(data).orders.some(order => order.id === staleOrder.id), false);
 });
 
 test('deleting an account payable does not resurrect it from the report snapshot', () => {

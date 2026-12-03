@@ -1,4 +1,4 @@
-import { $, downloadCsv, escapeHtml } from './shared.js';
+import { $, downloadCsv, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
 let aiCorrectionsCache = [];
 

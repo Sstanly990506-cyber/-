@@ -1,4 +1,4 @@
-import { $ } from './shared.js';
+import { $ } from './shared.js?v=20261203-code-improvements-4';
 
 function getCustomerRoles(state) {
   const roles = state.settings?.moduleInternals?.customers?.roles || { '上游': true, '下游': true, '兩者': true };

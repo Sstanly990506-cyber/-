@@ -21,3 +21,4 @@ users.json
 app_state.json
 records.json
 .sanqing-website-ai-demo*/
+dist/

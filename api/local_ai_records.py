@@ -1,7 +1,6 @@
 """Small, explicit record tools. No model-generated SQL or arbitrary mutations."""
 import hashlib
 import json
-import time
 import uuid
 from datetime import datetime, timezone
 
@@ -39,7 +38,6 @@ def update_inventory_note(record_id, expected, note, actor):
     def prepare(value):
         if not value or value.get('deleted') or fingerprint(value) != expected:
             raise RecordConflict('資料已被修改或移除；未寫入，請重新取得預覽。')
-        tick = max(int(time.time() * 1000), int(value.get('updatedAt') or 0) + 1)
         data = dict(value['data'])
         old_note = str(data.get('note') or '')
         data['note'] = note
@@ -51,25 +49,26 @@ def update_inventory_note(record_id, expected, note, actor):
             'user': actor, 'device': '本機 AI：使用者確認',
             'changedAt': datetime.now(timezone.utc).isoformat(),
         }
-        return data, tick, audit_id, audit
+        return data, audit_id, audit
 
     if records.storage.DATABASE_URL:
         with records.storage.get_db_connection() as conn:
             with conn.transaction():
                 with conn.cursor() as cur:
-                    # Match the CRUD/restore lock order before acquiring a row lock.
-                    cur.execute('LOCK TABLE app_records IN SHARE ROW EXCLUSIVE MODE')
+                    records.lock_record_entities(cur, ('inventory', 'audits'))
                     cur.execute('SELECT data_json, updated_at, deleted FROM app_records WHERE entity=%s AND record_id=%s FOR UPDATE', ('inventory', record_id))
                     row = cur.fetchone()
                     value = None if not row else {'data': row['data_json'], 'updatedAt': int(row['updated_at']), 'deleted': row['deleted']}
-                    data, tick, audit_id, audit = prepare(value)
+                    data, audit_id, audit = prepare(value)
+                    tick = records.allocate_record_tick(cur)
                     cur.execute('UPDATE app_records SET data_json=%s, updated_at=%s WHERE entity=%s AND record_id=%s', (records.storage.Jsonb(data), tick, 'inventory', record_id))
                     cur.execute('INSERT INTO app_records(entity, record_id, data_json, updated_at, deleted) VALUES (%s,%s,%s,%s,FALSE)', ('audits', audit_id, records.storage.Jsonb(audit), tick))
             conn.commit()
     else:
         with records.RECORDS_LOCK:
             all_records = records._load_local()
-            data, tick, audit_id, audit = prepare(all_records.get('inventory', {}).get(record_id))
+            data, audit_id, audit = prepare(all_records.get('inventory', {}).get(record_id))
+            tick = records.local_record_tick(all_records)
             all_records['inventory'][record_id] = {'data': data, 'updatedAt': tick, 'deleted': False}
             all_records.setdefault('audits', {})[audit_id] = {'data': audit, 'updatedAt': tick, 'deleted': False}
             records._write_local(all_records)

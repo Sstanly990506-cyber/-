@@ -12,7 +12,6 @@ import logging
 import os
 import re
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -21,8 +20,29 @@ from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore
 
 from api import line_order_choices
+from api.line_commands import (
+    _is_customer_list_request,
+    _extract_customer_order_keyword,
+    _item_key,
+    _extract_item_keyword,
+    _choice_number,
+    _normalize_command,
+    _has_any,
+    _is_pending_order_question,
+    _extract_order_status,
+    _strip_bot_prefix,
+    _strip_bot_mention,
+    _bot_alias_pattern,
+    _remove_invisible_chars,
+)
+from api.line_order_messages import (
+    _build_customer_help_text,
+    CustomerOrderReply,
+    _format_customer_order_status,
+    _customer_order_choices,
+)
 from api import storage
-from api.records import line_order_page, RecordConflict, get_record, list_records, load_line_customer_orders, load_line_destination, write_record_batch
+from api.records import line_order_page, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, write_record_batch
 
 def all_records(entity, query=""):
     try:
@@ -46,7 +66,6 @@ logger = logging.getLogger(__name__)
 DONE_STATUS = '已完成'
 INTERNAL_ACCESS_MODE = 'internal'
 CUSTOMER_ACCESS_MODE = 'customer'
-BOT_MENTION_ALIASES = ('三青實業有限公司', '三青系統', '三青', 'sanqing')
 TAIPEI_TIMEZONE = timezone(timedelta(hours=8))
 LINE_QUERY_ENTITIES = ('orders', 'customers', 'receivables', 'payables', 'inventory', 'events', 'audits', 'priceRules', 'settings')
 LINE_RECORD_FIELDS = {
@@ -84,6 +103,7 @@ def line_status_payload():
                 'type': row.get('type') or 'user',
                 'label': row.get('label') or _mask_destination(row.get('destinationId') or row.get('id')),
                 'accessMode': _destination_access_mode(row),
+                'customerId': row.get('customerId') or '',
                 'customerName': str(row.get('customerName') or '').strip(),
                 'lastSeenAt': row.get('lastSeenAt') or '',
                 'version': int(row.get('_updatedAt') or 0),
@@ -122,7 +142,17 @@ def send_line_message(text=None, request_id=None, retry_ids=None):
     return {'ok': not failed, 'sent': len(sent), 'failed': failed, 'unavailable': unavailable, 'message': message}
 
 
+_WEBHOOK_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix='line-webhook')
+
+
+def _handle_chat_events(events):
+    for event in events:
+        _handle_event(event)
+    return len(events)
+
+
 def handle_line_webhook(raw_body, signature):
+    started = time.perf_counter()
     body = raw_body if isinstance(raw_body, bytes) else bytes(raw_body or b'')
     if not line_is_configured():
         raise LineBotError('LINE integration is not configured', 503)
@@ -135,11 +165,20 @@ def handle_line_webhook(raw_body, signature):
     events = payload.get('events') if isinstance(payload, dict) else []
     if not isinstance(events, list):
         raise LineBotError('invalid LINE webhook events', 400)
-    handled = 0
+    chats = {}
     for event in events:
         if isinstance(event, dict):
-            _handle_event(event)
-            handled += 1
+            source = event.get('source')
+            destination = _source_destination(source) if isinstance(source, dict) else ('', '')
+            destination_id, destination_type = destination
+            key = (str(destination_id), destination_type)
+            chats.setdefault(key, []).append(event)
+    if len(chats) <= 1:
+        handled = sum(_handle_chat_events(batch) for batch in chats.values())
+    else:
+        handled = sum(_WEBHOOK_EXECUTOR.map(_handle_chat_events, chats.values()))
+    logger.info('LINE webhook handled=%d chats=%d elapsed_ms=%d', handled, len(chats),
+                (time.perf_counter() - started) * 1000)
     return {'ok': True, 'handled': handled}
 
 
@@ -209,6 +248,8 @@ def _line_api_post(url, payload, retry_key=None):
 
 def _handle_event(event):
     source = event.get('source') or {}
+    if not isinstance(source, dict):
+        return
     destination_id, destination_type = _source_destination(source)
     reply_token = event.get('replyToken')
     event_type = event.get('type')
@@ -242,15 +283,25 @@ def _handle_event(event):
             return
     destination = _destination_config(destination_id, destination_type)
     mode = _destination_access_mode(destination, destination_type)
-    customer = str(destination.get('customerName') or '').strip()
+    customer, customer_id = _bound_customer(destination) if mode == CUSTOMER_ACCESS_MODE else ('', '')
     if selection:
-        if destination.get('active') is False or mode != CUSTOMER_ACCESS_MODE or not customer or customer.casefold() != selection.get('customer'):
+        if destination.get('active') is False or mode != CUSTOMER_ACCESS_MODE or not customer:
             return
-        response = _reply_order_choice(selection, _choice_number(text), customer)
+        if customer_id:
+            if selection.get('customerId') != customer_id:
+                return
+        elif selection.get('customerId') or customer.casefold() != selection.get('customer'):
+            return
+        response = _reply_order_choice(selection, _choice_number(text), customer, customer_id)
     else:
-        response = _build_reply_text(text, destination_id, destination_type, destination, event.get('webhookEventId') or '')
+        response = _build_reply_text(text, destination_id, destination_type, destination, event.get('webhookEventId') or '',
+                                     customer_scope=(customer, customer_id))
     if not reply_token or not response:
         return
+    _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared, customer_id)
+
+
+def _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared, customer_id):
     sent = _reply(reply_token, response, quick_reply=True, access_mode=mode, shared=shared)
     order_ids = getattr(response, 'order_ids', ())
     if not (shared and mode == CUSTOMER_ACCESS_MODE and customer and order_ids and isinstance(sent, dict)):
@@ -259,7 +310,7 @@ def _handle_event(event):
     message_id = str(messages[0].get('id') or '') if messages and isinstance(messages[0], dict) else ''
     if message_id:
         try:
-            line_order_choices.remember(destination_id, destination_type, message_id, customer.casefold(), list(order_ids))
+            line_order_choices.remember(destination_id, destination_type, message_id, customer.casefold(), list(order_ids), customer_id=customer_id)
         except Exception:
             logger.exception('Could not save LINE order choices')
 
@@ -287,6 +338,7 @@ def _save_destination(destination_id, destination_type, event=None, existing=Non
         'label': _mask_destination(destination_id),
         'active': True,
         'accessMode': access_mode,
+        'customerId': str(existing.get('customerId') or ''),
         'customerName': str(existing.get('customerName') or '').strip(),
         'lastEventType': (event or {}).get('type') or '',
         'lastSeenAt': now,
@@ -326,6 +378,17 @@ def _active_destinations():
 
 def _destination_config(destination_id, destination_type=''):
     return load_line_destination(destination_id) or {'destinationId': destination_id, 'type': destination_type, 'active': False}
+
+
+def _bound_customer(destination):
+    name = str(destination.get('customerName') or '').strip()
+    customer_id = str(destination.get('customerId') or '').strip()
+    if not customer_id:
+        return name, ''
+    customer = get_record('customers', customer_id)
+    if not customer or customer.get('active') is False:
+        return '', ''
+    return str(customer.get('name') or '').strip(), customer_id
 
 
 def _destination_access_mode(destination, destination_type=''):
@@ -380,13 +443,13 @@ def _quick_reply_items(access_mode=INTERNAL_ACCESS_MODE, shared=False, reply=Non
     ]
 
 
-def _build_reply_text(text, destination_id='', destination_type='user', destination=None, event_id=''):
+def _build_reply_text(text, destination_id='', destination_type='user', destination=None, event_id='', customer_scope=None):
     try:
-        return _build_reply_text_unchecked(text, destination_id, destination_type, destination, event_id)
+        return _build_reply_text_unchecked(text, destination_id, destination_type, destination, event_id, customer_scope)
     except LineBotError as error:
         return str(error)
 
-def _build_reply_text_unchecked(text, destination_id='', destination_type='user', destination=None, event_id=''):
+def _build_reply_text_unchecked(text, destination_id='', destination_type='user', destination=None, event_id='', customer_scope=None):
     text = _strip_bot_prefix(text)
     normalized = _normalize_command(text)
     if destination is None:
@@ -415,7 +478,8 @@ def _build_reply_text_unchecked(text, destination_id='', destination_type='user'
         return '請先輸入「綁定」，確認這個 LINE 聊天室可以查詢三青系統資料。'
 
     if _destination_access_mode(destination, destination_type) == CUSTOMER_ACCESS_MODE:
-        return _build_customer_portal_reply(text, str(destination.get('customerName') or '').strip(), destination_id, destination_type, event_id)
+        customer, customer_id = _bound_customer(destination) if customer_scope is None else customer_scope
+        return _build_customer_portal_reply(text, customer, destination_id, destination_type, event_id, customer_id=customer_id)
 
     if normalized in {'狀態', 'status', '系統狀態'}:
         return _build_status_summary()
@@ -428,7 +492,7 @@ def _build_reply_text_unchecked(text, destination_id='', destination_type='user'
     return answer or _build_help_text()
 
 
-def _build_customer_portal_reply(text, customer_name, destination_id='', destination_type='', event_id=''):
+def _build_customer_portal_reply(text, customer_name, destination_id='', destination_type='', event_id='', *, customer_id=''):
     if not customer_name:
         reminder = ''
         if destination_type in {'group', 'room'} and destination_id and _is_order_question(_normalize_command(text), _extract_customer_order_keyword(text)):
@@ -448,16 +512,16 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     item_label = re.fullmatch(r'(?:品名|產品名稱)[：:\s]*([0-9]+)', normalized)
     if item_label:
         try:
-            rows = _read_customer_orders(customer_name)
+            rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=item_label[1])
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
-        return _reply_customer_item(customer_name, item_label[1], '', rows=rows) or '查不到這個品名，請提供完整品名或工單編號。'
+        return _reply_customer_item(customer_name, item_label[1], '', rows=rows, customer_id=customer_id) or '查不到這個品名，請提供完整品名或工單編號。'
     if order_keyword and re.fullmatch(r'[0-9]+', normalized):
         try:
-            rows = _read_customer_orders(customer_name)
+            rows = _read_customer_orders(customer_name, customer_id=customer_id, numeric_key=order_keyword)
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
-        matches = [row for row in rows if str(row.get('billingCustomer') or '').strip().casefold() == customer_name.casefold()
+        matches = [row for row in rows if line_customer_matches(row, customer_name, customer_id)
                    and order_keyword in (_item_key(row.get('itemName')), _item_key(row.get('orderNumber')))]
         if len(matches) == 1:
             return _format_customer_order_status(matches[0], include_item=True)
@@ -465,9 +529,9 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
             matches.sort(key=_customer_order_created_key, reverse=True)
             return _customer_order_choices(matches[:8], '這個數字符合以下工單編號或品名，請選擇。', more=len(matches) > 8)
         return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id,
-                                     destination_type=destination_type, event_id=event_id, rows=[])
+                                     destination_type=destination_type, event_id=event_id, rows=[], customer_id=customer_id)
     if order_keyword:
-        return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id, destination_type=destination_type, event_id=event_id)
+        return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id, destination_type=destination_type, event_id=event_id, customer_id=customer_id)
     if _choice_number(text) is not None and not _item_key(text).isdigit():
         return '請使用 LINE 的「回覆」功能引用三青的工單清單再選第幾張，或點選工單編號。'
     page_match = re.search(r'第(\d+)頁', normalized)
@@ -475,20 +539,20 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     # Quick replies and ordinary list queries must not perform a product lookup.
     if page_match or _is_customer_list_request(normalized):
         return _reply_customer_orders(customer_name, status=status or '未完成',
-                                      page=int(page_match.group(1).lstrip('0')[:10] or '1') if page_match else 1)
+                                      page=int(page_match.group(1).lstrip('0')[:10] or '1') if page_match else 1, customer_id=customer_id)
     item_keyword = _extract_item_keyword(text, customer_name)
     rows = None
     if item_keyword:
         status_filter = '' if re.search(r'了嗎|了沒|了沒有|好了沒|何時|什麼時候|進度|狀態', normalized) else status
         try:
-            rows = _read_customer_orders(customer_name)
+            rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=item_keyword)
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
-        match = _reply_customer_item(customer_name, item_keyword, status_filter, rows=rows)
+        match = _reply_customer_item(customer_name, item_keyword, status_filter, rows=rows, customer_id=customer_id)
         if match:
             return match
     if _is_order_question(normalized) or status or _has_any(normalized, ('品名', '產品名稱', '處理到哪', '進行到哪', '弄完了嗎', '做好了沒', '好了沒', '完工了嗎', '什麼時候會好', '幾時會好', '何時會好')):
-        reply = _reply_customer_orders(customer_name, status=status or '未完成', rows=rows)
+        reply = _reply_customer_orders(customer_name, status=status or '未完成', rows=None if storage.DATABASE_URL else rows, customer_id=customer_id)
         if item_keyword and '讀取未完成' not in reply:
             explanation = '我還無法確認是哪一張。可補上品名或工單編號，或從下方選擇。'
             if isinstance(reply, CustomerOrderReply):
@@ -499,101 +563,12 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     return _build_customer_help_text(customer_name)
 
 
-def _is_customer_list_request(normalized):
-    return normalized in {
-        '工單排程', '排程', '我的工單', '工單進度', '查工單', '工單', '訂單',
-        '已完成工單', '已送出工單', '未完成工單', '我的工單好了嗎？',
-    } or bool(re.fullmatch(
-        r'(?:請問|幫我查|列出)?(?:我的|我們的)?(?:未完成|尚未完成|還沒完成|已完成|已送出|還沒送出)'
-        r'的?(?:工單|訂單)(?:有哪些|有哪幾張|還有幾張)?[?？。！!]*', normalized,
-    ))
-
-
-def _build_customer_help_text(customer_name):
-    return (
-        f'【{customer_name}查詢窗口】\n'
-        '請按下方按鈕，或 @三青 後輸入：\n'
-        '- 未完成工單\n'
-        '- 已完成工單／已送出工單\n'
-        '- 工單 115070051\n'
-        '- 上次那個玉米的工單好了嗎？\n'
-        '此窗口只顯示貴公司的工單編號、品名與狀態。'
-    )
-
-
-class CustomerOrderReply(str):
-    def __new__(cls, text, order_numbers=(), status='未完成', page=1, pages=1, order_ids=()):
-        result = super().__new__(cls, text)
-        result.order_numbers, result.status, result.page, result.pages = tuple(order_numbers), status, page, pages
-        result.order_ids = tuple(order_ids)
-        return result
-
-
-def _extract_customer_order_keyword(text):
-    value = _strip_bot_prefix(text)
-    # Ignore dates. Only accept a code on its own or next to a work-order label.
-    value = re.sub(r'(?<!\d)\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}日?(?!\d)', ' ', value)
-    token = r'(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*'
-    standalone = re.fullmatch(token, value.strip(' ：:#，,。?？'))
-    if standalone and len(standalone[0]) >= 3:
-        return standalone[0]
-    # A code after a label must end before a separator, or a recognized inquiry suffix.
-    labeled = re.finditer(r'(?:工單|訂單)(?:單號|編號)?|(?:單號|編號)', value)
-    for label in labeled:
-        match = re.match(rf'\s*[:：#]?\s*({token})(?=$|[\s,，。?？：:]|目前|現在|進度|狀態|好了|完成了)', value[label.end():])
-        if match and len(match[1]) >= 3:
-            return match[1]
-    match = re.search(rf'(?<![A-Za-z0-9_-])({token})\s*(?:工單|訂單|(?:現在|目前)?(?:的)?(?:進度|狀態|好了嗎|做完了嗎|(?:預計)?(?:什麼時候|何時|幾時)(?:會|可以|能)?(?:好|完成|完工)))', value)
-    return match[1] if match and len(match[1]) >= 3 else ''
-
-
-# Keep only item terms from familiar ways of asking about an order. An
-# ambiguous term falls back to the existing customer list without opening a task.
-_ITEM_REQUEST = re.compile(
-    r'^(?:請問|可不可以|可以|麻煩|幫我|查詢|查一下|查|一下|品名|產品名稱'
-    r'|想知道|我想問|我想查|我的|我們的|上一次|上次|上回|之前|這次|這個|那個|這張|那張|那一張|那一筆|那一批|這批|那批|看一下|幫忙|請幫忙|的)+'
-)
-_ITEM_SUFFIX = re.compile(
-    r'(?:的|的那張|這張|那張|那一張|那一筆|那一批|這批|那批|這個|那個|工單|訂單|現在|目前|已經|已完成|未完成|已送出|已出貨|'
-    r'好了嗎|好了吗|好了沒|做好了沒|做好了嗎|做完了嗎|完工了嗎|完成了嗎|弄完了嗎|出貨了嗎|送出了嗎|'
-    r'(?:預計)?(?:什麼時候|甚麼時候|幾點|何時)(?:會|可以|能)?(?:好|完成|完工|交貨|出貨)|'
-    r'進度(?:如何|怎樣|怎麼樣)?|狀態(?:如何|怎樣|怎麼樣)?|做到哪裡了?|做到哪了?|處理到哪裡了?|進行到哪裡了?|處理到哪了?|進行到哪了?|到哪了|怎麼樣了|怎樣了|'
-    r'能出貨嗎|可以送了嗎|了嗎|呢|嗎)+$'
-)
 _CUSTOMER_ORDER_STATUSES = {
     '未完成': {'未完成', ''}, '已完成': {'已完成', '完成'}, '已送出': {'已送出', '已出貨', '送出'},
 }
 
 
-def _item_key(text):
-    return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(text or '')).casefold())
-
-
-def _extract_item_keyword(text, customer):
-    value = _item_key(_strip_bot_prefix(text))
-    for part in re.split(r'[?？!！。；;]', value):
-        part = re.sub(r'(?<!\d)\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?!\d)', '', part)
-        part = re.sub(r'[，,：:「」『』“”]', '', part)
-        if _item_key(customer) and part.startswith(_item_key(customer)):
-            part = part[len(_item_key(customer)):]
-        part = _ITEM_SUFFIX.sub('', _ITEM_REQUEST.sub('', part))
-        if part in {'今天', '今日', '昨天', '明天', '交貨', '有哪幾張', '有哪些', '還有什麼', '到哪了', '排程', '未結'}:
-            continue
-        if 2 <= len(part) <= 80 and not part.isdecimal() and not re.search(r'第\d+頁', part):
-            return part
-    return ''
-
-
-def _choice_number(text):
-    text = _item_key(text).strip('。!？?，,')
-    match = re.fullmatch(r'(?:我想查|我要查|選(?:擇)?|我要|幫我查|請查|查)?(?:第([0-9]{1,2}|[一二兩三四五六七八九十])(?:張工單|筆工單|個工單|張|筆|個)?|([0-9]{1,2}))(?:[，,]?謝謝)?', text)
-    if not match:
-        return None
-    value = match[1] or match[2]
-    return int(value) if value.isdecimal() else dict(zip('一二兩三四五六七八九十', (1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10)))[value]
-
-
-def _reply_order_choice(selection, number, customer):
+def _reply_order_choice(selection, number, customer, customer_id=''):
     ids = selection.get('orderIds') or []
     if not 1 <= number <= len(ids):
         return f'這則清單共有 {len(ids)} 張，請選擇清單上的順位，或點選工單編號。'
@@ -601,29 +576,26 @@ def _reply_order_choice(selection, number, customer):
         row = get_record('orders', ids[number - 1]) if ids[number - 1] else None
     except Exception:
         return '工單資料讀取未完成，請稍後再試。'
-    if not row or str(row.get('billingCustomer') or '').strip().casefold() != customer.casefold():
+    if not row or not line_customer_matches(row, customer, customer_id):
         return '這張工單已不在目前可查詢的清單中，請 @三青 重新查詢。'
     return _format_customer_order_status(row, include_item=True)
 
 
-def _format_customer_order_status(row, include_item=False):
-    number = row.get('orderNumber') or '-'
-    item = re.sub(r'\s+', ' ', str(row.get('itemName') or '')).strip()[:100]
-    title = f'{number}（{item}）' if item and include_item else number
-    return f'您好，工單 {title} 目前狀態是「{row.get("status") or "尚未填寫"}」。'
+def _read_customer_orders(customer, order_keyword='', *, customer_id='', **filters):
+    if not storage.DATABASE_URL:
+        filters = {}
+    if customer_id:
+        filters['customer_id'] = customer_id
+    return load_line_customer_orders(customer, order_keyword, **filters)
 
 
-def _read_customer_orders(customer, order_keyword=''):
-    return load_line_customer_orders(customer, order_keyword)
-
-
-def _reply_customer_item(customer, keyword, status, rows=None):
+def _reply_customer_item(customer, keyword, status, rows=None, *, customer_id=''):
     try:
-        source = _read_customer_orders(customer) if rows is None else rows
+        source = _read_customer_orders(customer, customer_id=customer_id) if rows is None else rows
     except Exception:
         return '工單資料讀取未完成，請稍後再試。'
     rows = [row for row in source
-            if str(row.get('billingCustomer') or '').strip().casefold() == customer.casefold()
+            if line_customer_matches(row, customer, customer_id)
             and keyword in _item_key(row.get('itemName'))
             and (not status or str(row.get('status') or '').strip() in _CUSTOMER_ORDER_STATUSES[status])]
     if not rows:
@@ -632,16 +604,6 @@ def _reply_customer_item(customer, keyword, status, rows=None):
         return _format_customer_order_status(rows[0], include_item=True)
     rows.sort(key=_customer_order_created_key, reverse=True)
     return _customer_order_choices(rows[:8], f'找到 {len(rows)} 張符合品名的工單。', more=len(rows) > 8)
-
-
-def _customer_order_choices(shown, header, status='未完成', page=1, pages=1, more=False):
-    lines = [header]
-    lines.extend(f'{index}. {_format_customer_order(row)}' for index, row in enumerate(shown, 1))
-    if more:
-        lines.append('先顯示最新 8 張，可輸入更完整的品名縮小範圍。')
-    lines.append('可點工單編號，或引用這則訊息回「第二張」。')
-    return CustomerOrderReply('\n'.join(lines), (row['orderNumber'] for row in shown if row.get('orderNumber')),
-                              status, page, pages, (row.get('id') for row in shown))
 
 
 def _customer_order_created_key(row):
@@ -655,20 +617,19 @@ def _customer_order_created_key(row):
         return (0, 0, str(row.get('orderNumber') or ''))
 
 
-def _reply_customer_orders(customer_name, order_keyword='', status='未完成', page=1, destination_id='', destination_type='', event_id='', rows=None):
+def _reply_customer_orders(customer_name, order_keyword='', status='未完成', page=1, destination_id='', destination_type='', event_id='', rows=None, *, customer_id=''):
     page_size = 8
     total = None
     try:
         if rows is None and not order_keyword and storage.DATABASE_URL:
-            rows, total, legacy = line_order_page(customer_name, _CUSTOMER_ORDER_STATUSES[status], max(1, page), page_size)
+            rows, total, legacy = line_order_page(customer_name, _CUSTOMER_ORDER_STATUSES[status], max(1, page), page_size, customer_id=customer_id)
         elif rows is None:
-            rows = _read_customer_orders(customer_name, order_keyword)
+            rows = _read_customer_orders(customer_name, order_keyword, customer_id=customer_id)
     except Exception:
         return '工單資料讀取未完成，請稍後再試。'
     # The group is bound to one exact company, not a punctuation-insensitive or
     # substring match that could expose another company's orders.
-    customer_key = str(customer_name or '').strip().casefold()
-    rows = [row for row in rows if str(row.get('billingCustomer') or '').strip().casefold() == customer_key]
+    rows = [row for row in rows if line_customer_matches(row, customer_name, customer_id)]
     if order_keyword:
         order_key = re.sub(r'\s+', '', order_keyword).lower()
         rows = [row for row in rows if re.sub(r'\s+', '', str(row.get('orderNumber') or '')).lower() == order_key]
@@ -695,13 +656,6 @@ def _reply_customer_orders(customer_name, order_keyword='', status='未完成', 
         reply = CustomerOrderReply(str(reply) + '\n部分舊工單未記錄建立時間，列於已知時間工單之後。',
                                    reply.order_numbers, status, page, pages, reply.order_ids)
     return reply
-
-
-def _format_customer_order(row):
-    number = row.get('orderNumber') or '-'
-    item = re.sub(r'\s+', ' ', str(row.get('itemName') or '品名未填')).strip()[:100]
-    status = row.get('status') or '尚未填寫'
-    return f'{number} / {item} / {status}'
 
 
 def _company_key(value):
@@ -1254,10 +1208,6 @@ def _extract_keyword(text):
     return re.sub(r'\s+', ' ', value).strip(' ，,。?？')
 
 
-def _normalize_command(text):
-    return re.sub(r'\s+', '', str(text or '').strip()).lower()
-
-
 def _extract_delivery_keyword(text):
     value = _strip_bot_prefix(text)
     value = re.sub(
@@ -1277,10 +1227,6 @@ def _extract_order_keyword(text):
     return ''
 
 
-def _has_any(normalized, words):
-    return any(word in normalized for word in words)
-
-
 def _requires_grounded_ai(normalized):
     return _has_any(normalized, (
         '最多', '最少', '最高', '最低', '哪個最多', '哪個最', '誰欠',
@@ -1288,13 +1234,6 @@ def _requires_grounded_ai(normalized):
         '有多少', '多少筆', '幾筆', '幾個', '全部資料',
         '為什麼', '原因', '怎麼算', '如何計算', '公式', '報價設定', '價格設定',
         '跨模組', '全部資料', '網站裡', '系統裡', '最近發生', '操作紀錄', '稽核紀錄',
-    ))
-
-
-def _is_pending_order_question(normalized):
-    return _has_any(normalized, (
-        '未完成工單', '待處理工單', '未結工單', '還沒好', '沒做完',
-        '待辦工單', '今天要做什麼', '今天做什麼', '要做什麼', '待辦',
     ))
 
 
@@ -1310,20 +1249,6 @@ def _is_delivery_question(normalized):
         '有哪些要送', '哪些要送', '要送哪些', '今天要送', '明天要送', '要送的',
         '要送', '待送', '送貨', '配送', '出貨', '送出', '送出的', '待配送',
     ))
-
-
-def _extract_order_status(normalized):
-    if _has_any(normalized, ('未送出', '尚未出貨', '還沒送出', '未出貨')):
-        return '未完成'
-    if _has_any(normalized, ('已送出', '已出貨', '送出了', '送過去')):
-        return '已送出'
-    if _has_any(normalized, ('未完成', '還沒完成', '尚未完成', '還沒做完', '尚未做完', '沒做完')):
-        return '未完成'
-    if _has_any(normalized, ('已完成', '完成的', '做完的')):
-        return '已完成'
-    if _is_pending_order_question(normalized):
-        return '未完成'
-    return ''
 
 
 def _extract_date_scope(normalized):
@@ -1415,27 +1340,6 @@ def _build_not_found_hint(keyword):
         f'- 應收 {keyword}\n'
         '或直接按下面的查詢按鈕。'
     )
-
-
-def _strip_bot_prefix(text):
-    value = str(text or '').strip()
-    value = _remove_invisible_chars(value)
-    value = re.sub(rf'^@?\s*({_bot_alias_pattern()})\s*[,，:：]?\s*', '', value, flags=re.IGNORECASE)
-    return value.strip()
-
-
-def _strip_bot_mention(text):
-    value = str(text or '').strip()
-    value = _remove_invisible_chars(value)
-    return re.sub(rf'^@\s*({_bot_alias_pattern()})\s*[,，:：]?\s*', '', value, flags=re.IGNORECASE).strip()
-
-
-def _bot_alias_pattern():
-    return '|'.join(re.escape(alias) for alias in BOT_MENTION_ALIASES)
-
-
-def _remove_invisible_chars(text):
-    return re.sub(r'[\ufeff\u200b\u200c\u200d]', '', str(text or ''))
 
 
 def _find_bot_mention(text, message):

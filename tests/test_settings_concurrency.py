@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from api import service, storage
-from api.settings_store import settings_version, update_settings_if_version
+from api.settings_store import settings_field_versions, settings_version, update_settings_if_version
 
 
 class SettingsConcurrencyTests(unittest.TestCase):
@@ -41,3 +41,27 @@ class SettingsConcurrencyTests(unittest.TestCase):
         self.assertEqual(error.exception.status, 409)
         self.assertEqual(storage.read_state()['settings']['title'], 'first')
         self.assertEqual(first['settingsVersion'], settings_version({'title': 'first'}))
+
+    def test_disjoint_settings_merge_but_stale_same_field_is_rejected(self):
+        baseline = settings_field_versions({'title': 'original'})
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            title = executor.submit(update_settings_if_version, {'title': 'new'}, None, baseline)
+            access = executor.submit(update_settings_if_version, {'openAccess': False}, None, {'openAccess': None})
+            self.assertIsNotNone(title.result())
+            self.assertIsNotNone(access.result())
+        self.assertIsNone(update_settings_if_version({'title': 'stale'}, None, baseline))
+        self.assertEqual(storage.read_state()['settings'], {'title': 'new', 'openAccess': False})
+
+    def test_distinct_nested_fields_merge_without_invalidating_each_other(self):
+        settings = {'moduleInternals': {'orders': {'showExport': True, 'showAiTools': True}}}
+        storage.write_local_state_file({'settings': settings})
+        versions = settings_field_versions(settings)
+        export_path = '/moduleInternals/orders/showExport'
+        ai_path = '/moduleInternals/orders/showAiTools'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(update_settings_if_version, {path: False}, None, {path: versions[path]})
+                       for path in (export_path, ai_path)]
+            self.assertTrue(all(job.result() for job in futures))
+        self.assertEqual(storage.read_state()['settings']['moduleInternals']['orders'],
+                         {'showExport': False, 'showAiTools': False})
+        self.assertIsNone(update_settings_if_version({export_path: True}, None, {export_path: versions[export_path]}))

@@ -1,4 +1,4 @@
-﻿import { $, downloadCsv, escapeHtml } from './shared.js';
+﻿import { $, downloadCsv, businessDateText, formatBusinessTimestamp, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
 export function parseAuditCsv(text) {
   const rows = [];
@@ -24,7 +24,7 @@ export function parseAuditCsv(text) {
 export function getFilteredAudits(state) {
   const { start, end, keyword, user = '', field = '', anomalyOnly = false } = state.auditFilter;
   return state.audits.filter((a) => {
-    const normalizedDate = (a.changedAt || '').slice(0, 10);
+    const normalizedDate = businessDateText(a.changedAt);
     if (start && normalizedDate && normalizedDate < start) return false;
     if (end && normalizedDate && normalizedDate > end) return false;
     if (user && !String(a.user || '').toLowerCase().includes(user.toLowerCase())) return false;
@@ -52,7 +52,7 @@ function renderAuditInsights(state) {
   const filtered = getFilteredAudits(state);
   const trend = new Map();
   filtered.forEach((row) => {
-    const key = String(row.changedAt || '').slice(0, 10) || '未知日期';
+    const key = businessDateText(row.changedAt) || '未知日期';
     trend.set(key, (trend.get(key) || 0) + 1);
   });
   const rows = [...trend.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-10);
@@ -63,7 +63,7 @@ function renderAuditInsights(state) {
 
   const anomalies = filtered.filter((row) => isAnomalyAudit(row)).slice(0, 8);
   anomalyWrap.innerHTML = anomalies.length
-    ? anomalies.map((row) => `<li>${escapeHtml(row.changedAt || '-')}｜${escapeHtml(row.orderNumber || '-')}｜${escapeHtml(row.field || '-')}：${escapeHtml(row.before)} → ${escapeHtml(row.after)}</li>`).join('')
+    ? anomalies.map((row) => `<li>${escapeHtml(formatBusinessTimestamp(row.changedAt) || '-')}｜${escapeHtml(row.orderNumber || '-')}｜${escapeHtml(row.field || '-')}：${escapeHtml(row.before)} → ${escapeHtml(row.after)}</li>`).join('')
     : '<li>目前沒有異常紀錄。</li>';
 }
 
@@ -88,7 +88,7 @@ export function renderAudits(state) {
       <td>${escapeHtml(a.field)}</td>
       <td>${escapeHtml(a.before)}</td>
       <td>${escapeHtml(a.after)}</td>
-      <td>${escapeHtml(a.changedAt)}</td>
+      <td>${escapeHtml(formatBusinessTimestamp(a.changedAt))}</td>
       <td>${escapeHtml(a.user)}</td>
       <td>${escapeHtml(a.device)}</td>`;
     body.append(tr);
@@ -141,7 +141,7 @@ export function bindAuditEvents(state, saveState, renderAll) {
         field: field || '匯入欄位',
         before: before || '',
         after: after || '',
-        changedAt: changedAt || new Date().toLocaleString(),
+        changedAt: changedAt || new Date().toISOString(),
         user: user || 'external',
         device: device || 'external-import',
       });

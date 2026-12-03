@@ -27,4 +27,12 @@ python api_server.py --host 0.0.0.0 --port 4173
 5. 第一次啟動會建立 `app_records` 與索引，並自動遷移舊版資料。
 6. 定期備份資料庫，並監控 API 延遲、資料庫 CPU、記憶體與儲存空間。
 
+可先執行 `python -m api.migrate` 建立資料表和索引。舊工單與 LINE 群組的客戶關聯可先用
+`python -m api.migrate --customer-links` 預覽。確認備份及比對結果後，加上 `--apply` 寫入唯一吻合的客戶 ID。
+有填寫名稱但無法匹配或遇到同名客戶的項目會留在輸出中供人工核對。重新綁定 LINE 群組前可先完成這項遷移。
+
+有獨立遷移步驟的部署可設 `APP_REQUIRE_RECORD_SCHEMA=1`。啟動時只核對營運資料表版本，資料表更新由遷移指令負責。首次部署或升級時先執行遷移，再切換流量。
+
+Vercel 用 `node tools/build_frontend.mjs` 產生 `dist/`，靜態檔版本依建置內容計算。資料查詢連線與寫入連線都使用同一個 PostgreSQL 主庫，每個應用程式程序最多保留兩條查詢連線及四條一般連線。
+
 大量資料與壓力測試原則請見 [CAPACITY.md](CAPACITY.md)，完整安全設定請閱讀 [SECURITY.md](SECURITY.md)。

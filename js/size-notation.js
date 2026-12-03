@@ -1,5 +1,5 @@
-import { $ } from './shared.js';
-import { parseSizeNotation } from './pricing.js';
+import { $ } from './shared.js?v=20261203-code-improvements-4';
+import { parseSizeNotation } from './pricing.js?v=20261203-code-improvements-4';
 
 const EMPTY_HINT = '';
 

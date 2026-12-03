@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "",
+  "buildCommand": "node tools/build_frontend.mjs",
+  "outputDirectory": "dist",
   "rewrites": [
     {
       "source": "/api/(.*)",

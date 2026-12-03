@@ -1,5 +1,8 @@
 from pathlib import Path
 import json
+import logging
+import time
+import uuid
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -7,26 +10,44 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def read_json_body(handler):
-    length = int(handler.headers.get("Content-Length", "0"))
-    raw = handler.rfile.read(length) if length else b"{}"
+def parse_json_body(raw, content_type):
+    mimetype = (content_type or '').split(';', 1)[0].strip().lower()
+    if mimetype != 'application/json' and not (mimetype.startswith('application/') and mimetype.endswith('+json')):
+        return None
     try:
-        return json.loads(raw.decode("utf-8"))
-    except Exception:
+        return json.loads(raw)
+    except (UnicodeError, ValueError, RecursionError):
         return None
 
 
-def json_response(handler, status, payload):
+def read_json_body(handler):
+    try:
+        length = int(handler.headers.get('Content-Length') or 0)
+    except ValueError:
+        return None
+    raw = handler.rfile.read(length) if length > 0 else b''
+    return parse_json_body(raw, handler.headers.get('Content-Type'))
+
+
+def api_response_headers(path):
+    if path.startswith('/api/') or path in {'/state', '/users', '/health', '/trips/optimize', '/trips/execute'}:
+        return {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+    return {}
+
+
+def json_response(handler, status, payload, *, server_timing=None):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
+    if server_timing:
+        handler.send_header('Server-Timing', server_timing)
     handler.end_headers()
     handler.wfile.write(body)
 
 
-def get_bearer_token(handler):
-    value = handler.headers.get("Authorization", "")
+def get_bearer_token(headers):
+    value = headers.get("Authorization", "")
     scheme, _, token = value.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
         return ""
@@ -52,3 +73,27 @@ def discard_small_rejected_body(handler):
         pass
     finally:
         handler.connection.settimeout(previous)
+
+
+def unexpected_error_response():
+    reference = uuid.uuid4().hex[:12]
+    logging.getLogger(__name__).exception('Unhandled API error [%s]', reference)
+    return {'ok': False, 'error': '系統暫時無法完成操作。', 'reference': reference}
+
+
+def run_service_operation(operation, error_type, *args):
+    started = time.perf_counter()
+    status = 500
+    try:
+        payload = operation(*args)
+        status = 200
+    except error_type as error:
+        status = error.status
+        payload = error.payload
+    except Exception:
+        payload = unexpected_error_response()
+    elapsed = (time.perf_counter() - started) * 1000
+    if elapsed >= 500:
+        logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
+                                         getattr(operation, '__name__', 'unknown'), status, elapsed)
+    return payload, status, f'app;dur={elapsed:.1f}'

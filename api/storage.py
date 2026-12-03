@@ -31,6 +31,7 @@ DB_POOL_LOCK = Lock()
 _db_pool = None
 _db_pool_url = None
 _db_pool_pid = None
+_read_pool = None
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = (
@@ -153,6 +154,34 @@ def get_db_connection():
             _db_pool_url, _db_pool_pid = url, pid
         pool = _db_pool
     return pool.connection()
+
+
+def get_read_connection():
+    """Keep long list reads from taking all the primary database write connections."""
+    global _read_pool
+    ensure_psycopg_available()
+    url = normalize_database_url(DATABASE_URL)
+    if ConnectionPool is None:
+        connection = connect(url, row_factory=dict_row)
+        connection.read_only = True
+        return connection
+    with DB_POOL_LOCK:
+        pid = os.getpid()
+        if _read_pool is None or _read_pool[1:] != (url, pid):
+            if _read_pool and _read_pool[2] == pid:
+                _read_pool[0].close()
+            pool = ConnectionPool(
+                conninfo=url, kwargs={'row_factory': dict_row},
+                min_size=0, max_size=2, timeout=10, open=True,
+                max_idle=60, max_lifetime=300, reconnect_timeout=8,
+                check=ConnectionPool.check_connection, configure=_configure_read_connection,
+            )
+            _read_pool = (pool, url, pid)
+        return _read_pool[0].connection()
+
+
+def _configure_read_connection(connection):
+    connection.read_only = True
 
 
 def normalize_username(username: str) -> str:

@@ -36,10 +36,11 @@ def restore(page, file, require_preview=True):
         preview = page.locator('#backupPreview')
         preview.wait_for(state='visible')
         page.wait_for_function("document.querySelector('#backupPreview').textContent.includes('客戶')")
-    with page.expect_response(lambda r: r.url.endswith('/api/admin/restore') and r.request.method == 'POST') as result:
-        page.locator('#restoreBackupBtn').click()
+    with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
+        with page.expect_response(lambda r: r.url.endswith('/api/admin/restore') and r.request.method == 'POST') as result:
+            page.locator('#restoreBackupBtn').click()
     assert result.value.ok, result.value.status
-    page.wait_for_load_state('networkidle')
+    page.wait_for_function('window.__appBootstrapped === true')
 
 
 def main():
@@ -64,7 +65,8 @@ def main():
                     page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
                     page.set_default_timeout(10000)
                     page.on('dialog', lambda d: d.accept('還原備份') if d.type == 'prompt' else d.accept())
-                    page.goto(base, wait_until='networkidle')
+                    page.goto(base, wait_until='domcontentloaded')
+                    page.wait_for_function('window.__appBootstrapped === true')
                     # Login after a completed restore/reload, or reopen maintenance on the current screen.
                     maintenance(page)
                     original = download_json(page, '#downloadBackupBtn', folder / 'original.json')
@@ -73,7 +75,6 @@ def main():
                     incoming = folder / 'incoming.json'
                     incoming.write_text(json.dumps(original), encoding='utf-8')
                     restore(page, incoming)
-                    page.reload(wait_until='networkidle')
                     maintenance(page)
                     after = download_json(page, '#downloadBackupBtn', folder / 'after.json')
                     assert after['records']['customers'][0]['name'] == '來自備份檔的客戶'
@@ -85,7 +86,6 @@ def main():
                     point = download_json(page, '#downloadRestorePoint', recovered)
                     assert point['records']['customers'][0]['name'] == customer['name']
                     restore(page, recovered)
-                    page.reload(wait_until='networkidle')
                     maintenance(page)
                     final = download_json(page, '#downloadBackupBtn', folder / 'final.json')
                     assert final['records']['customers'][0]['name'] == customer['name']

@@ -94,6 +94,13 @@ class PostgresPoolTests(unittest.TestCase):
             list(executor.map(read, range(16)))
         self.assertLessEqual(storage._db_pool.get_stats()['pool_size'], 4)
 
+    def test_list_connections_are_read_only_and_have_separate_capacity(self):
+        with storage.get_read_connection() as reader, storage.get_read_connection() as second_reader:
+            self.assertEqual(reader.execute('SHOW transaction_read_only').fetchone()['transaction_read_only'], 'on')
+            with storage.get_db_connection() as writer:
+                self.assertNotIn(writer.info.backend_pid, (reader.info.backend_pid, second_reader.info.backend_pid))
+                self.assertEqual(writer.execute('SHOW transaction_read_only').fetchone()['transaction_read_only'], 'off')
+
     def test_disconnected_idle_connection_is_replaced_before_next_request(self):
         with storage.get_db_connection() as conn:
             original_pid = conn.info.backend_pid

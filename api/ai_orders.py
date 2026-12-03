@@ -3,6 +3,8 @@ import difflib
 import json
 import os
 import re
+import unicodedata
+from collections import Counter
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -254,9 +256,9 @@ def _extract_output_text(response):
 
 
 def _correction_examples(corrections):
-    examples = []
-    # Keep useful recurring corrections without making every request too large.
-    for item in (corrections or [])[:8]:
+    examples = {}
+    counts = Counter()
+    for item in corrections or []:
         changes = item.get('changes') if isinstance(item, dict) else None
         if not isinstance(changes, dict):
             continue
@@ -266,8 +268,39 @@ def _correction_examples(corrections):
             if isinstance(value, dict) and value.get('wrong') != value.get('correct')
         }
         if cleaned:
-            examples.append(cleaned)
-    return json.dumps(examples, ensure_ascii=False, separators=(',', ':'))
+            encoded = json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+            examples[encoded] = bool(item.get('customerMatch') or examples.get(encoded))
+            counts[encoded] += 1
+    ranked = sorted(examples, key=lambda row: (examples[row], counts[row]), reverse=True)
+    selected = []
+    for row in ranked:
+        if len(row) > 1600:
+            continue
+        if len(selected) == 8 or sum(map(len, selected)) + len(row) > 4200:
+            break
+        selected.append(row)
+    return '[' + ','.join(selected) + ']'
+
+
+def relevant_order_corrections(corrections, customer=''):
+    def company_key(value):
+        return unicodedata.normalize('NFKC', str(value or '')).strip().casefold()
+
+    key = company_key(customer)
+    scoped, general = [], []
+    for row in corrections:
+        changes = row.get('changes')
+        if not isinstance(changes, dict):
+            continue
+        billing = changes.get('billingCustomer') or {}
+        context = row.get('customerHint') or (billing.get('correct') if isinstance(billing, dict) else '')
+        if key and company_key(context) == key:
+            scoped.append({'changes': changes, 'customerMatch': True})
+        else:
+            transferable = {field: changes[field] for field in ('glossType', 'sizeUnit') if field in changes}
+            if transferable:
+                general.append({'changes': transferable})
+    return scoped[:24] + general[:24]
 
 
 def _recognized_order_from_response(result, model):

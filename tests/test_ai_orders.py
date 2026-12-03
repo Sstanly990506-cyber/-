@@ -150,6 +150,19 @@ class AiOrderTests(unittest.TestCase):
         self.assertIn('"address"', value)
         self.assertNotIn('"sheetCount"', value)
 
+    def test_customer_examples_omit_unrelated_addresses_and_take_priority(self):
+        examples = [
+            {'customerHint': '乙公司', 'changes': {'address': {'wrong': 'X', 'correct': '乙的地址'},
+                                               'glossType': {'wrong': 'PVA亮', 'correct': 'PVA光'}}},
+            {'customerHint': '甲公司', 'changes': {'address': {'wrong': 'Y', 'correct': '甲的地址'}}},
+        ]
+        hints = ai_orders.relevant_order_corrections(examples, '甲公司')
+        encoded = ai_orders._correction_examples(hints)
+        self.assertIn('甲的地址', encoded)
+        self.assertIn('PVA光', encoded)
+        self.assertNotIn('乙的地址', encoded)
+        self.assertLess(encoded.index('甲的地址'), encoded.index('PVA光'))
+
     def test_business_rules_match_coating_factory_workflow(self):
         self.assertIn('delivery date / handover date', ai_orders.BUSINESS_RULES)
         self.assertIn('leave orderDate empty', ai_orders.BUSINESS_RULES)

@@ -1,4 +1,4 @@
-import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261126-workflow-1';
+import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261203-code-improvements-4';
 
 const ENTITY_MAP = {
   customers:'customers',
@@ -71,6 +71,7 @@ export const state = {
   lineDestinations: [],
   settings: getDefaultSettings(),
   settingsVersion: null,
+  settingsFieldVersions: null,
   inventoryItems: [],
   pagination: {},
   serverReport: null,
@@ -83,6 +84,9 @@ export const state = {
   authToken: null,
   financeUntil: 0,
   financeRecords: null,
+  financeSnapshotCursor: 0,
+  financeOverview: null,
+  financeRevision: 0,
 };
 
 let onRefresh = () => {};
@@ -94,6 +98,7 @@ let changeCursor = 0;
 let initializedRemote = false;
 let searchBound = false;
 let saveQueue = Promise.resolve();
+let financeDataRequest;
 let sessionVersion = 0;
 let pullRequest = null;
 let dashboardRequest = null;
@@ -121,7 +126,7 @@ async function jsonRequest(url, options = {}) {
   }
   if (!res.ok) {
     if (res.status === 401 && state.authToken && requestVersion === sessionVersion) window.dispatchEvent(new Event('app:session-expired'));
-    if (data?.financeLocked && requestVersion === sessionVersion) { state.financeUntil = 0; window.dispatchEvent(new Event('app:finance-locked')); }
+    if (data?.financeLocked && requestVersion === sessionVersion) expireFinanceData();
     const error = new Error(data?.error || `HTTP ${res.status}`);
     error.conflict = !!data?.conflict;
     error.duplicateOrderNumber = res.status === 409 && data?.duplicateOrderNumber === true;
@@ -201,18 +206,12 @@ function sameOrderBusiness(a,b) {
   return [...keys].every(key=>JSON.stringify(a[key])===JSON.stringify(b[key]));
 }
 
-function normalizeStateData() {
-  state.customers = unique(state.customers).map((c) => ({
-    ...c,
-    taxId:String(c.taxId??''),
-  }));
+function normalizeCustomer(customer) {
+  return { ...customer, taxId: String(customer.taxId ?? '') };
+}
 
-  state.orders = unique(state.orders).map(normalizeOrder);
-
-  state.receivables = unique(state.receivables);
-  state.payables = unique(state.payables);
-
-  state.priceRules = unique(state.priceRules).map((rule) => ({
+function normalizePriceRule(rule) {
+  return {
     ...rule,
     customer: String(rule.customer ?? ''),
     glossType: String(rule.glossType ?? ''),
@@ -224,7 +223,15 @@ function normalizeStateData() {
     sizeWidthTai: normalizeMoney(rule.sizeWidthTai),
     sizeUnit: rule.sizeUnit || 'mm',
     unitPrice: normalizeMoney(rule.unitPrice),
-  }));
+  };
+}
+
+function normalizeStateData() {
+  state.customers = unique(state.customers).map(normalizeCustomer);
+  state.orders = unique(state.orders).map(normalizeOrder);
+  state.receivables = unique(state.receivables);
+  state.payables = unique(state.payables);
+  state.priceRules = unique(state.priceRules).map(normalizePriceRule);
 
   state.inventoryItems = unique(state.inventoryItems);
   state.audits = (state.audits || []).slice(0, 500);
@@ -260,6 +267,9 @@ export function setAuthToken(token, accountId = null) {
     state.dashboardSummary = null;
     state.financeUntil = 0;
     state.financeRecords = null;
+    state.financeSnapshotCursor = 0;
+    state.financeOverview = null;
+    state.financeRevision = 0;
   }
   state.authToken = nextToken;
   state.accountId = nextAccountId;
@@ -274,33 +284,84 @@ export async function unlockFinanceSession(token, until) {
   state.authToken = token;
   state.financeUntil = until * 1000;
   window.dispatchEvent(new Event('app:auth-changed'));
-  await loadFinanceData();
+  refreshDashboardInBackground();
 }
 
 export function isRecordDirty(entity, row) { return snapshots[entity]?.get(row.id) !== JSON.stringify(row); }
 
-export async function loadFinanceData() {
+export function expireFinanceData(notify = true) {
+  const wasLoaded = !!(state.financeRecords || state.financeOverview || state.financeUntil);
+  state.financeUntil = 0;
+  state.financeRecords = null;
+  state.financeSnapshotCursor = 0;
+  state.financeOverview = null;
+  for (const key of ['receivables', 'payables']) { state[key] = []; snapshots[key] = new Map(); }
+  if (notify && wasLoaded) window.dispatchEvent(new Event('app:finance-locked'));
+}
+
+export function loadFinanceData() {
   if (Date.now() >= state.financeUntil) {
-    const wasLoaded = !!state.financeRecords;
-    state.financeRecords = null;
-    if (wasLoaded) window.dispatchEvent(new Event('app:finance-locked'));
-    for (const key of ['receivables', 'payables']) { state[key] = []; snapshots[key] = new Map(); }
-    return;
+    expireFinanceData();
+    return Promise.resolve();
   }
+  if (state.financeRecords) return Promise.resolve();
+  if (financeDataRequest?.version === sessionVersion) return financeDataRequest.promise;
+  const entry = { version: sessionVersion, changes: [] };
+  financeDataRequest = entry;
+  entry.promise = fetchFinanceData(entry).finally(() => {
+    if (financeDataRequest === entry) financeDataRequest = null;
+  });
+  return entry.promise;
+}
+
+async function fetchFinanceData(entry) {
   const version = sessionVersion;
-  const data = await jsonRequest('/api/finance/data', { headers: headers(), cache: 'no-store' });
+  const data = await jsonRequest('/api/finance/data', {
+    headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(25000),
+  });
   if (version !== sessionVersion || Date.now() >= state.financeUntil) return;
   state.financeRecords = data.records;
+  const cursor = Number(data.cursor || 0);
+  state.financeSnapshotCursor = cursor;
+  const changes = entry.changes.filter(change => Number(change.updatedAt) > cursor);
+  updateFinanceSnapshot(changes);
   for (const key of ['receivables', 'payables']) {
     const baseline = snapshots[key] || new Map();
-    const dirty = new Map((state[key] || []).filter(row => baseline.get(row.id) !== JSON.stringify(row)).map(row => [row.id, row]));
-    const rows = new Map((data.records[key] || []).map(row => [row.id, row]));
-    for (const [id, row] of baseline) if (!(state[key] || []).some(item => item.id === id)) rows.delete(id);
-    for (const [id, row] of dirty) rows.set(id, row);
+    const current = new Map(state[key].map(row => [row.id, row]));
+    const server = new Map((state.financeRecords[key] || []).map(row => [row.id, row]));
+    const tombstones = new Set();
+    for (const change of changes) {
+      if (change.entity !== key || Number(server.get(change.id)?._updatedAt || 0) >= Number(change.updatedAt)) continue;
+      if (change.deleted) {
+        server.delete(change.id);
+        tombstones.add(change.id);
+      } else {
+        server.set(change.id, { ...change.data, id: change.id, _updatedAt: change.updatedAt });
+        tombstones.delete(change.id);
+      }
+    }
+    for (const [id, encoded] of baseline) {
+      const row = JSON.parse(encoded);
+      const cutoff = Math.max(cursor, Number(server.get(id)?._updatedAt || 0));
+      if (Number(row._updatedAt || 0) > cutoff && !tombstones.has(id)) server.set(id, row);
+    }
+    const rows = new Map(server);
+    for (const id of baseline.keys()) if (!current.has(id)) rows.delete(id);
+    for (const [id, row] of current) if (baseline.get(id) !== JSON.stringify(row)) rows.set(id, row);
     state[key] = [...rows.values()];
-    snapshots[key] = new Map((data.records[key] || []).map(row => [row.id, JSON.stringify(row)]));
+    snapshots[key] = new Map([...server].map(([id, row]) => [id, JSON.stringify(row)]));
   }
-  await loadDashboardSummary();
+  refreshDashboardInBackground();
+}
+
+export async function loadFinanceOverview(start, end) {
+  const version = sessionVersion;
+  const params = new URLSearchParams({ start, end });
+  const data = await jsonRequest(`/api/finance/overview?${params}`, {
+    headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(20000),
+  });
+  if (version !== sessionVersion || Date.now() >= state.financeUntil) return null;
+  return data.summary;
 }
 
 export async function loadDashboardSummary() {
@@ -353,7 +414,7 @@ export function initializeStore() {
   setUi('已儲存', '等待登入');
 }
 
-export async function loadEntityPage(key, page = 1, query = '', refreshUi = true) {
+export async function loadEntityPage(key, page = 1, query = '', refreshUi = true, cursor = null) {
   const version = sessionVersion;
   await saveQueue;
   if (version !== sessionVersion) return;
@@ -367,8 +428,13 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
   const request = (pageRequests[stateKey] || 0) + 1;
   pageRequests[stateKey] = request;
   const localBefore = JSON.stringify(state[stateKey]);
+  const status = stateKey === 'orders' && state.orderStatusFilter !== '全部' ? state.orderStatusFilter : '';
+  const statusQuery = status ? `&status=${encodeURIComponent(status)}` : '';
+  const inventorySort = stateKey === 'inventoryItems' ? document.getElementById('inventorySort')?.value : '';
+  const sortQuery = inventorySort ? `&sort=${encodeURIComponent(inventorySort)}` : '';
+  const afterQuery = cursor ? `&afterTick=${encodeURIComponent(cursor[0])}&afterId=${encodeURIComponent(cursor[1])}` : '';
   const data = await jsonRequest(
-    `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}`,
+    `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}${statusQuery}${sortQuery}${afterQuery}`,
     { headers: headers() },
   );
   if (version !== sessionVersion || pageRequests[stateKey] !== request) return data;
@@ -378,11 +444,20 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
   }
 
   state[stateKey] = data.items || [];
+  const previous = state.pagination[stateKey];
+  const sameSearch = previous?.query === query && previous?.status === status && previous?.sort === inventorySort;
+  const pageCursors = page === 1 || !sameSearch ? {} : { ...previous.pageCursors };
+  pageCursors[page] = cursor;
   state.pagination[stateKey] = {
     page: data.page,
     pages: data.pages,
     total: data.total,
     query,
+    nextCursor: data.nextCursor,
+    pageCursors,
+    status,
+    sort: inventorySort,
+    ...(data.summary && { summary: data.summary }),
   };
 
   normalizeStateData();
@@ -413,7 +488,7 @@ export function renderPager(key, anchorId) {
   prev.className = 'btn';
   prev.textContent = '上一頁';
   prev.disabled = meta.page <= 1;
-  prev.onclick = () => loadEntityPage(key, meta.page - 1, meta.query || '');
+  prev.onclick = () => loadEntityPage(key, meta.page - 1, meta.query || '', true, meta.pageCursors?.[meta.page - 1]);
 
   const text = document.createElement('span');
   text.className = 'sync-detail';
@@ -422,8 +497,12 @@ export function renderPager(key, anchorId) {
   const next = document.createElement('button');
   next.className = 'btn';
   next.textContent = '下一頁';
-  next.disabled = meta.page >= meta.pages;
-  next.onclick = () => loadEntityPage(key, meta.page + 1, meta.query || '');
+  next.disabled = !meta.nextCursor && meta.page >= meta.pages;
+  next.onclick = () => {
+    const sameSort = key !== 'inventoryItems' || meta.sort === document.getElementById('inventorySort')?.value;
+    const sameStatus = key !== 'orders' || meta.status === (state.orderStatusFilter === '全部' ? '' : state.orderStatusFilter);
+    return loadEntityPage(key, meta.page + 1, meta.query || '', true, sameSort && sameStatus ? meta.nextCursor : null);
+  };
 
   pager.replaceChildren(prev, text, next);
 }
@@ -483,6 +562,9 @@ function applyInitialPages(initialPages = {}) {
       pages: data.pages || 1,
       total: data.total || 0,
       query: '',
+      status: '',
+      sort: '',
+      nextCursor: data.nextCursor,
     };
     snapshot(stateKey);
   }
@@ -497,13 +579,14 @@ function dataKeysForAccount() {
 
 export function hydrateBootstrap(base = {}, source = '登入預載', refreshUi = true) {
   state.settingsVersion = base.settingsVersion ?? null;
+  state.settingsFieldVersions = base.settingsFieldVersions ?? null;
   state.dashboardSummary = base.dashboardSummary || null;
   state.glossOptions = base.glossOptions || ['PVA光', 'PVB光/油', '耐磨', '壓光', '其他'];
   state.settings = mergeSettings(base.settings || state.settings);
   changeCursor = Number(base.syncTick || 0);
   initializedRemote = true;
 
-  const keys = dataKeysForAccount();
+  const keys = dataKeysForAccount().filter(key => !['receivables', 'payables'].includes(key));
   applyInitialPages(base.initialPages || {});
   normalizeStateData();
   for (const entity of Object.keys(base.initialPages || {})) snapshot(REVERSE_ENTITY[entity] || entity);
@@ -776,6 +859,12 @@ export function saveOrderConfirmed(payload, expectedVersion) {
     }
     const saved = { ...(baseline || {}), ...sent, id: order.id, _updatedAt: result.updatedAt };
     if (Object.prototype.hasOwnProperty.call(result, 'createdAt')) saved.createdAt = result.createdAt;
+    if (Object.prototype.hasOwnProperty.call(result, 'completedAt')) saved.completedAt = result.completedAt;
+    for (const [field, value] of Object.entries(result.customerRelations || {})) {
+      if (value) saved[field] = value;
+      else delete saved[field];
+    }
+    if (result.orderNumber) saved.orderNumber = result.orderNumber;
     recordOrderConfirmation(saved);
     return { ...result, order: saved };
   })();
@@ -835,6 +924,7 @@ export async function verifyOrderSave(payload, expectedVersion) {
   if (version !== sessionVersion) throw new Error('登入已變更，請重新核對。');
   if (!item) return { status: 'missing' };
   const ignored = new Set(['_updatedAt', '_expectedVersion', 'createdAt', 'sortOrder', 'updatedAt']);
+  if (Number(expectedVersion) === 0 && !payload.orderNumber && /^WO-\d{8}-\d{3,}$/.test(item.orderNumber)) ignored.add('orderNumber');
   const matches = Object.keys(payload).filter(key => !ignored.has(key)).every(key => JSON.stringify(item[key]) === JSON.stringify(payload[key]));
   if (matches && item._updatedAt > Number(expectedVersion)) {
     if (!canApplyReview(item)) return { status: 'different', item };
@@ -925,41 +1015,62 @@ export function moveOrder(id, targetId, after = false) {
   return operation;
 }
 
-function applyChange(change) {
+function applyChange(change, loadedRows) {
   const key = REVERSE_ENTITY[change.entity];
   if (!key) return;
+  if (['receivables', 'payables'].includes(key) && Number(change.updatedAt) <= state.financeSnapshotCursor) return;
 
-  const rows = state[key] || [];
-  const index = rows.findIndex((row) => row.id === change.id);
+  if (!loadedRows.has(key)) loadedRows.set(key, new Map((state[key] || []).map(row => [row.id, row])));
+  const rows = loadedRows.get(key);
+  const existing = rows.get(change.id);
   const baseline = snapshots[key] || new Map();
   const knownVersion = JSON.parse(baseline.get(change.id) || 'null')?._updatedAt || 0;
   // A pull started before our save can finish after it. Never downgrade a
   // snapshot or apply an older deletion from that delayed response.
   if (Number(change.updatedAt) <= Number(knownVersion)) return;
-  const local = index >= 0 ? JSON.stringify(rows[index]) : undefined;
+  const local = existing ? JSON.stringify(existing) : undefined;
   if (local !== baseline.get(change.id)) {
-    if (key==='orders' && index>=0 && !change.deleted && baseline.has(change.id)) {
+    if (key==='orders' && existing && !change.deleted && baseline.has(change.id)) {
       const remote=normalizeOrder({...change.data,id:change.id,_updatedAt:change.updatedAt});
       if (sameOrderBusiness(JSON.parse(baseline.get(change.id)),remote)) {
-        rows[index].sortOrder=remote.sortOrder;
-        rows[index]._updatedAt=remote._updatedAt;
+        existing.sortOrder=remote.sortOrder;
+        existing._updatedAt=remote._updatedAt;
         baseline.set(change.id,JSON.stringify(remote));
       }
     }
     return;
   }
   if (change.deleted) {
-    if (index >= 0) rows.splice(index, 1);
+    rows.delete(change.id);
     baseline.delete(change.id);
     return key;
   }
 
-  const next = { ...(change.data || {}), id: change.id, _updatedAt: change.updatedAt };
-  if (index >= 0) rows[index] = next;
-  else if (rows.length < 100) rows.unshift(next);
-  if (rows.some((row) => row.id === change.id)) baseline.set(change.id, JSON.stringify(next));
+  if (!existing && rows.size >= 100 && !(['receivables', 'payables'].includes(key) && state.financeRecords)) return;
+  let next = { ...(change.data || {}), id: change.id, _updatedAt: change.updatedAt };
+  if (key === 'orders') next = normalizeOrder(next);
+  if (key === 'customers') next = normalizeCustomer(next);
+  if (key === 'priceRules') next = normalizePriceRule(next);
+  rows.set(change.id, next);
+  baseline.set(change.id, JSON.stringify(next));
   snapshots[key] = baseline;
   return key;
+}
+
+function updateFinanceSnapshot(changes) {
+  if (!state.financeRecords) return;
+  const updated = new Map();
+  for (const change of changes) {
+    const key = change.entity;
+    if (!['orders', 'customers', 'audits'].includes(key) || Number(change.updatedAt) <= state.financeSnapshotCursor) continue;
+    if (!updated.has(key)) updated.set(key, new Map((state.financeRecords[key] || []).map(row => [row.id, row])));
+    const rows = updated.get(key);
+    const previous = rows.get(change.id);
+    if (previous && Number(previous._updatedAt) >= Number(change.updatedAt)) continue;
+    if (change.deleted) rows.delete(change.id);
+    else rows.set(change.id, { ...change.data, id: change.id, _updatedAt: change.updatedAt });
+  }
+  for (const [key, rows] of updated) state.financeRecords[key] = [...rows.values()];
 }
 
 export function pullServerState() {
@@ -988,19 +1099,44 @@ async function pullServerChanges() {
   try {
     const data = await jsonRequest(`/api/changes?since=${changeCursor}&limit=5000`, { headers: headers() });
     if (version !== sessionVersion) return;
-    const applied = (data.changes || []).filter((change) => applyChange(change));
-    changeCursor = Math.max(changeCursor, Number(data.cursor || 0));
-    normalizeStateData();
-    for (const change of applied) {
-      const key = REVERSE_ENTITY[change.entity];
-      const row = state[key].find((item) => item.id === change.id);
-      if (row) snapshots[key].set(change.id, JSON.stringify(row));
+    const loadedRows = new Map();
+    for (const change of data.changes || []) applyChange(change, loadedRows);
+    for (const [key, rows] of loadedRows) {
+      const existingIds = new Set(state[key].map(row => row.id));
+      const added = [];
+      const retained = [];
+      for (const [id, row] of rows) (existingIds.has(id) ? retained : added).push(row);
+      state[key] = [...added.reverse(), ...retained];
     }
-    const financeChanged = (data.changes || []).some(change => ['orders', 'customers', 'receivables', 'payables', 'audits'].includes(change.entity));
-    const loadFinance = Date.now() < state.financeUntil && (!state.financeRecords || financeChanged);
-    if (loadFinance || Date.now() >= state.financeUntil) await loadFinanceData();
+    changeCursor = Math.max(changeCursor, Number(data.cursor || 0));
+    const financeUnlocked = Date.now() < state.financeUntil;
+    if (financeUnlocked) {
+      const changes = data.changes || [];
+      if (financeDataRequest?.version === version) {
+        for (const change of changes) {
+          if (['orders', 'customers', 'receivables', 'payables', 'audits'].includes(change.entity)) {
+            financeDataRequest.changes.push(change);
+          }
+        }
+      }
+      updateFinanceSnapshot(changes);
+      if (changes.some(change => ['orders', 'receivables', 'payables'].includes(change.entity))) state.financeRevision++;
+    } else if (state.financeUntil || state.financeRecords || state.financeOverview) {
+      expireFinanceData();
+    }
     if (version !== sessionVersion) return;
-    if (data.changes?.length || loadFinance) refresh();
+    if (data.changes?.length) refresh();
+    const inventoryPage = state.pagination.inventoryItems;
+    if (inventoryPage?.summary && loadedRows.has('inventoryItems')) {
+      const inventory = document.getElementById('inventoryView');
+      if (inventory && !inventory.classList.contains('hidden')) {
+        void loadEntityPage('inventoryItems', inventoryPage.page, inventoryPage.query).catch(error => {
+          if (version === sessionVersion) setUi('庫存摘要更新失敗', error.message, false);
+        });
+      } else {
+        delete inventoryPage.summary;
+      }
+    }
     setIdleSyncUi('增量同步');
     if (!state.dashboardSummary || (data.changes || []).some(change => ['orders', 'inventory', 'receivables', 'payables', 'audits'].includes(change.entity))) {
       refreshDashboardInBackground();

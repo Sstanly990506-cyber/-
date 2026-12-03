@@ -1,4 +1,4 @@
-import { normalizePricingTier } from './pricing.js';
+import { normalizePricingTier } from './pricing.js?v=20261203-code-improvements-4';
 
 export const COATING_LABELS = {
   PVA: 'PVA光',

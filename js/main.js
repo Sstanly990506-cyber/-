@@ -1,7 +1,7 @@
-import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261126-workflow-1';
+import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
 import { initializePresence } from './presence.js?v=20261023-collaboration-1';
-import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-audit-fixes-1';
+import { applyUiSettings, bindSettingsEvents, renderSettings } from './settings.js?v=20261203-code-improvements-4';
 import {
   state,
   configureStore,
@@ -10,32 +10,84 @@ import {
   saveState,
   saveRecordConfirmed,
   loadEntityPage,
+  readOrderForReview,
+  acceptReviewedOrder,
   pullServerState,
   hydrateBootstrap,
   setAuthToken,
   getIntegrityReport,
   appendSystemEvent,
-} from './store.js?v=20261128-operations-1';
+} from './store.js?v=20261203-code-improvements-4';
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
-import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange } from './orders.js?v=20261203-audit-fixes-1';
-import { unlockFinanceSession, loadFinanceData } from './store.js?v=20261128-operations-1';
-import { renderFinance, bindFinanceEvents } from './finance.js?v=20261203-audit-fixes-1';
-import { renderAudits, bindAuditEvents } from './audit.js?v=20261003-system-audit-1';
-import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261128-operations-1';
-import { renderOpsCenter, bindOpsCenterEvents } from './ops-center.js?v=20261126-workflow-1';
-import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261128-operations-1';
-import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-home-clock-1';
+import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-4';
+import { unlockFinanceSession } from './store.js?v=20261203-code-improvements-4';
+import { renderTrips, bindTripEvents, loadTripOrders } from './trips.js?v=20261203-code-improvements-4';
+import { renderInventory, bindInventoryEvents } from './inventory.js?v=20261203-code-improvements-4';
+import { renderNotifications, bindNotificationEvents, refreshLineStatus } from './notifications.js?v=20261203-code-improvements-4';
 function proactiveNotify() {
   return buildSystemAlerts();
 }
-const APP_BUILD = '20261203-home-clock-1';
-import { initializeLocalAi } from './local-ai.js?v=20261128-operations-1';
+const APP_BUILD = '20261203-code-improvements-4';
+import { initializeLocalAi } from './local-ai.js?v=20261203-code-improvements-4';
 const views = ['loginView', 'dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView', 'settingsView'];
 let internalViewsFragment = null;
 let internalViewsMounted = true;
 let storeSyncStarted = false;
 let financeUnlockedUntil = 0;
+let financeGatePending = false;
 let activeViewId = 'loginView';
+const lazyViews = {
+  financeView: async () => {
+    const controls = [...$('financeView').querySelectorAll('button[data-finance-screen]')];
+    for (const button of controls) button.disabled = true;
+    const finance = await import('./finance.js?v=20261203-code-improvements-4');
+    finance.bindFinanceEvents(state, saveState, renderAll);
+    for (const button of controls) button.disabled = false;
+    return finance.renderFinance;
+  },
+  auditView: async () => {
+    const audit = await import('./audit.js?v=20261003-system-audit-1');
+    audit.bindAuditEvents(state, saveState, renderAll);
+    return audit.renderAudits;
+  },
+  opsCenterView: async () => {
+    const ops = await import('./ops-center.js?v=20261203-code-improvements-4');
+    ops.bindOpsCenterEvents();
+    return ops.renderOpsCenter;
+  },
+};
+const lazyRenders = new Map();
+const lazyLoads = new Map();
+
+function renderLazyView(view) {
+  if (!isModuleEnabled(view)) return;
+  if (lazyRenders.has(view)) {
+    void lazyRenders.get(view)(state);
+    return;
+  }
+  if (lazyLoads.has(view)) return;
+  const status = $(view)?.querySelector('[data-module-load-status]') || document.createElement('p');
+  status.dataset.moduleLoadStatus = '';
+  status.className = 'sub';
+  status.setAttribute('role', 'status');
+  status.textContent = '載入中…';
+  $(view)?.prepend(status);
+  const load = lazyViews[view]().then(render => {
+    lazyRenders.set(view, render);
+    status.remove();
+    if (activeViewId === view && state.authToken && hasViewPermission(view)) renderAll();
+  }).catch(error => {
+    console.error(error);
+    status.textContent = '載入失敗，';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn';
+    retry.textContent = '重試';
+    retry.addEventListener('click', () => renderLazyView(view), { once: true });
+    status.append(retry);
+  }).finally(() => lazyLoads.delete(view));
+  lazyLoads.set(view, load);
+}
 let loginInFlight = false;
 let loginAttemptId = 0;
 const REMEMBER_MARKER_KEY = 'sanqingRememberEnabled';
@@ -440,16 +492,16 @@ function renderAll() {
       }
       break;
     case 'auditView':
-      if (isModuleEnabled('auditView')) renderAudits(state);
+      renderLazyView('auditView');
       break;
     case 'financeView':
-      if (isModuleEnabled('financeView') && Date.now() < financeUnlockedUntil) renderFinance(state);
+      if (Date.now() < financeUnlockedUntil) renderLazyView('financeView');
       break;
     case 'tripsView':
       if (isModuleEnabled('tripsView')) renderTrips(state);
       break;
     case 'opsCenterView':
-      if (isModuleEnabled('opsCenterView')) renderOpsCenter(state);
+      renderLazyView('opsCenterView');
       break;
     case 'inventoryView':
       if (isModuleEnabled('inventoryView')) renderInventory(state);
@@ -496,6 +548,7 @@ function showView(id) {
     return;
   }
   if (id !== 'loginView') mountInternalViews();
+  if (activeViewId === 'ordersView' && id !== 'ordersView') cancelOrderRecognition();
   activeViewId = id;
   views.forEach((v) => $(v)?.classList.add('hidden'));
   const panel = $(id);
@@ -512,6 +565,12 @@ function showView(id) {
   }
   renderAll();
   if (id === 'tripsView') void loadTripOrders(state);
+  if (id === 'inventoryView' && isModuleEnabled('inventoryView')) {
+    const owner = state.authToken;
+    void loadEntityPage('inventoryItems', 1, $('inventorySearch')?.value || '').catch(error => {
+      if (state.authToken === owner) $('inventoryOperationStatus').textContent = `庫存載入失敗：${error.message}`;
+    });
+  }
   if (id === 'notificationsView' && isModuleEnabled('notificationsView')) {
     refreshLineStatus(state);
   }
@@ -543,14 +602,14 @@ async function verifyFinancePassword(password) {
 }
 
 async function openFinanceGate() {
-  let refreshed = false;
+  if (financeGatePending) return;
   if (!hasViewPermission('financeView')) return alert(isModuleEnabled('financeView') ? '此帳號沒有財經模組權限。' : '財經模組目前已停用。');
   if (Date.now() >= financeUnlockedUntil) {
     const password = window.prompt('請輸入財經系統額外密碼');
     if (!password) return;
+    financeGatePending = true;
     try {
       await verifyFinancePassword(password);
-      refreshed = true;
       financeUnlockedUntil = state.financeUntil;
       appendSystemEvent('財經系統額外密碼驗證成功', 'info', { role: state.userRole || 'viewer' });
       saveState();
@@ -558,9 +617,10 @@ async function openFinanceGate() {
       appendSystemEvent('財經系統額外密碼驗證失敗', 'warning', { role: state.userRole || 'viewer' });
       saveState();
       return alert(err?.message === 'finance role required' ? '此帳號沒有財經模組權限。' : err?.message === 'invalid finance password' ? '財經系統密碼錯誤或尚未設定。' : err?.message || '財務資料讀取失敗，請稍後重試。');
+    } finally {
+      financeGatePending = false;
     }
   }
-  try { if (!refreshed) await loadFinanceData(); } catch (err) { return alert(err.message); }
   showView('financeView');
 }
 
@@ -572,6 +632,7 @@ function bindCoreEvents() {
     const password = $('password').value;
     const remember = !!$('rememberLogin')?.checked;
     if (!username || !password) return alert('請輸入帳號與密碼');
+    const loginStarted = performance.now();
 
     let account = null;
     let token = '';
@@ -613,6 +674,8 @@ function bindCoreEvents() {
 
     if (attemptId !== loginAttemptId) return;
     enterAuthenticatedSession(account, token, bootstrap);
+    performance.clearMeasures('sanqing:login-to-view');
+    performance.measure('sanqing:login-to-view', { start: loginStarted, end: performance.now() });
     loginInFlight = false;
     setLoginBusy(false);
     startAuthenticatedSync().then(() => {
@@ -718,19 +781,31 @@ try {
   bindCoreEvents();
   bindCustomerEvents(state, saveRecordConfirmed, renderAll);
   bindOrderEvents(state, saveState, renderAll);
-  bindFinanceEvents(state, saveState, renderAll);
-  bindAuditEvents(state, saveState, renderAll);
   bindTripEvents(state, saveState, renderAll);
   bindInventoryEvents(state, saveRecordConfirmed, loadEntityPage);
   bindNotificationEvents(state, saveState, renderAll);
-  bindOpsCenterEvents();
   bindSettingsEvents(state, saveState, renderAll);
   bindSettingsNavigation();
-  window.addEventListener('app:open-order-detail', (e) => {
+  window.addEventListener('app:open-order-detail', async (e) => {
     const orderId = e.detail?.orderId;
     if (!orderId) return;
-    showView('ordersView');
-    openOrderForEdit(state, orderId);
+    if (!hasViewPermission('ordersView')) { alert('此帳號沒有工單模組權限。'); return; }
+    const owner = state.authToken;
+    const origin = activeViewId;
+    const current = () => state.authToken === owner && activeViewId === origin;
+    try {
+      if (!state.orders.some(order => order.id === orderId)) {
+        const order = await readOrderForReview(orderId);
+        if (!current()) return;
+        if (!order) throw new Error('這張工單已不存在，請更新營運中心後再試。');
+        acceptReviewedOrder(order);
+      }
+      if (!current()) return;
+      showView('ordersView');
+      openOrderForEdit(state, orderId);
+    } catch (error) {
+      if (current()) alert(error.message);
+    }
   });
   window.__appBootstrapped = true;
   unmountInternalViews();

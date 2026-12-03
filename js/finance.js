@@ -1,18 +1,28 @@
-import { bindLinePush } from './line-push.js';
-import { $, COMPANY_INFO, money, downloadCsv, getTodayText, escapeHtml } from './shared.js?v=20261126-workflow-1';
-import { getOrderReceivableKey, isRecordDirty } from './store.js?v=20261128-operations-1';
-import { toTaiInch } from './pricing.js';
-import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js';
+import { subtractMoney, sumMoney } from './money.js?v=20261203-code-improvements-4';
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-4';
+import { createBusyAction } from './busy-action.js';
+import { bindLinePush } from './line-push.js?v=20261203-code-improvements-4';
+import { $, COMPANY_INFO, money, downloadCsv, getTodayText, businessDateText, formatBusinessTimestamp, daysSinceBusinessDate, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
+import { getOrderReceivableKey, isRecordDirty, loadFinanceData, loadFinanceOverview, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
+import { toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
+import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-4';
+
+function dueByBusinessDay(date, offset, today = getTodayText()) {
+  const day = businessDateText(date);
+  return !!day
+    && daysSinceBusinessDate(day, today) >= -offset;
+}
 
 export function reportState(state) {
   if (!state.financeRecords) return state;
-  const full = { ...state };
+  const full = { ...state, financeRecords: null };
   for (const entity of ['orders', 'customers', 'receivables', 'payables', 'audits']) {
     if (['receivables', 'payables'].includes(entity)) continue;
     const rows = new Map((state.financeRecords[entity] || []).map(row => [row.id, row]));
     for (const row of state[entity] || []) {
       const saved = rows.get(row.id);
-      if (!saved || isRecordDirty(entity, row) || Number(row._updatedAt || 0) > Number(saved._updatedAt || 0)) rows.set(row.id, row);
+      const knownVersion = saved?._updatedAt ?? state.financeSnapshotCursor ?? 0;
+      if (isRecordDirty(entity, row) || Number(row._updatedAt || 0) > Number(knownVersion)) rows.set(row.id, row);
     }
     full[entity] = [...rows.values()];
   }
@@ -64,9 +74,11 @@ async function generateMonthlyStatement(state) {
   if (!customer) { $('monthlySummary').textContent = '請先選擇客戶。'; return; }
   const options = { customerId, month: $('monthlyMonth').value, taxRate: $('monthlyTaxRate').value, includePending: $('monthlyIncludePending').checked };
   $('monthlyGenerateBtn').disabled = true;
-  $('monthlySummary').textContent = '正在讀取這位客戶的全部工單…';
+  $('monthlySummary').textContent = '正在讀取這位客戶本月的工單…';
   try {
-    const orders = await fetchStatementRecords('orders', token, customer.name);
+    const params = new URLSearchParams({ customerId, month: options.month, includePending: options.includePending ? '1' : '0' });
+    const data = await readApiJson(`/api/finance/statement-orders?${params}`, token);
+    const orders = data.items;
     if (token !== state.authToken || generation !== monthlyGeneration) return;
     monthlyPreview = buildMonthlyStatement({ customers, orders }, options);
     const report = monthlyPreview;
@@ -96,14 +108,74 @@ function outputMonthlyStatement(state, print = false) {
 }
 
 const selectedInvoiceOrderIds = new Set();
+const detailScreens = new Set(['concerns', 'entry', 'workspace']);
+let financeScreenLoad;
+let financeScreenError;
+
+function financeOverviewKey(state) {
+  return JSON.stringify([state.reportRange.start, state.reportRange.end, state.financeRevision, getTodayText(),
+    state.settings.receivableOverdueDays, state.settings.payableWarningDays]);
+}
+
+function queueFinanceScreenLoad(state, details) {
+  const token = state.authToken;
+  const kind = details ? 'details' : 'overview';
+  const key = details ? '' : financeOverviewKey(state);
+  const sameRequest = entry => entry?.token === token && entry.kind === kind && entry.key === key;
+  const message = details ? '正在讀取財務明細…' : '正在讀取財務摘要…';
+  if (sameRequest(financeScreenLoad)) {
+    setFinanceLoadStatus(message);
+    return;
+  }
+  if (sameRequest(financeScreenError)) {
+    setFinanceLoadStatus(financeScreenError.message, true);
+    return;
+  }
+  const entry = { token, kind, key };
+  financeScreenLoad = entry;
+  setFinanceLoadStatus(message);
+  const current = () => financeScreenLoad === entry && state.authToken === token && Date.now() < state.financeUntil;
+  const { start, end } = state.reportRange;
+  const request = details ? loadFinanceData() : loadFinanceOverview(start, end);
+  void request.then(summary => {
+    if (!current()) return;
+    financeScreenLoad = null;
+    if (!details && summary) state.financeOverview = { key, summary };
+    renderFinance(state);
+  }).catch(error => {
+    if (!current()) return;
+    financeScreenLoad = null;
+    financeScreenError = { ...entry, message: `財務資料載入失敗。\n${error.message}` };
+    renderFinance(state);
+  });
+}
+
+function setFinanceLoadStatus(message = '', failed = false) {
+  const area = $('financeLoadStatus');
+  if (!area) return;
+  area.classList.toggle('hidden', !message);
+  area.querySelector('[role=status]').textContent = message;
+  $('retryFinanceData')?.classList.toggle('hidden', !failed);
+}
+
+function renderFinanceKpis(summary = {}) {
+  for (const [id, key] of Object.entries({
+    kpiReceivable: 'receivable', kpiPayable: 'payable', kpiIncome: 'income',
+    kpiExpense: 'expense', kpiNet: 'net', financeConcernCount: 'concerns',
+  })) {
+    const element = $(id);
+    if (element) element.textContent = summary[key] == null ? '—' : money(summary[key]);
+  }
+}
 
 // escapeHtml(value) is imported from shared.js so finance output uses one sanitizer.
 
 function inRange(state, dateText) {
   const { start, end } = state.reportRange;
-  if (!dateText) return true;
-  if (start && dateText < start) return false;
-  if (end && dateText > end) return false;
+  const date = businessDateText(dateText);
+  if (!date) return true;
+  if (start && date < start) return false;
+  if (end && date > end) return false;
   return true;
 }
 
@@ -179,14 +251,34 @@ function invoiceBuyer(order) {
   return (order.billingCustomer || order.downstream || order.upstream || '').trim();
 }
 
+function invoiceBuyerLookup(customers) {
+  const byId = new Map();
+  const byName = new Map();
+  for (const customer of customers) {
+    const name = String(customer.name || '').trim();
+    byId.set(customer.id, customer);
+    byName.set(name, byName.has(name) ? null : customer);
+  }
+  return order => {
+    const name = invoiceBuyer(order);
+    const id = order.billingCustomerId;
+    const customer = id ? byId.get(id) : byName.get(name);
+    const ambiguous = !id && !!name && customer === null;
+    const customerId = id || customer?.id;
+    return { name: customer?.name?.trim() || name, customer, ambiguous,
+      key: customerId ? `id:${customerId}` : name && !ambiguous ? `name:${name}` : '' };
+  };
+}
+
 function applyInvoiceBuyerBySelection(state) {
+  state = reportState(state);
   const selected = getSelectedInvoiceOrders(state);
-  const name = selected.length ? invoiceBuyer(selected[0]) : '';
+  const primary = selected[0];
+  const { customer, name = '', key = '' } = primary ? invoiceBuyerLookup(state.customers)(primary) : {};
   const buyer = $('invoiceBuyerName');
-  if (name && buyer.dataset.selectedBuyer === name) return;
-  const customer = reportState(state).customers.find(row => row.name.trim() === name);
+  if (key && buyer.dataset.selectedBuyer === key) return;
   buyer.value = name;
-  buyer.dataset.selectedBuyer = name;
+  buyer.dataset.selectedBuyer = key;
   $('invoiceBuyerTaxId').value = customer?.taxId || '';
   $('invoiceBuyerAddress').value = customer?.address || '';
 }
@@ -206,6 +298,7 @@ function renderInvoicePicker(state) {
   const wrap = $('invoiceOrdersList');
   const summary = $('invoiceSelectSummary');
   if (!wrap || !summary) return;
+  state = reportState(state);
   wrap.innerHTML = '';
 
   const orders = getInvoiceEligibleOrders(state);
@@ -215,35 +308,42 @@ function renderInvoicePicker(state) {
     return;
   }
 
-  const selectedBuyer = getSelectedInvoiceOrders(state).map(invoiceBuyer)[0];
+  const lookup = invoiceBuyerLookup(state.customers);
+  const primary = getSelectedInvoiceOrders(state)[0];
+  const selectedBuyer = primary && lookup(primary).key;
   orders.forEach((order) => {
+    const { key, ambiguous } = lookup(order);
+    const checked = selectedInvoiceOrderIds.has(order.id);
     const row = document.createElement('label');
     row.className = 'invoice-order-item';
     row.innerHTML = `
-      <input type="checkbox" data-invoice-order-id="${escapeHtml(order.id)}" ${!invoiceBuyer(order) || (selectedBuyer && invoiceBuyer(order) !== selectedBuyer) ? 'disabled' : ''} ${selectedInvoiceOrderIds.has(order.id) ? 'checked' : ''} />
+      <input type="checkbox" data-invoice-order-id="${escapeHtml(order.id)}" ${!checked && (!key || (selectedBuyer && key !== selectedBuyer)) ? 'disabled' : ''} ${checked ? 'checked' : ''} />
       <strong>${escapeHtml(order.orderNumber || '未命名工單')}</strong>
-      <span>${escapeHtml(order.billingCustomer || order.downstream || order.upstream || '-')}</span>
+      <span>${escapeHtml(invoiceBuyer(order) || '-')}${ambiguous ? '（請先確認工單客戶）' : ''}</span>
       <span>${escapeHtml(order.orderDate || '-')}</span>
       <span>NT$ ${money(order.totalPrice || 0)}</span>`;
     wrap.append(row);
   });
 
   const selected = getSelectedInvoiceOrders(state);
-  const total = selected.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
+  const total = sumMoney(selected, row => row.totalPrice);
   summary.textContent = `已選 ${selected.length} 筆，總價 ${money(total)} 元`;
 }
 
 function openInvoiceWindow(state) {
+  state = reportState(state);
   const selected = getSelectedInvoiceOrders(state);
   if (!selected.length) {
     alert('請先選擇要開發票的工單。');
     return;
   }
   const meta = getInvoiceMeta();
-  if (!meta.buyerName || selected.some(order => invoiceBuyer(order) !== meta.buyerName)) {
+  const lookup = invoiceBuyerLookup(state.customers);
+  const { key, name } = lookup(selected[0]);
+  if (!meta.buyerName || !key || meta.buyerName !== name || selected.some(order => lookup(order).key !== key)) {
     return alert('請確認買方名稱與每張工單的客戶一致，再匯出發票。');
   }
-  const total = selected.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
+  const total = sumMoney(selected, row => row.totalPrice);
   const rows = selected
     .map((o, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(o.orderNumber || '-')}</td><td>${escapeHtml(o.billingCustomer || o.downstream || o.upstream || '-')}</td><td>${escapeHtml(o.orderDate || '-')}</td><td style="text-align:right;">${money(o.totalPrice || 0)}</td></tr>`)
     .join('');
@@ -262,17 +362,22 @@ function openInvoiceWindow(state) {
 export function getLinkedReceivablesData(state) {
   state = reportState(state);
   const orderMap = new Map();
+  const idsByNumber = new Map();
 
   state.orders
     .filter((o) => ['已完成', '已送出'].includes(o.status))
     .filter((o) => inRange(state, o.orderDate))
     .forEach((o) => {
-      const key = getOrderReceivableKey(o);
+      const number = getOrderReceivableKey(o);
+      const key = o.id || number;
+      const ids = idsByNumber.get(number) || [];
+      ids.push(key);
+      idsByNumber.set(number, ids);
       orderMap.set(key, {
         key,
         date: o.orderDate || '',
         customer: o.billingCustomer || o.downstream || o.upstream || '-',
-        orderNumber: key,
+        orderNumber: number,
         amount: Number(o.totalPrice || 0),
         received: 0,
       });
@@ -281,12 +386,14 @@ export function getLinkedReceivablesData(state) {
   state.receivables
     .filter((item) => inRange(state, item.date || ''))
     .forEach((item) => {
-      const key = (item.orderNumber || '').trim() || item.id;
+      const number = (item.orderNumber || '').trim();
+      const candidates = idsByNumber.get(number);
+      const key = item.orderId || (candidates?.length === 1 ? candidates[0] : item.id);
       const linked = orderMap.get(key);
       if (linked) {
         linked.date = item.date || linked.date;
         linked.customer = item.customer || linked.customer;
-        linked.amount = Number(item.amount || linked.amount || 0);
+        linked.amount = Number(item.amount ?? linked.amount ?? 0);
         linked.received = Number(item.received || 0);
         return;
       }
@@ -301,8 +408,8 @@ export function getLinkedReceivablesData(state) {
     });
 
   return [...orderMap.values()].map((item) => {
-    const remain = Math.max(0, Number(item.amount) - Number(item.received));
-    const age = item.date ? Math.floor((Date.now() - new Date(item.date).getTime()) / 86400000) : 0;
+    const remain = Math.max(0, subtractMoney(item.amount, item.received));
+    const age = daysSinceBusinessDate(item.date);
     return { ...item, remain, age };
   });
 }
@@ -313,7 +420,7 @@ export function getReportBData(state) {
     const revenue = Number(o.totalPrice || 0);
     const value = o.actualCost;
     const cost = value == null || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0 ? null : Number(value);
-    return { orderNumber: o.orderNumber, customer: o.billingCustomer || o.downstream || o.upstream, revenue, cost, gross: cost == null ? null : revenue - cost };
+    return { orderNumber: o.orderNumber, customer: o.billingCustomer || o.downstream || o.upstream, revenue, cost, gross: cost == null ? null : subtractMoney(revenue, cost) };
   });
 }
 
@@ -321,16 +428,20 @@ function getReportCData(state) {
   state = reportState(state);
   const map = new Map();
   state.receivables.filter((r) => inRange(state, r.date)).forEach((r) => {
-    const month = (r.date || '').slice(0, 7) || '日期未填';
-    if (!map.has(month)) map.set(month, { month, income: 0, expense: 0 });
-    map.get(month).income += Number(r.received || 0);
+    const month = businessDateText(r.date).slice(0, 7) || '日期未填';
+    if (!map.has(month)) map.set(month, { month, income: [], expense: [] });
+    map.get(month).income.push(r.received);
   });
   state.payables.filter((p) => inRange(state, p.date)).forEach((p) => {
-    const month = (p.date || '').slice(0, 7) || '日期未填';
-    if (!map.has(month)) map.set(month, { month, income: 0, expense: 0 });
-    map.get(month).expense += Number(p.paid || 0);
+    const month = businessDateText(p.date).slice(0, 7) || '日期未填';
+    if (!map.has(month)) map.set(month, { month, income: [], expense: [] });
+    map.get(month).expense.push(p.paid);
   });
-  return [...map.values()].sort((a, b) => b.month.localeCompare(a.month)).map((m) => ({ ...m, net: m.income - m.expense }));
+  return [...map.values()].sort((a, b) => b.month.localeCompare(a.month)).map(row => {
+    const income = sumMoney(row.income);
+    const expense = sumMoney(row.expense);
+    return { month: row.month, income, expense, net: subtractMoney(income, expense) };
+  });
 }
 
 function currentMonthText() {
@@ -340,25 +451,25 @@ function currentMonthText() {
 function getMonthCloseData(state, reportA, month) {
   state = reportState(state);
   const target = month || currentMonthText();
-  const receivables = reportA.filter((r) => (r.date || '').slice(0, 7) === target);
+  const receivables = reportA.filter((r) => businessDateText(r.date).slice(0, 7) === target);
   const payables = state.payables
-    .filter((p) => (p.date || '').slice(0, 7) === target)
-    .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }));
-  const receivableTotal = receivables.reduce((sum, r) => sum + Number(r.amount || 0), 0);
-  const receivedTotal = receivables.reduce((sum, r) => sum + Number(r.received || 0), 0);
-  const payableTotal = payables.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-  const paidTotal = payables.reduce((sum, p) => sum + Number(p.paid || 0), 0);
+    .filter((p) => businessDateText(p.date).slice(0, 7) === target)
+    .map((p) => ({ ...p, unpaid: Math.max(0, subtractMoney(p.amount, p.paid)) }));
+  const receivableTotal = sumMoney(receivables, row => row.amount);
+  const receivedTotal = sumMoney(receivables, row => row.received);
+  const payableTotal = sumMoney(payables, row => row.amount);
+  const paidTotal = sumMoney(payables, row => row.paid);
   return {
     month: target,
     receivables,
     payables,
     receivableTotal,
     receivedTotal,
-    receivableUnpaid: Math.max(0, receivableTotal - receivedTotal),
+    receivableUnpaid: Math.max(0, subtractMoney(receivableTotal, receivedTotal)),
     payableTotal,
     paidTotal,
-    payableUnpaid: Math.max(0, payableTotal - paidTotal),
-    cashNet: receivedTotal - paidTotal,
+    payableUnpaid: Math.max(0, subtractMoney(payableTotal, paidTotal)),
+    cashNet: subtractMoney(receivedTotal, paidTotal),
   };
 }
 
@@ -390,7 +501,7 @@ function getCustomerStatementRows(state, reportA) {
   if (!customer) return { customer, month, rows: [] };
   const key = customer.toLowerCase();
   const rows = reportA
-    .filter((r) => (r.date || '').slice(0, 7) === month)
+    .filter((r) => businessDateText(r.date).slice(0, 7) === month)
     .filter((r) => String(r.customer || '').toLowerCase().includes(key))
     .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   return { customer, month, rows };
@@ -415,12 +526,11 @@ function exportCustomerStatement(state, reportA) {
   const statement = getCustomerStatementRows(state, reportA);
   if (!statement.customer) return alert('請先輸入客人關鍵字。');
   if (!statement.rows.length) return alert('這個月份沒有符合條件的對帳資料。');
-  const totals = statement.rows.reduce((acc, r) => {
-    acc.amount += Number(r.amount || 0);
-    acc.received += Number(r.received || 0);
-    acc.remain += Number(r.remain || 0);
-    return acc;
-  }, { amount: 0, received: 0, remain: 0 });
+  const totals = {
+    amount: sumMoney(statement.rows, row => row.amount),
+    received: sumMoney(statement.rows, row => row.received),
+    remain: sumMoney(statement.rows, row => row.remain),
+  };
   downloadCsv(`statement-${statement.customer}-${statement.month}.csv`, [
     ['客人', statement.customer],
     ['月份', statement.month],
@@ -437,12 +547,11 @@ function printCustomerStatement(state, reportA) {
   const statement = getCustomerStatementRows(state, reportA);
   if (!statement.customer) return alert('請先輸入客人關鍵字。');
   if (!statement.rows.length) return alert('這個月份沒有符合條件的對帳資料。');
-  const totals = statement.rows.reduce((acc, r) => {
-    acc.amount += Number(r.amount || 0);
-    acc.received += Number(r.received || 0);
-    acc.remain += Number(r.remain || 0);
-    return acc;
-  }, { amount: 0, received: 0, remain: 0 });
+  const totals = {
+    amount: sumMoney(statement.rows, row => row.amount),
+    received: sumMoney(statement.rows, row => row.received),
+    remain: sumMoney(statement.rows, row => row.remain),
+  };
   const rows = statement.rows.map((r) => `<tr><td>${escapeHtml(r.date || '-')}</td><td>${escapeHtml(r.orderNumber || '-')}</td><td>${money(r.amount)}</td><td>${money(r.received)}</td><td>${money(r.remain)}</td></tr>`).join('');
   const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="UTF-8" /><title>客戶對帳單</title>
   <style>body{font-family:"Noto Sans TC",sans-serif;padding:18px;color:#111}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #777;padding:7px;text-align:left}.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;font-weight:700}</style></head><body>
@@ -458,8 +567,8 @@ function printCustomerStatement(state, reportA) {
 }
 
 function renderFinanceInsights(state, reportA) {
-  const received = reportA.reduce((sum, r) => sum + Number(r.received || 0), 0);
-  const unreceived = reportA.reduce((sum, r) => sum + Number(r.remain || 0), 0);
+  const received = sumMoney(reportA, row => row.received);
+  const unreceived = sumMoney(reportA, row => row.remain);
   $('financeRecvSummary').textContent = `${money(received)} / ${money(unreceived)}`;
 
   const recent = [...state.audits].slice(0, 5);
@@ -468,9 +577,7 @@ function renderFinanceInsights(state, reportA) {
     ? recent.map((a) => `<li>${escapeHtml(a.changedAt || '-')}｜${escapeHtml(a.orderNumber || '-')}｜${escapeHtml(a.field || '-')}：${escapeHtml(a.before)} → ${escapeHtml(a.after)}</li>`).join('')
     : '<li>目前沒有修改紀錄。</li>';
 
-  const dueLimit = new Date();
-  dueLimit.setDate(dueLimit.getDate() + 7);
-  const dueSoon = reportA.filter((r) => r.remain > 0 && r.date && new Date(r.date) <= dueLimit).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const dueSoon = reportA.filter((r) => r.remain > 0 && dueByBusinessDay(r.date, 7)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   $('financeDueSoonCount').textContent = String(dueSoon.length);
   const dueWrap = $('financeDueSoonList');
   dueWrap.innerHTML = dueSoon.length
@@ -492,10 +599,10 @@ function renderFinanceChartAndAnalysis(reportC, reportA) {
     }).join('')
     : '<p class="sub">目前沒有現金流資料。</p>';
 
-  const totalRecv = reportA.reduce((sum, row) => sum + Number(row.amount || 0), 0);
-  const totalReceived = reportA.reduce((sum, row) => sum + Number(row.received || 0), 0);
+  const totalRecv = sumMoney(reportA, row => row.amount);
+  const totalReceived = sumMoney(reportA, row => row.received);
   const collectionRate = totalRecv > 0 ? (totalReceived / totalRecv) * 100 : 0;
-  const avgNet = recent.length ? recent.reduce((sum, row) => sum + Number(row.net || 0), 0) / recent.length : 0;
+  const avgNet = recent.length ? sumMoney(recent, row => row.net) / recent.length : 0;
   $('financeCollectionRate').textContent = `${collectionRate.toFixed(1)}%`;
   $('financeAvgNet6m').textContent = money(Math.round(avgNet));
 
@@ -526,7 +633,7 @@ function renderFinanceQuickActions(state, reportA) {
   }
   if (payableWrap) {
     const rows = state.payables
-      .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }))
+      .map((p) => ({ ...p, unpaid: Math.max(0, subtractMoney(p.amount, p.paid)) }))
       .filter((p) => p.unpaid > 0)
       .sort((a, b) => b.unpaid - a.unpaid)
       .slice(0, 8);
@@ -546,14 +653,12 @@ function renderFinanceQuickActions(state, reportA) {
 
 function buildTodayAlerts(state, reportA) {
   const today = getTodayText();
-  const unpaidToday = state.payables.filter((p) => (p.date || '').slice(0, 10) === today && Number(p.amount || 0) > Number(p.paid || 0));
-  const auditToday = state.audits.filter((a) => Number.isFinite(Date.parse(a.changedAt)) && getTodayText(new Date(a.changedAt)) === today);
-  const dueLimit = new Date();
-  dueLimit.setDate(dueLimit.getDate() + 1);
-  const dueSoon = reportA.filter((r) => r.remain > 0 && r.date && new Date(r.date) <= dueLimit);
+  const unpaidToday = state.payables.filter((p) => businessDateText(p.date) === today && Number(p.amount || 0) > Number(p.paid || 0));
+  const auditToday = state.audits.filter((a) => businessDateText(a.changedAt) === today);
+  const dueSoon = reportA.filter((r) => r.remain > 0 && dueByBusinessDay(r.date, 1, today));
 
   const alerts = [];
-  unpaidToday.forEach((p) => alerts.push(`待付款：${p.vendor || '-'} / ${p.item || '-'} / 未付 ${money(Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)))}`));
+  unpaidToday.forEach((p) => alerts.push(`待付款：${p.vendor || '-'} / ${p.item || '-'} / 未付 ${money(Math.max(0, subtractMoney(p.amount, p.paid)))}`));
   dueSoon.forEach((r) => alerts.push(`帳款到期：${r.customer} / ${r.orderNumber} / 未收 ${money(r.remain)}`));
   alerts.push(...auditToday.slice(0, 3).map((a) => `今日修改：${a.orderNumber || '-'} ${a.field || '-'} ${a.before} → ${a.after}`));
   return alerts.length ? alerts : ['今日沒有待辦提醒。'];
@@ -570,13 +675,13 @@ function buildFinanceLineReminder(state, reportA) {
   const dueCritical = reportA.filter((r) => r.remain > 0 && r.age >= 30).slice(0, 5);
   const dueSoon = reportA.filter((r) => r.remain > 0 && r.age >= 7 && r.age < 30).slice(0, 5);
   const unpaid = state.payables
-    .map((p) => ({ ...p, unpaid: Math.max(0, Number(p.amount || 0) - Number(p.paid || 0)) }))
+    .map((p) => ({ ...p, unpaid: Math.max(0, subtractMoney(p.amount, p.paid)) }))
     .filter((p) => p.unpaid > 0)
     .slice(0, 5);
 
   const lines = [];
   lines.push(`${COMPANY_INFO.name} 財經提醒`);
-  lines.push(`時間：${new Date().toLocaleString()}`);
+  lines.push(`時間：${formatBusinessTimestamp(Date.now())}`);
   lines.push('');
 
   if (dueCritical.length) {
@@ -609,14 +714,14 @@ function getFinanceConcernCount(state, reportA) {
   const payableDays = Number(state.settings?.payableWarningDays || 14);
   const overdueReceivables = reportA.filter((row) => row.remain > 0 && row.age >= receivableDays).length;
   const overduePayables = state.payables.filter((row) => {
-    const unpaid = Math.max(0, Number(row.amount || 0) - Number(row.paid || 0));
-    const age = row.date ? Math.floor((Date.now() - new Date(row.date).getTime()) / 86400000) : 0;
+    const unpaid = Math.max(0, subtractMoney(row.amount, row.paid));
+    const age = daysSinceBusinessDate(row.date);
     return unpaid > 0 && age >= payableDays;
   }).length;
   return overdueReceivables + overduePayables;
 }
 
-function ensureFinanceOverview(state, reportA) {
+function ensureFinanceOverview(state) {
   const main = $('financeMainScreen');
   if (!main) return;
   const heading = main.querySelector(':scope > h3');
@@ -648,10 +753,9 @@ function ensureFinanceOverview(state, reportA) {
     }
   }
 
-  if ($('financeConcernCount')) $('financeConcernCount').textContent = String(getFinanceConcernCount(state, reportA));
 }
 
-function applyFinanceScreen(state) {
+function applyFinanceScreen(state, detailsReady) {
   const active = state.financeScreen || 'main';
   const main = $('financeMainScreen');
   const workspace = $('financeWorkspaceScreen');
@@ -659,8 +763,8 @@ function applyFinanceScreen(state) {
   if (entry) entry.id = 'financeEntryScreen';
 
   main?.classList.toggle('hidden', !['main', 'concerns'].includes(active));
-  workspace?.classList.toggle('hidden', active !== 'workspace');
-  entry?.classList.toggle('hidden', active !== 'entry');
+  workspace?.classList.toggle('hidden', active !== 'workspace' || !detailsReady);
+  entry?.classList.toggle('hidden', active !== 'entry' || !detailsReady);
   $('financeBillingScreen')?.classList.toggle('hidden', active !== 'billing');
 
   const detailNodes = [
@@ -670,31 +774,56 @@ function applyFinanceScreen(state) {
     $('financeChartBars')?.closest('article.card'),
     $('financeReceivableActions')?.closest('.split.finance-split'),
   ].filter(Boolean);
-  detailNodes.forEach((node) => node.classList.toggle('hidden', active !== 'concerns'));
+  detailNodes.forEach((node) => node.classList.toggle('hidden', active !== 'concerns' || !detailsReady));
   $('financeOverviewIntro')?.classList.toggle('finance-concerns-open', active === 'concerns');
 }
 
 
 
 export function renderFinance(state) {
-  state = reportState(state);
   renderMonthlyCustomerOptions(state);
   if ($('monthlyCompanyPhone') && !$('monthlyCompanyPhone').value) $('monthlyCompanyPhone').value = state.settings.companyPhone || '';
+  const screen = state.financeScreen || 'main';
+  const details = detailScreens.has(screen);
+  const detailsReady = !!state.financeRecords;
+  ensureFinanceOverview(state);
+  applyFinanceScreen(state, detailsReady);
+  document.querySelectorAll('[data-finance-screen]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.financeScreen === screen);
+  });
+  setFinanceLoadStatus();
+  if (screen === 'billing') return;
+  if (!details || !detailsReady) {
+    const cached = state.financeOverview;
+    renderFinanceKpis(cached?.summary);
+    if (details || cached?.key !== financeOverviewKey(state)) queueFinanceScreenLoad(state, details);
+    return;
+  }
+
+  state = reportState(state);
+  if (screen === 'entry') {
+    autofillReceivableFromOrder(state);
+    return;
+  }
   const reportA = getLinkedReceivablesData(state);
-  const reportB = getReportBData(state);
   const reportC = getReportCData(state);
 
-  const recvOutstanding = reportA.reduce((sum, r) => sum + r.remain, 0);
-  const payOutstanding = state.payables.filter((p) => inRange(state, p.date)).reduce((sum, p) => sum + Math.max(0, Number(p.amount) - Number(p.paid)), 0);
+  const recvOutstanding = sumMoney(reportA, row => row.remain);
+  const payOutstanding = sumMoney(state.payables.filter(row => inRange(state, row.date)), row => Math.max(0, subtractMoney(row.amount, row.paid)));
   const monthKey = getTodayText().slice(0, 7);
   const monthRow = reportC.find((r) => r.month === monthKey) || { income: 0, expense: 0, net: 0 };
 
-  $('kpiReceivable').textContent = money(recvOutstanding);
-  $('kpiPayable').textContent = money(payOutstanding);
-  $('kpiIncome').textContent = money(monthRow.income);
-  $('kpiExpense').textContent = money(monthRow.expense);
-  $('kpiNet').textContent = money(monthRow.net);
+  renderFinanceKpis({ receivable: recvOutstanding, payable: payOutstanding, ...monthRow,
+    concerns: getFinanceConcernCount(state, reportA) });
 
+  if (screen === 'concerns') {
+    renderFinanceInsights(state, reportA);
+    renderTodayAlerts(state, reportA);
+    renderFinanceChartAndAnalysis(reportC, reportA);
+    renderFinanceQuickActions(state, reportA);
+    return;
+  }
+  const reportB = getReportBData(state);
   $('reportATbody').innerHTML = reportA.map((r) => `<tr><td>${escapeHtml(r.customer)}</td><td>${escapeHtml(r.orderNumber)}</td><td>${money(r.amount)}</td><td>${money(r.received)}</td><td>${money(r.remain)}</td><td>${escapeHtml(r.age)}</td></tr>`).join('');
   $('reportBTbody').innerHTML = reportB.map((r) => `<tr><td>${escapeHtml(r.orderNumber)}</td><td>${escapeHtml(r.customer)}</td><td>${money(r.revenue)}</td><td>${r.cost == null ? '尚未填成本' : money(r.cost)}</td><td>${r.gross == null ? '無法計算' : money(r.gross)}</td></tr>`).join('');
   $('reportCTbody').innerHTML = reportC.map((r) => `<tr><td>${escapeHtml(r.month)}</td><td>${money(r.income)}</td><td>${money(r.expense)}</td><td>${money(r.net)}</td></tr>`).join('');
@@ -703,27 +832,56 @@ export function renderFinance(state) {
   $('reportEnd').value = state.reportRange.end;
   renderInvoicePicker(state);
   if ($('invoiceDate') && !$('invoiceDate').value) $('invoiceDate').value = getTodayText();
-  renderFinanceInsights(state, reportA);
-  renderTodayAlerts(state, reportA);
-  renderFinanceChartAndAnalysis(reportC, reportA);
-  renderFinanceQuickActions(state, reportA);
   renderMonthClose(state, reportA);
 
-  ensureFinanceOverview(state, reportA);
-  applyFinanceScreen(state);
-
-  document.querySelectorAll('[data-finance-screen]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.financeScreen === (state.financeScreen || 'main'));
-  });
 }
 
 export function bindFinanceEvents(state, saveState, renderAll) {
+  const saveFinanceForm = createBusyAction();
+  let formOwner = state.accountId;
+  const resetFinanceForms = () => {
+    selectedInvoiceOrderIds.clear();
+    monthlyPreview = null;
+    monthlyCustomers = [];
+    monthlyGeneration++;
+    for (const id of ['receivableForm', 'payableForm', 'invoiceMetaForm']) $(id)?.reset();
+    if ($('statementCustomer')) $('statementCustomer').value = '';
+    const initialMonth = getTodayText();
+    state.reportRange.start = initialMonth.slice(0, 8) + '01';
+    state.reportRange.end = initialMonth;
+  };
+  window.addEventListener('app:auth-changed', () => {
+    if (formOwner === state.accountId) return;
+    formOwner = state.accountId;
+    resetFinanceForms();
+  });
+  window.addEventListener('app:finance-locked', resetFinanceForms);
+  $('retryFinanceData')?.addEventListener('click', () => {
+    financeScreenError = null;
+    renderFinance(state);
+  });
+  const saveEntry = async (form, entity, item, version, onSaved) => {
+    const button = form.querySelector('button[type="submit"]');
+    const token = state.authToken;
+    await saveFinanceForm({ button, controls: [...form.elements], task: async () => {
+      try {
+        if (!await saveRecordConfirmed(entity, item, version)) return;
+        form.reset();
+        onSaved?.();
+        renderAll();
+      } catch (error) {
+        if (state.authToken === token) alert(error.message);
+      }
+    } });
+  };
   $('monthlyGenerateBtn')?.addEventListener('click', () => generateMonthlyStatement(state));
   $('monthlyPrintBtn')?.addEventListener('click', () => outputMonthlyStatement(state, true));
   $('monthlyExportBtn')?.addEventListener('click', () => outputMonthlyStatement(state));
   ['monthlyCustomer', 'monthlyMonth', 'monthlyTaxRate', 'monthlyIncludePending'].forEach(id => $(id)?.addEventListener('change', () => { monthlyGeneration++; monthlyPreview = null; $('monthlyPreview').replaceChildren(); $('monthlyCustomerDetails').textContent = ''; $('monthlyWarnings').textContent = ''; $('monthlySummary').textContent = '條件已變更，請重新產生預覽。'; }));
-  $('receivableForm')?.addEventListener('submit', (e) => {
+  $('receivableForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const form = e.currentTarget;
+    if (form.querySelector('button[type=submit]').disabled) return;
     const enteredNumber = $('recvOrderNumber').value.trim();
     const matched = findOrderByNumber(state, enteredNumber);
     const orderNumber = matched?.orderNumber?.trim() || enteredNumber;
@@ -741,28 +899,23 @@ export function bindFinanceEvents(state, saveState, renderAll) {
       received: Number($('recvReceived').value || 0),
     };
 
-    const dup = state.receivables.find((r) => (r.orderNumber || '').trim() === orderNumber);
-    if (dup) {
-      dup.date = item.date;
-      dup.customer = item.customer || dup.customer;
-      dup.amount = item.amount;
-      dup.received = item.received;
-    } else {
-      state.receivables.unshift(item);
-    }
-
-    e.target.reset();
-    updateFinanceSmartHint(state);
-    saveState();
-    renderAll();
+    const existing = state.receivables.find(row => matched?.id && row.orderId === matched.id)
+      || state.receivables.find(row => !row.orderId && (row.orderNumber || '').trim() === orderNumber);
+    const record = { ...existing, ...item, id: existing?.id || item.id };
+    if (matched) record.orderId = matched.id;
+    await saveEntry(form, 'receivables', record, existing?._updatedAt || 0, () => updateFinanceSmartHint(state));
   });
 
-  $('payableForm')?.addEventListener('submit', (e) => {
+  $('payableForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    state.payables.unshift({ id: crypto.randomUUID(), date: $('payDate').value, vendor: $('payVendor').value.trim(), item: $('payItem').value.trim(), amount: Number($('payAmount').value), paid: Number($('payPaid').value) });
-    e.target.reset();
-    saveState();
-    renderAll();
+    const form = e.currentTarget;
+    if (form.querySelector('button[type=submit]').disabled) return;
+    const item = {
+      id: crypto.randomUUID(), date: $('payDate').value,
+      vendor: $('payVendor').value.trim(), item: $('payItem').value.trim(),
+      amount: Number($('payAmount').value), paid: Number($('payPaid').value),
+    };
+    await saveEntry(form, 'payables', item, 0);
   });
 
   $('applyReportRangeBtn')?.addEventListener('click', () => {
@@ -800,10 +953,16 @@ export function bindFinanceEvents(state, saveState, renderAll) {
     renderInvoicePicker(state);
   });
   $('invoiceSelectAllBtn')?.addEventListener('click', () => {
-    const eligible = getInvoiceEligibleOrders(state);
-    const buyer = getSelectedInvoiceOrders(state).map(invoiceBuyer)[0] || $('invoiceBuyerName').value.trim();
-    if (!buyer && new Set(eligible.map(invoiceBuyer)).size > 1) return alert('請先勾選這位買方的一張工單，再全選同一買方的工單。');
-    eligible.filter(order => invoiceBuyer(order) && invoiceBuyer(order) === (buyer || invoiceBuyer(eligible[0])))
+    const report = reportState(state);
+    const eligible = getInvoiceEligibleOrders(report);
+    const lookup = invoiceBuyerLookup(report.customers);
+    const primary = getSelectedInvoiceOrders(report)[0];
+    const name = $('invoiceBuyerName').value.trim();
+    const candidates = primary ? [primary] : eligible.filter(order => !name || lookup(order).name === name);
+    const buyers = new Set(candidates.map(order => lookup(order).key).filter(Boolean));
+    if (buyers.size !== 1) return alert('請先勾選這位買方的一張工單，再全選同一買方的工單。');
+    const [buyer] = buyers;
+    eligible.filter(order => lookup(order).key === buyer)
       .forEach(order => selectedInvoiceOrderIds.add(order.id));
     applyInvoiceBuyerBySelection(state);
     renderInvoicePicker(state);
@@ -816,19 +975,35 @@ export function bindFinanceEvents(state, saveState, renderAll) {
   $('exportInvoiceBtn')?.addEventListener('click', () => openInvoiceWindow(state));
   bindLinePush($('sendLineReminderBtn'), state, () => buildFinanceLineReminder(state, getLinkedReceivablesData(state)));
 
+  const confirmFinanceAction = createBusyAction();
+  const markPaid = (button, key, item, field) => confirmFinanceAction({ button, task: async () => {
+    const token = state.authToken;
+    try {
+      await saveRecordConfirmed(key, { ...item, [field]: Number(item.amount || 0) }, item._updatedAt || 0);
+    } catch (error) {
+      if (state.authToken === token) alert(error.message);
+    }
+  } });
   $('financeReceivableActions')?.addEventListener('click', (e) => {
     const done = e.target.closest('[data-finance-receivable-done]');
     const remove = e.target.closest('[data-finance-receivable-delete]');
     const key = done?.dataset.financeReceivableDone || remove?.dataset.financeReceivableDelete || '';
     if (!key) return;
-    const item = state.receivables.find((r) => ((r.orderNumber || '').trim() || r.id) === key);
+    const order = reportState(state).orders.find(row => row.id === key);
+    const number = order ? getOrderReceivableKey(order) : '';
+    const exact = state.receivables.find(row => row.id === key || row.orderId === key);
+    const legacy = number && reportState(state).orders.filter(row => getOrderReceivableKey(row) === number).length === 1
+      ? state.receivables.find(row => !row.orderId && (row.orderNumber || '').trim() === number)
+      : null;
+    const item = exact || legacy;
     if (done) {
-      if (item) {
-        item.received = Number(item.amount || 0);
-      } else {
-        const order = reportState(state).orders.find((o) => getOrderReceivableKey(o) === key);
-        if (order) state.receivables.unshift({ id: crypto.randomUUID(), source: 'manual-close', date: getTodayText(), customer: order.billingCustomer || order.downstream || order.upstream || '-', orderNumber: key, amount: Number(order.totalPrice || 0), received: Number(order.totalPrice || 0) });
-      }
+      if (item) return markPaid(done, 'receivables', item, 'received');
+      if (!order) return alert('找不到這張工單，請重新整理後再試。');
+      return markPaid(done, 'receivables', {
+        id: `manual-close-${order.id}`, source: 'manual-close', date: getTodayText(),
+        customer: order.billingCustomer || order.downstream || order.upstream || '-',
+        orderId: order.id, orderNumber: number, amount: Number(order.totalPrice || 0),
+      }, 'received');
     }
     if (remove) {
       if (!item) return alert('找不到這筆應收款資料，請重新整理後再試。');
@@ -846,7 +1021,7 @@ export function bindFinanceEvents(state, saveState, renderAll) {
     if (!id) return;
     const item = state.payables.find((p) => p.id === id);
     if (!item) return;
-    if (done) item.paid = Number(item.amount || 0);
+    if (done) return markPaid(done, 'payables', item, 'paid');
     if (remove) {
       if (!window.confirm('確定要刪除這筆應付款資料嗎？')) return;
       state.payables = state.payables.filter((p) => p.id !== id);

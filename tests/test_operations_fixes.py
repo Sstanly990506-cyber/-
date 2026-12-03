@@ -1,9 +1,11 @@
 """Regression coverage for complete data, financial gates and durable revocation."""
 import copy
+import http.client
 import io
 import json
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -41,7 +43,7 @@ class SessionTests(unittest.TestCase):
         with patch('api.service.list_records',return_value={'items':[row]}):
             self.assertEqual(service.list_entity_payload(unlocked['token'],'orders')['items'][0]['totalPrice'],123)
         with self.assertRaises(service.ApiError):service.upsert_entity_payload(unlocked['token'],'orders','o1',row)
-        with patch('api.service._all_records',return_value=[row]):
+        with patch('api.service.snapshot_entities', return_value=({'orders': [row]}, 1)):
             self.assertEqual(len(service.finance_data_payload(unlocked['token'])['records']['orders']),1)
         with patch('api.storage.time.time',return_value=unlocked['financeUntil']+1):
             with self.assertRaises(service.ApiError):service.finance_data_payload(unlocked['token'])
@@ -94,6 +96,34 @@ class SessionTests(unittest.TestCase):
         result=app.test_client().get('/api/finance/data',headers={'Authorization':'Bearer '+token})
         self.assertEqual(result.status_code,403)
         self.assertTrue(result.json['financeLocked'])
+
+    def test_both_transports_handle_json_and_legacy_cache_headers_consistently(self):
+        from api.http_server import create_server
+        from api_server import app
+        if app is None:
+            self.skipTest('Flask unavailable')
+        flask = app.test_client()
+        with create_server('127.0.0.1', 0) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for content_type, expected_error in [('application/vnd.app+json', 'missing login fields'), ('text/plain', 'invalid json')]:
+                    with self.subTest(content_type=content_type):
+                        headers = {'Content-Type': content_type}
+                        body = '{"action":"login"}'
+                        web = flask.post('/users', data=body, headers=headers)
+                        lan = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                        try:
+                            lan.request('POST', '/users', body=body, headers=headers)
+                            response = lan.getresponse()
+                            self.assertEqual((web.status_code, response.status), (400, 400))
+                            self.assertEqual((web.json['error'], json.load(response)['error']), (expected_error, expected_error))
+                            self.assertEqual((web.headers['Cache-Control'], response.getheader('Cache-Control')), ('no-store', 'no-store'))
+                        finally:
+                            lan.close()
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 class CompleteDataTests(unittest.TestCase):

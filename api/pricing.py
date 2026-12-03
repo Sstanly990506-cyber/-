@@ -1,5 +1,9 @@
 """Quotation rules shared by the API surfaces."""
 
+import math
+from fractions import Fraction
+from math import prod
+
 PRICING_TIERS = {'BIG', 'REGULAR', 'SMALL'}
 REAM_TIERS = {'BIG', 'REGULAR'}
 COATING_TYPES = {'PVA', 'PVB', 'WEAR', 'PRESS'}
@@ -24,7 +28,7 @@ def _positive_number(value, fallback):
         number = float(value)
     except (TypeError, ValueError):
         return float(fallback)
-    return number if number > 0 else float(fallback)
+    return number if math.isfinite(number) and number > 0 else float(fallback)
 
 
 def _non_negative_number(value, fallback):
@@ -32,7 +36,7 @@ def _non_negative_number(value, fallback):
         number = float(value)
     except (TypeError, ValueError):
         return float(fallback)
-    return number if number >= 0 else float(fallback)
+    return number if math.isfinite(number) and number >= 0 else float(fallback)
 
 
 def _normalize_tier_prices(source=None, legacy_base=None):
@@ -170,13 +174,15 @@ def classify_pricing_tier_with_bounds(width, height, bounds=None, rules=None):
     return 'BIG'
 
 
-def _round_price(value):
-    # Match Math.round for nonnegative monetary values in the order form.
-    import math
-    return math.floor(value + 0.5)
+def _round_price(factors, divisor=1):
+    number = prod(Fraction(str(value)) for value in factors) / Fraction(str(divisor))
+    rounded = (2 * number.numerator + number.denominator) // (2 * number.denominator)
+    if abs(rounded) > 2**53 - 1:
+        raise ValueError('估價金額超出範圍。')
+    return rounded
 
 
-def calculate_quote(payload, rules=None, customer_unit_price=None):
+def calculate_quote(payload, rules=None, customer_unit_price=None, *, legacy_price=False):
     if not isinstance(payload, dict):
         raise ValueError('invalid quote payload')
     width = _positive_number(payload.get('width'), 0)
@@ -192,19 +198,57 @@ def calculate_quote(payload, rules=None, customer_unit_price=None):
     if tier not in PRICING_TIERS:
         raise ValueError('unsupported machineType')
 
+    if legacy_price:
+        unit_price = _non_negative_number(customer_unit_price, 0)
+        amount = _round_price((quantity, unit_price))
+        return {'unitPrice': unit_price, 'calculatedPrice': amount, 'finalPrice': amount,
+                'minimumApplied': False, 'pricingTier': tier, 'pricingMode': 'sheet'}
     unit_price = _positive_number(customer_unit_price, settings['tierPrices'][tier][coating_type])
     pricing_mode = 'sheet' if tier == 'SMALL' else 'ream'
     if pricing_mode == 'sheet':
-        calculated = _round_price(quantity * unit_price)
+        calculated = _round_price((quantity, unit_price))
     else:
-        calculated = _round_price((width * height * quantity * unit_price) / (settings['divisor'] * 100))
+        calculated = _round_price((width, height, quantity, unit_price), Fraction(str(settings['divisor'])) * 100)
     minimum = settings['minimumCharges'][tier]
-    final = max(calculated, _round_price(minimum))
+    final = max(calculated, _round_price((minimum,)))
     return {
-        'unitPrice': _round_price(unit_price * 100) / 100,
+        'unitPrice': _round_price((unit_price, 100)) / 100,
         'calculatedPrice': calculated,
         'finalPrice': final,
         'minimumApplied': calculated < minimum,
         'pricingTier': tier,
         'pricingMode': pricing_mode,
     }
+
+
+def calculate_customer_quote(payload, settings, customer, price_rules):
+    quote_payload=dict(payload)
+    selected = None
+    if customer:
+        width, height = float(payload.get('width') or 0), float(payload.get('height') or 0)
+        rules = [rule for rule in price_rules
+                 if str(rule.get('customer') or '').strip().lower() == customer]
+        bounds = next((rule for rule in rules if rule.get('priceScope') == 'customer-tier-bounds'), None)
+        if not quote_payload.get('machineType'):
+            quote_payload['machineType'] = (classify_pricing_tier_with_bounds(width, height, bounds.get('tierBounds'), settings)
+                                            if bounds else classify_pricing_tier(width, height, settings))
+        tier = normalize_pricing_tier(quote_payload['machineType'])
+        coating = normalize_coating_type(payload.get('coatingType'))
+        for rule in rules:
+            if rule.get('priceScope') == 'customer-tier-bounds':
+                continue
+            if rule.get('glossType') and normalize_coating_type(rule['glossType']) != coating:
+                continue
+            rule_tier = rule.get('machineType')
+            if rule_tier not in (None, '', 'ANY') and normalize_pricing_tier(rule_tier) != tier:
+                continue
+            rule_width = float(rule.get('sizeWidthTai') or rule.get('sizeWidth') or 0)
+            rule_height = float(rule.get('sizeLengthTai') or rule.get('sizeLength') or 0)
+            if not rule_width and not rule_height and selected is None:
+                selected = rule
+            elif (abs(rule_width-width) <= 0.15 and abs(rule_height-height) <= 0.15
+                  or abs(rule_width-height) <= 0.15 and abs(rule_height-width) <= 0.15):
+                selected = rule
+                break
+    return calculate_quote(quote_payload, settings, (selected or {}).get('unitPrice'),
+                           legacy_price=selected is not None and selected.get('pricingMode') != 'formula')

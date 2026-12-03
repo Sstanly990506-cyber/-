@@ -1,4 +1,5 @@
-import { $, escapeHtml } from './shared.js';
+import { $, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
 import { DEFAULT_FACTORY } from './trips/constants.js?v=20260714-factory-address-1';
 import { optimizeTrip, evaluateRoute, buildGoogleMapsUrl, validateBusinessRoute } from './trips/core.js?v=20261015-audit-fixes-1';
 import { formatDistance, formatDuration, renderCustomerOptions, renderResult, renderManualRoute } from './trips/ui.js?v=20261015-audit-fixes-1';
@@ -46,14 +47,15 @@ function renderTripTypeOptions(state) {
   select.value = types.includes(current) ? current : types[0];
 }
 
-function findCustomer(state, keyword) {
+function findCustomer(customers, keyword) {
   const key = (keyword || '').trim().toLowerCase();
   if (!key) return null;
-  return state.customers.find((c) => (c.name || '').trim().toLowerCase() === key)
-    || state.customers.find((c) => (c.name || '').toLowerCase().includes(key));
+  const matches = customers.filter(customer =>
+    customer.active !== false && (customer.name || '').trim().toLowerCase() === key);
+  return matches.length === 1 ? matches[0] : null;
 }
 
-export async function loadTripOrders(state, page = 1) {
+export async function loadTripOrders(state, page = 1, cursor = null) {
   if (!state.authToken) return;
   const token = state.authToken;
   const request = ++tripListRequest;
@@ -62,6 +64,10 @@ export async function loadTripOrders(state, page = 1) {
   const query = new URLSearchParams({
     page, q: $('tripOrderSearch')?.value.trim() || '', selected: [...selectedOrders.keys()].join(','),
   });
+  if (cursor) {
+    query.set('afterTick', cursor[0]);
+    query.set('afterId', cursor[1]);
+  }
   try {
     const response = await fetch(`/api/trips/orders?${query}`, {
       headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
@@ -69,7 +75,9 @@ export async function loadTripOrders(state, page = 1) {
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.error || '讀取失敗');
     if (token !== state.authToken || request !== tripListRequest) return;
-    tripPool = data;
+    const pageCursors = page === 1 || tripPool.query !== query.get('q') ? {} : { ...tripPool.pageCursors };
+    pageCursors[page] = cursor;
+    tripPool = { ...data, pageCursors, query: query.get('q') };
     // Selection belongs to this trip, even when a selected row is on another page.
     for (const row of [...data.items, ...data.selected]) {
       if (selectedOrders.has(row.id)) selectedOrders.set(row.id, row);
@@ -123,7 +131,7 @@ function renderOrdersPool(state) {
   const prev = $('tripOrdersPrev');
   const next = $('tripOrdersNext');
   if (prev) prev.disabled = tripPool.page <= 1;
-  if (next) next.disabled = tripPool.page >= tripPool.pages;
+  if (next) next.disabled = !tripPool.nextCursor && tripPool.page >= tripPool.pages;
   if (!orders.length) {
     body.innerHTML = '<tr><td colspan="6">目前沒有尚未送出的工單</td></tr>';
     return;
@@ -203,10 +211,7 @@ function renderAll(state) {
   updateManualHint();
 }
 
-function createManualStop(state) {
-  const name = $('tripCustomerName').value.trim();
-  const customer = findCustomer(state, name);
-  if (customer && customer.active === false) return alert('此客戶已停用'), null;
+function createManualStop(state, customer) {
   if (!customer) return alert('請從客戶系統已有資料選擇客戶'), null;
 
   const relatedOrderId = $('tripRelatedOrderId').value.trim();
@@ -296,7 +301,7 @@ async function executeSelectedOrders(state, renderAllApp) {
     if (token !== state.authToken) return;
     if (response.status === 409) {
       invalidateRoute();
-      await loadTripOrders(state, tripPool.page);
+      await loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
     }
     if (!response.ok || !data?.ok) throw new Error(data?.error || `HTTP ${response.status}`);
 
@@ -315,7 +320,7 @@ async function executeSelectedOrders(state, renderAllApp) {
     manualRouteConfirmed = false;
     plannedSignature = null;
     renderAllApp();
-    void loadTripOrders(state, tripPool.page);
+    void loadTripOrders(state, tripPool.page, tripPool.pageCursors?.[tripPool.page]);
     alert(`車趟已執行，${data.updated} 筆工單已改成「已送出」。`);
   } catch (error) {
     if (token === state.authToken) alert(`未能完成車趟：${error.message}。請核對待配送清單後再試。`);
@@ -334,6 +339,8 @@ export function renderTrips(state) {
 }
 
 export function bindTripEvents(state, _saveState, renderAllApp) {
+  let customerRequest;
+  let addingStop = false;
   let identity = state.accountId;
   globalThis.window?.addEventListener('app:auth-changed', () => {
     if (identity === state.accountId) return;
@@ -345,33 +352,69 @@ export function bindTripEvents(state, _saveState, renderAllApp) {
     orderStopTypes = {};
     invalidateRoute();
     if ($('tripOrderSearch')) $('tripOrderSearch').value = '';
+    $('tripAddStopForm')?.reset();
+    customerRequest = null;
   });
   let searchTimer;
   $('tripOrderSearch')?.addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => loadTripOrders(state), 250);
   });
-  $('tripOrdersPrev')?.addEventListener('click', () => loadTripOrders(state, tripPool.page - 1));
-  $('tripOrdersNext')?.addEventListener('click', () => loadTripOrders(state, tripPool.page + 1));
-  const fillAddress = () => {
-    const c = findCustomer(state, $('tripCustomerName').value);
-    $('tripCustomerAddress').value = c?.address || '';
-    if (c) $('tripCustomerName').value = c.name;
+  $('tripOrdersPrev')?.addEventListener('click', () => loadTripOrders(state, tripPool.page - 1, tripPool.pageCursors?.[tripPool.page - 1]));
+  $('tripOrdersNext')?.addEventListener('click', () => loadTripOrders(state, tripPool.page + 1, tripPool.nextCursor));
+  const customerName = $('tripCustomerName');
+  const customerAddress = $('tripCustomerAddress');
+  const lookupCustomer = () => {
+    const name = customerName.value.trim();
+    const token = state.authToken;
+    if (!name || !token) return Promise.resolve(null);
+    if (customerRequest?.name === name && customerRequest.token === token) return customerRequest.promise;
+    const entry = { name, token };
+    customerRequest = entry;
+    entry.promise = readCustomerDirectory(state, name).then(rows => findCustomer(rows, name)).finally(() => {
+      if (customerRequest === entry) customerRequest = null;
+    });
+    return entry.promise;
+  };
+  const fillAddress = async () => {
+    const name = customerName.value;
+    const token = state.authToken;
+    try {
+      const customer = await lookupCustomer();
+      if (token === state.authToken && name === customerName.value) customerAddress.value = customer?.address || '';
+    } catch {
+      if (token === state.authToken && name === customerName.value) customerAddress.value = '';
+    }
   };
 
-  $('tripCustomerName')?.addEventListener('input', fillAddress);
-  $('tripCustomerName')?.addEventListener('change', fillAddress);
-  $('tripCustomerName')?.addEventListener('blur', fillAddress);
+  customerName?.addEventListener('input', () => { customerAddress.value = ''; });
+  customerName?.addEventListener('change', fillAddress);
 
-  $('tripAddStopForm')?.addEventListener('submit', (e) => {
+  $('tripAddStopForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const stop = createManualStop(state);
-    if (!stop) return;
-    manualStops.push(stop);
-    invalidateRoute();
-    e.target.reset();
-    $('tripCustomerAddress').value = '';
-    renderAll(state);
+    if (addingStop) return;
+    const name = customerName.value;
+    const token = state.authToken;
+    addingStop = true;
+    const button = e.submitter;
+    const label = button?.textContent;
+    if (button) { button.disabled = true; button.textContent = '核對中…'; }
+    try {
+      const customer = await lookupCustomer();
+      if (token !== state.authToken || name !== customerName.value) return;
+      const stop = createManualStop(state, customer);
+      if (!stop) return;
+      manualStops.push(stop);
+      invalidateRoute();
+      e.target.reset();
+      customerAddress.value = '';
+      renderAll(state);
+    } catch (error) {
+      if (token === state.authToken && name === customerName.value) alert(error.message);
+    } finally {
+      addingStop = false;
+      if (button) { button.disabled = false; button.textContent = label; }
+    }
   });
 
   $('tripOrdersTbody')?.addEventListener('change', (e) => {

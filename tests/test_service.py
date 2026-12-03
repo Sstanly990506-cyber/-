@@ -744,6 +744,7 @@ class ServiceTests(unittest.TestCase):
         }
         with patch('api.service.verify_session_token', return_value={'role': 'ops'}), \
                 patch('api.service._all_records', side_effect=lambda entity: records[entity]), \
+                patch('api.service.get_record', return_value=records['orders'][0]), \
                 patch('api.service.write_record_batch', return_value={'ok': True}) as remove:
             result = delete_entity_payload('token', 'orders', 'o-1')
         self.assertEqual(remove.call_args.args[1], [('orders', 'o-1'), ('receivables', 'r-1')])
@@ -770,7 +771,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_admin_can_clear_test_data(self):
         cleared = {'ok': True, 'cleared': {'orders': 2}, 'updatedAt': 10}
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.clear_records', return_value=cleared) as clear:
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.backup_service.clear_records', return_value=cleared) as clear:
             result = clear_test_data_payload('token', {'confirm': '清空測試資料'})
         clear.assert_called_once_with()
         self.assertEqual(result['cleared']['orders'], 2)
@@ -798,13 +799,25 @@ class ServiceTests(unittest.TestCase):
             'events': 6,
             'aiCorrections': 7,
         }
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.ensure_storage'), patch('api.service.get_storage_mode', return_value='postgresql'), patch('api.service.count_records_by_entity', return_value=(counts, 12.3)):
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.ensure_storage'), patch('api.service.get_storage_mode', return_value='postgresql'), patch('api.service.count_records_by_entity', return_value=(counts, 12.3, {'orders': 1.2})):
             result = capacity_payload('token')
         self.assertEqual(result['totalRecords'], 46)
         self.assertEqual(result['counts']['orders'], 10)
         self.assertEqual(result['counts']['priceRules'], 8)
         self.assertEqual(result['countMs'], 12.3)
+        self.assertEqual(result['timingsMs']['orders'], 1.2)
         self.assertEqual(result['status'], 'ok')
+
+    def test_legacy_per_sheet_price_matches_the_order_screen(self):
+        rule = {'customer': '假客戶', 'glossType': 'PVA光', 'machineType': 'BIG',
+                'pricingMode': 'sheet', 'unitPrice': 3}
+        payload = {'customer': '假客戶', 'coatingType': 'PVA', 'machineType': 'BIG',
+                   'width': 26, 'height': 18, 'quantity': 1000}
+        with (patch('api.service.verify_session_token', return_value={'role': 'admin'}),
+              patch('api.service.read_state', return_value={}),
+              patch('api.service._all_records', return_value=[rule])):
+            result = pricing_quote_payload('fixture', payload)
+        self.assertEqual((result['finalPrice'], result['pricingMode']), (3000, 'sheet'))
 
     def test_non_admin_cannot_read_capacity_payload(self):
         with patch('api.service.verify_session_token', return_value={'role': 'ops'}):
@@ -820,7 +833,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_admin_can_restore_backup(self):
         backup = {'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA'], 'records': {'orders': []}}
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.read_state', return_value={'syncTick': 1}), patch('api.service.write_state', return_value=(True, 10)) as write, patch('api.service.restore_records', return_value={'restored': {'orders': 0}}) as restore:
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.read_state', return_value={'syncTick': 1}), patch('api.service.write_state', return_value=(True, 10)) as write, patch('api.backup_service.restore_records', return_value={'restored': {'orders': 0}}) as restore:
             result = restore_backup_payload('token', {'confirm': '還原備份', 'backup': backup})
         self.assertEqual(result['restored']['orders'], 0)
         write.assert_not_called()

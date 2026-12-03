@@ -11,7 +11,9 @@ companion_server.py
 run_companion.py
 run_local_ai.py
 tests/
-tools/
+tools/*
+!tools/build_frontend.mjs
+dist/
 docs/
 *.cmd
 *.ps1

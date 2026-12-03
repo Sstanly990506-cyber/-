@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const context = vm.createContext({ Map, Number, String });
+const context = vm.createContext({ Map, Number, String, URLSearchParams, AbortSignal });
 const module = new vm.SourceTextModule(fs.readFileSync(new URL('../js/monthly-statement.js', import.meta.url), 'utf8'), { context });
-const shared = new vm.SyntheticModule(['escapeHtml'], function () {
-  this.setExport('escapeHtml', value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'));
-}, { context });
-await module.link(() => shared);
+const shared = new vm.SourceTextModule(fs.readFileSync(new URL('../js/shared.js', import.meta.url), 'utf8'), { context });
+const monetary = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });
+await module.link(specifier => specifier.startsWith('./money.js') ? monetary : shared);
 await module.evaluate();
 const { buildMonthlyStatement, statementPrintHtml, fetchStatementRecords } = module.namespace;
 const customer = { id: 'c1', name: '甲公司', phone: '2223-4568', fax: '2223-5678', taxId: '12345678', address: '地址' };
@@ -61,4 +60,21 @@ test('reads every page without changing the main order list; failures do not ret
 test('including pending orders never bills cancelled orders', () => {
   const bill = buildMonthlyStatement({ customers: [customer], orders: [order, { ...order, id: 'cancelled', status: '已取消' }, { ...order, id: 'pending', status: '未完成' }] }, { customerId: 'c1', month: '2026-09', includePending: true });
   assert.deepEqual(Array.from(bill.rows, row => row.id).sort(), ['o1', 'pending']);
+});
+
+test('monthly bills round the exact decimal subtotal and tax at half boundaries', () => {
+  const orders = [{ ...order, totalPrice: 1.005 }, { ...order, id: 'fraction', totalPrice: 1e-8 }];
+  const options = { customerId: 'c1', month: '2026-09', taxRate: 50 };
+  const bill = buildMonthlyStatement({ customers: [customer], orders: orders.slice(0, 1) }, options);
+  assert.equal(bill.subtotal, 1.01);
+  assert.equal(bill.tax, 1);
+  assert.equal(bill.total, 2.01);
+  assert.equal(buildMonthlyStatement({ customers: [customer], orders }, options).subtotal, 1.01);
+});
+
+test('monthly bill uses the Taipei date for UTC timestamps at month boundaries', () => {
+  const state = { customers: [customer], orders: [{ ...order, orderDate: '2026-08-31T16:01:00Z' }] };
+  const bill = buildMonthlyStatement(state, { customerId: 'c1', month: '2026-09' });
+  assert.equal(bill.rows.length, 1);
+  assert.equal(bill.rows[0].date, '2026-09-01');
 });

@@ -1,4 +1,4 @@
-import { $, money, downloadCsv, escapeHtml } from './shared.js';
+import { $, money, downloadCsv, escapeHtml, formatBusinessTimestamp } from './shared.js?v=20261203-code-improvements-4';
 
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { parseInventoryCsv } from './csv.js?v=20261015-audit-fixes-1';
@@ -12,7 +12,7 @@ function buildItem(state) {
     unit: $('inventoryUnit').value.trim() || 'kg',
     safetyStock: Number($('inventorySafetyStock').value || state.settings?.inventoryLowStockDefault || 100),
     note: $('inventoryNote').value.trim(),
-    updatedAt: new Date().toLocaleString(),
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -47,16 +47,15 @@ export function renderInventory(state) {
   const body = $('inventoryTbody');
   const items = state.inventoryItems || [];
   const keyword = ($('inventorySearch')?.value || '').trim().toLowerCase();
-  const visible = sortInventoryItems(items.filter(item =>
+  const page = state.pagination?.inventoryItems;
+  const serverPage = page?.summary && String(page.query || '').trim().toLowerCase() === keyword
+    && page.sort === $('inventorySort')?.value;
+  const visible = serverPage ? items : sortInventoryItems(items.filter(item =>
     [item.material || item.name, item.category, item.note].some(value => String(value || '').toLowerCase().includes(keyword))));
-  const totals = new Map();
-  for (const item of visible) {
-    const unit = item.unit || 'kg';
-    totals.set(unit, (totals.get(unit) || 0) + toSafeNumber(item.stock));
-  }
-  if ($('inventoryItemsCount')) $('inventoryItemsCount').textContent = String(visible.length);
-  if ($('inventoryLowCount')) $('inventoryLowCount').textContent = String(visible.filter((item) => Number(item.stock || 0) <= Number(item.safetyStock || 0)).length);
-  if ($('inventoryStockValue')) $('inventoryStockValue').textContent = ([...totals].map(([unit, amount]) => `${money(amount)} ${unit}`).join(' / ') || '—');
+  if ($('inventoryItemsCount')) $('inventoryItemsCount').textContent = serverPage ? String(page.total) : '—';
+  if ($('inventoryLowCount')) $('inventoryLowCount').textContent = serverPage ? String(page.summary.low) : '—';
+  if ($('inventoryStockValue')) $('inventoryStockValue').textContent = serverPage
+    ? page.summary.units.map(([unit, amount]) => `${money(amount)} ${unit}`).join(' / ') || '—' : '—';
   if (!body) return;
   body.innerHTML = visible.map((item) => {
     const low = Number(item.stock || 0) <= Number(item.safetyStock || 0);
@@ -68,7 +67,7 @@ export function renderInventory(state) {
       <td>${money(item.safetyStock)} ${escapeHtml(item.unit || '')}</td>
       <td><span class="tag ${danger ? 'danger' : low ? 'warn' : ''}">${danger ? '危險' : low ? '偏低' : '正常'}</span></td>
       <td>${escapeHtml(item.note || '-')}</td>
-      <td>${escapeHtml(item.updatedAt || '-')}</td>
+      <td>${escapeHtml(formatBusinessTimestamp(item.updatedAt) || '-')}</td>
       <td><button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button></td>
     </tr>`;
   }).join('');
@@ -135,25 +134,41 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
       if (await saveRecord('inventoryItems', item, editVersion) && current()) {
         clearForm();
         status.textContent = '庫存品項已儲存。';
+        try {
+          await reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || '');
+        } catch (error) {
+          if (current()) status.textContent = `庫存品項已儲存，清單更新失敗：${error.message}`;
+        }
       }
     }, '正在儲存品項…');
   });
   $('inventoryClearBtn')?.addEventListener('click', clearForm);
   $('inventorySearch')?.addEventListener('input', () => renderInventory(state));
-  $('inventorySort')?.addEventListener('change', () => renderInventory(state));
+  $('inventorySort')?.addEventListener('change', () => {
+    renderInventory(state);
+    const owner = state.authToken;
+    void reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || '').catch(error => {
+      if (state.authToken === owner) status.textContent = `庫存排序失敗：${error.message}`;
+    });
+  });
 
   exportButton?.addEventListener('click', () => {
     const query = $('inventorySearch')?.value || '';
     run(exportButton, async (token, current) => {
       const matches = new Map();
-      let page = 1, pages = 1;
-      do {
+      let cursor;
+      for (let page = 1; ; page++) {
         const args = new URLSearchParams({ page, q: query });
+        if (cursor) {
+          args.set('afterTick', cursor[0]);
+          args.set('afterId', cursor[1]);
+        }
         const data = await request('/api/inventory/export?' + args, token);
         if (!current()) return;
         for (const item of data.items) matches.set(item.id, item);
-        pages = data.pages;
-      } while (++page <= pages);
+        cursor = data.nextCursor;
+        if ('nextCursor' in data ? !cursor : page >= data.pages) break;
+      }
       const items = sortInventoryItems(matches.values());
       const rows = [['品項', '分類', '庫存', '單位', '安全庫存', '備註', '更新時間']];
       items.forEach(item => rows.push([item.material || item.name, item.category, item.stock, item.unit, item.safetyStock, item.note, item.updatedAt]));

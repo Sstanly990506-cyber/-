@@ -109,3 +109,11 @@ class PricingTests(unittest.TestCase):
         }, {'minimumCharges': {'BIG': 1500}})
         self.assertEqual(result['finalPrice'], 1500)
         self.assertTrue(result['minimumApplied'])
+
+    def test_decimal_half_rounding_matches_sheet_prices(self):
+        base = {'width': 10, 'height': 10, 'quantity': 100, 'coatingType': 'PVA', 'machineType': 'SMALL'}
+        legacy = calculate_quote(base, customer_unit_price='0.145', legacy_price=True)
+        formula = calculate_quote(base, customer_unit_price='1.005')
+        self.assertEqual(legacy['finalPrice'], 15)
+        self.assertEqual(formula['calculatedPrice'], 101)
+        self.assertEqual(formula['unitPrice'], 1.01)

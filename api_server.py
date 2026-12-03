@@ -3,6 +3,7 @@ import errno
 import socket
 import os
 
+from api._common import api_response_headers, get_bearer_token, parse_json_body, run_service_operation, unexpected_error_response
 from api.http_server import create_server, is_blocked_static_path
 from api.routes import GET_ROUTES, POST_ROUTES, resolve_get_route, resolve_post_route
 from api.line_bot import LineBotError, handle_line_webhook
@@ -15,10 +16,10 @@ if os.environ.get('VERCEL') == '1':
     local_ai.configure_production()
 
 try:
-    from flask import Flask, abort, jsonify, make_response, request, send_from_directory
+    from flask import Flask, abort, jsonify, request, send_from_directory
 except ImportError:
     Flask = None
-    abort = jsonify = make_response = request = send_from_directory = None
+    abort = jsonify = request = send_from_directory = None
 
 
 app = Flask(__name__, static_folder=None) if Flask is not None else None
@@ -47,23 +48,21 @@ if app is not None:
                 return jsonify({'ok': False, 'error': '不支援串流請求。'}), 400
 
     @app.after_request
-    def private_ai_response(response):
-        if request.path.startswith(('/api/local-ai/', '/api/admin/', '/api/inventory/', '/api/trips/')) or request.path == '/api/orders/draft-key':
-            response.headers['Cache-Control'] = 'no-store'
-            response.headers['X-Content-Type-Options'] = 'nosniff'
+    def private_api_response(response):
+        response.headers.update(api_response_headers(request.path))
         return response
 
     def bearer_token():
-        scheme, _, token = request.headers.get('Authorization', '').partition(' ')
-        return token.strip() if scheme.lower() == 'bearer' else ''
+        return get_bearer_token(request.headers)
+
+    def json_body():
+        return parse_json_body(request.get_data(), request.content_type)
 
     def service_response(operation, *args):
-        try:
-            return jsonify(operation(*args))
-        except ApiError as err:
-            return jsonify(err.payload), err.status
-        except Exception as err:
-            return jsonify({'ok': False, 'error': str(err)}), 500
+        payload, status, timing = run_service_operation(operation, ApiError, *args)
+        response = jsonify(payload)
+        response.headers['Server-Timing'] = timing
+        return response, status
 
     @app.post('/api/session/remember')
     def remember_browser_session():
@@ -111,8 +110,8 @@ if app is not None:
             return jsonify(payload)
         except LineBotError as err:
             return jsonify({'ok': False, 'error': str(err)}), err.status
-        except Exception as err:
-            return jsonify({'ok': False, 'error': str(err)}), 500
+        except Exception:
+            return jsonify(unexpected_error_response()), 500
 
     def route_endpoint(prefix, route_path):
         safe = route_path.strip('/').replace('/', '_').replace('-', '_') or 'root'
@@ -138,7 +137,7 @@ if app is not None:
             route_path,
             route_endpoint('post', route_path),
             lambda route_path=route_path: route_response(
-                resolve_post_route(route_path, bearer_token(), request.get_json(silent=True))
+                resolve_post_route(route_path, bearer_token(), json_body())
             ),
             methods=['POST'],
         )
@@ -152,13 +151,15 @@ if app is not None:
             request.args.get('page', 1),
             request.args.get('pageSize', 100),
             request.args.get('q', ''),
+            request.args.get('status', ''),
+            request.args.get('sort', ''),
+            request.args.get('afterTick', ''),
+            request.args.get('afterId', ''),
         )
 
     @app.get('/api/data/orders/<record_id>')
     def get_order(record_id):
-        response = make_response(service_response(get_order_payload, bearer_token(), record_id))
-        response.headers['Cache-Control'] = 'no-store'
-        return response
+        return service_response(get_order_payload, bearer_token(), record_id)
 
     @app.put('/api/data/<entity>/<record_id>')
     def put_entity(entity, record_id):
@@ -167,7 +168,7 @@ if app is not None:
             bearer_token(),
             entity,
             record_id,
-            request.get_json(silent=True),
+            json_body(),
         )
 
     @app.delete('/api/data/<entity>/<record_id>')

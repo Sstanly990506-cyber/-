@@ -1,18 +1,38 @@
-import { escapeHtml } from './shared.js';
+import { decimalParts, roundInteger } from './money.js?v=20261203-code-improvements-4';
+import { businessDateText, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
 const number = value => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 const key = value => String(value || '').trim().toLocaleLowerCase();
 const format = value => value == null ? '-' : Number(value).toLocaleString('zh-TW', { maximumFractionDigits: 4 });
 
+function statementAmounts(rows, taxRate) {
+  const amounts = rows.map(row => decimalParts(row.amount));
+  const places = amounts.reduce((max, amount) => Math.max(max, amount.places), 2);
+  const sum = amounts.reduce((total, amount) => total + amount.digits * 10n ** BigInt(places - amount.places), 0n);
+  const cents = roundInteger(sum, places - 2);
+  const taxRateDecimal = decimalParts(taxRate);
+  const tax = roundInteger(cents * taxRateDecimal.digits, 4 + taxRateDecimal.places);
+  return { subtotal: Number(cents) / 100, tax: Number(tax), total: Number(cents + tax * 100n) / 100 };
+}
+
 export async function fetchStatementRecords(entity, token, query = '', request = fetch) {
   const rows = new Map();
-  let pages = 1;
-  for (let page = 1; page <= pages; page++) {
-    const response = await request(`/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+  let cursor;
+  for (let page = 1; ; page++) {
+    const params = new URLSearchParams({ page, pageSize: 100, q: query });
+    if (cursor) {
+      params.set('afterTick', cursor[0]);
+      params.set('afterId', cursor[1]);
+    }
+    const response = await request(`/api/data/${entity}?${params}`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+      ...(typeof AbortSignal !== 'undefined' ? { signal: AbortSignal.timeout(20000) } : {}),
+    });
     if (!response.ok) throw new Error(`月帳單資料讀取失敗（HTTP ${response.status}），請重新登入或稍後再試。`);
     const data = await response.json();
-    pages = Math.max(1, Number(data.pages) || 1);
     for (const row of data.items || []) rows.set(row.id, row);
+    cursor = data.nextCursor;
+    if ('nextCursor' in data ? !cursor : page >= (Number(data.pages) || 1)) break;
   }
   return [...rows.values()];
 }
@@ -24,12 +44,13 @@ export function buildMonthlyStatement(state, { customerId, month, taxRate = 5, i
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new Error('請選擇正確的帳單月份。');
   if (!Number.isFinite(Number(taxRate)) || Number(taxRate) < 0 || Number(taxRate) > 100) throw new Error('稅率須介於 0 到 100。');
   const rows = (state.orders || [])
-    .filter(order => key(order.billingCustomer || order.upstream) === key(customer.name))
-    .filter(order => String(order.orderDate || '').slice(0, 7) === month)
+    .filter(order => order.billingCustomerId ? order.billingCustomerId === customer.id
+      : key(order.billingCustomer || order.upstream) === key(customer.name))
+    .filter(order => businessDateText(order.orderDate).slice(0, 7) === month)
     .filter(order => ['已完成', '已送出', ...(includePending ? ['未完成', '進行中'] : [])].includes(order.status))
-    .sort((a, b) => String(a.orderDate).localeCompare(String(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)))
+    .sort((a, b) => businessDateText(a.orderDate).localeCompare(businessDateText(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)))
     .map(order => ({
-      id: order.id, date: order.orderDate, orderNumber: order.orderNumber || '',
+      id: order.id, date: businessDateText(order.orderDate), orderNumber: order.orderNumber || '',
       itemName: order.itemName || '', processing: order.glossType || '',
       length: number(order.sizeLength), width: number(order.sizeWidth), sizeUnit: order.sizeUnit || '',
       quantity: number(order.sheetCount), quantityNote: order.sheetCountText || '',
@@ -37,9 +58,8 @@ export function buildMonthlyStatement(state, { customerId, month, taxRate = 5, i
       priceUnit: order.pricingMode === 'sheet' ? '元／張' : order.pricingMode === 'ream' ? '元／令' : '',
       amount: number(order.totalPrice), destination: order.downstream || order.address || '', address: order.address || '',
     }));
-  const subtotal = Math.round(rows.reduce((sum, row) => sum + row.amount, 0) * 100) / 100;
-  const tax = Math.round(subtotal * Number(taxRate) / 100);
-  return { customer, month, rows, subtotal, tax, total: subtotal + tax, taxRate: Number(taxRate),
+  const amounts = statementAmounts(rows, Number(taxRate));
+  return { customer, month, rows, ...amounts, taxRate: Number(taxRate),
     warnings: rows.flatMap(row => [
       ...(!row.itemName ? [`${row.orderNumber}：尚未填品名`] : []),
       ...(row.unitPrice == null ? [`${row.orderNumber}：尚未記錄單價`] : []),

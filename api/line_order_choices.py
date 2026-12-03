@@ -27,10 +27,12 @@ def _read_local(path):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
 
 
-def remember(destination_id, destination_type, message_id, customer, order_ids):
+def remember(destination_id, destination_type, message_id, customer, order_ids, *, customer_id=''):
     key = _key(destination_id, destination_type, message_id)
     now = int(time.time())
     context = {'customer': customer, 'orderIds': order_ids}
+    if customer_id:
+        context['customerId'] = customer_id
     if storage.DATABASE_URL:
         from api.records import ensure_record_storage
         ensure_record_storage()

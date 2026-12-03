@@ -1,16 +1,24 @@
-import { readCustomerDirectory } from './customer-directory.js';
-import { createOrderDragPreview } from './orders-drag.js?v=20261016-drag-preview-1';
-import { bindOrderDeleteHold } from './orders-delete-hold.js?v=20261017-mobile-delete-1';
-import { $, getTodayText } from './shared.js?v=20261126-workflow-1';
+import {
+  fillPriceMatrixFromCustomer,
+  clearPriceRuleForm,
+  populatePriceRuleFromOrder,
+  updatePriceRuleFormulaPreview,
+  buildPriceRulesFromForm,
+  renderPriceRules,
+  renderPriceRuleCustomerMatches,
+} from './orders-price-rule-form.js?v=20261203-code-improvements-4';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
+import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261128-operations-1';
-import { calculateOrderQuote, classifyOrderPricingTier, coatingTypeCode, normalizeCustomerTierBounds, normalizePricingTier, toTaiInch } from './pricing.js';
+import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-4';
+import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
-import { COATING_LABELS, formatRuleSize, isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
-import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261126-workflow-1';
-import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20260714-ai-precision-1';
-import { requestOrderRecognition } from './orders-ai-request.js';
-import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-audit-fixes-1';
+import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
+import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261203-code-improvements-4';
+import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-4';
+import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-4';
+import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-4';
 import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrderReview, selectedOrderFields, fillReviewedFields, preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
@@ -162,17 +170,6 @@ function syncAddressFromDownstream(state, onlyWhenEmpty = false) {
   return true;
 }
 
-function nextOrderNumber(state) {
-  const d = getTodayText().replaceAll('-', '');
-  const prefix = `WO-${d}-`;
-  const seq = state.orders
-    .map((o) => o.orderNumber || '')
-    .filter((n) => n.startsWith(prefix))
-    .map((n) => Number(n.slice(prefix.length)) || 0);
-  const next = (Math.max(0, ...seq) + 1).toString().padStart(3, '0');
-  return `${prefix}${next}`;
-}
-
 function sortedOrders(state) {
   return state.orders
     .map((order, index) => ({ order, index }))
@@ -276,193 +273,6 @@ function updateOrderSmartHint(state) {
     $('totalPrice').value = String(suggestion.estimated);
     lastAutoPrice = suggestion.estimated;
   }
-}
-
-function clearPriceMatrix() {
-  document.querySelectorAll('#priceRuleMatrix input[data-price-tier][data-price-coating]').forEach((input) => { input.value = ''; });
-}
-
-function defaultPriceBounds(state) {
-  return normalizeCustomerTierBounds({}, state.settings?.moduleInternals?.orders?.pricingRules);
-}
-
-function clearPriceBounds(state) {
-  fillPriceBounds(defaultPriceBounds(state));
-}
-
-function customerBoundsRule(state, customerName) {
-  const customer = String(customerName || '').trim().toLowerCase();
-  if (!customer) return null;
-  return (state.priceRules || []).find((rule) => (
-    rule?.priceScope === 'customer-tier-bounds'
-    && String(rule.customer || '').trim().toLowerCase() === customer
-  ));
-}
-
-function fillPriceBounds(bounds) {
-  const normalized = normalizeCustomerTierBounds(bounds);
-  document.querySelectorAll('#priceRuleBounds input[data-price-bound-tier][data-price-bound-edge]').forEach((input) => {
-    const tier = input.dataset.priceBoundTier;
-    const edge = input.dataset.priceBoundEdge;
-    input.value = normalized?.[tier]?.[edge] ?? '';
-  });
-}
-
-function matrixRulesForCustomer(state, customerName) {
-  const customer = String(customerName || '').trim().toLowerCase();
-  if (!customer) return [];
-  return (state.priceRules || []).filter((rule) => String(rule.customer || '').trim().toLowerCase() === customer && isCustomerTierPriceRule(rule));
-}
-
-function fillPriceMatrixFromCustomer(state, customerName) {
-  clearPriceMatrix();
-  fillPriceBounds(customerBoundsRule(state, customerName)?.tierBounds || defaultPriceBounds(state));
-  const rules = matrixRulesForCustomer(state, customerName);
-  rules.forEach((rule) => {
-    const coating = coatingTypeCode(rule.glossType);
-    const tier = normalizePricingTier(rule.machineType);
-    const input = document.querySelector(`#priceRuleMatrix input[data-price-tier="${tier}"][data-price-coating="${coating}"]`);
-    if (input) input.value = rule.unitPrice || '';
-  });
-  const note = rules.find((rule) => rule.note)?.note || '';
-  if ($('priceRuleNote')) $('priceRuleNote').value = note;
-}
-
-function clearPriceRuleForm(state) {
-  $('priceRuleForm')?.reset();
-  if ($('priceRuleId')) $('priceRuleId').value = '';
-  clearPriceMatrix();
-  clearPriceBounds(state);
-}
-
-function populatePriceRuleFromOrder(state) {
-  const customer = $('billingCustomerInput')?.value.trim() || '';
-  $('priceRuleCustomer').value = customer;
-  fillPriceMatrixFromCustomer(state, customer);
-}
-
-function updatePriceRuleFormulaPreview(state) {
-  const pricing = state.settings?.moduleInternals?.orders?.pricingRules || {};
-  const divisor = Number(pricing.divisor || 4680);
-  const formula = $('priceRuleFormulaText');
-  if (formula) formula.textContent = `先用天／地門檻判斷小台、常規或大台；大台/常規＝天台吋 × 地台吋 × 張數 × 元／令 ÷（${divisor.toLocaleString()} × 100）；小台＝張數 × 單張價。`;
-
-  const quantity = Number($('sheetCount')?.value || 0);
-  const previewState = {
-    ...state,
-    priceRules: buildPriceRulesFromForm(),
-  };
-  const quote = calculateOrderQuote(previewState, {
-    billingCustomer: $('priceRuleCustomer')?.value.trim() || '',
-    glossType: $('glossType')?.value || '',
-    sizeLength: $('sizeLength')?.value,
-    sizeWidth: $('sizeWidth')?.value,
-    sizeUnit: $('sizeUnit')?.value || 'tai-inch',
-    machineType: $('machineType')?.value || '',
-    sheetCount: quantity,
-  });
-  $('priceRuleCalculatedPrice').textContent = quote ? `NT$ ${quote.calculatedPrice.toLocaleString()}` : '請輸入完整資料';
-  $('priceRuleFinalPrice').textContent = quote ? `NT$ ${quote.finalPrice.toLocaleString()}` : '請輸入完整資料';
-  if ($('priceRuleFormulaNote')) {
-    $('priceRuleFormulaNote').textContent = quote
-      ? `張數 ${quantity.toLocaleString()}，${pricingTierLabel(quote.pricingTier)} ${quote.pricingMode === 'sheet' ? '單張價' : '元／令'} ${quote.unitPrice.toLocaleString()}${quote.minimumApplied ? '，已套用最低收費' : ''}。`
-      : '請先在新增工單填入計算張數，並補齊客人、品項、尺寸與單價。';
-  }
-}
-
-function buildPriceRulesFromForm() {
-  const customer = $('priceRuleCustomer')?.value.trim() || '';
-  const note = $('priceRuleNote')?.value.trim() || '';
-  const updatedAt = new Date().toLocaleString();
-  const tierBounds = {};
-  document.querySelectorAll('#priceRuleBounds input[data-price-bound-tier][data-price-bound-edge]').forEach((input) => {
-    const tier = input.dataset.priceBoundTier;
-    const edge = input.dataset.priceBoundEdge;
-    if (!tierBounds[tier]) tierBounds[tier] = {};
-    tierBounds[tier][edge] = Number(input.value || 0);
-  });
-  const boundsRule = {
-    id: crypto.randomUUID(),
-    customer,
-    glossType: '',
-    machineType: 'ANY',
-    pricingMode: 'formula',
-    priceScope: 'customer-tier-bounds',
-    tierBounds: normalizeCustomerTierBounds(tierBounds),
-    note,
-    updatedAt,
-  };
-  const matrixRules = [...document.querySelectorAll('#priceRuleMatrix input[data-price-tier][data-price-coating]')]
-    .map((input) => ({
-      tier: input.dataset.priceTier,
-      coating: input.dataset.priceCoating,
-      unitPrice: Number(input.value || 0),
-    }))
-    .filter((item) => item.unitPrice > 0)
-    .map((item) => ({
-      id: crypto.randomUUID(),
-      customer,
-      glossType: COATING_LABELS[item.coating] || item.coating,
-      sizeLength: 0,
-      sizeWidth: 0,
-      sizeUnit: 'tai-inch',
-      sizeLengthTai: 0,
-      sizeWidthTai: 0,
-      machineType: item.tier,
-      pricingMode: 'formula',
-      priceScope: 'customer-tier',
-      unitPrice: item.unitPrice,
-      note,
-      updatedAt,
-    }));
-  return [boundsRule, ...matrixRules];
-}
-
-function renderPriceRules(state) {
-  const body = $('priceRulesTbody');
-  if (!body) return;
-  const rows = [...(state.priceRules || [])]
-    .filter((rule) => rule?.priceScope !== 'customer-tier-bounds')
-    .sort((a, b) => String(a.customer || '').localeCompare(String(b.customer || ''), 'zh-Hant'));
-  body.innerHTML = rows.length ? rows.map((rule) => `
-    <tr>
-      <td>${escapeHtml(rule.customer || '-')}</td>
-      <td>${escapeHtml(rule.glossType || '不限')}</td>
-      <td>${escapeHtml(formatRuleSize(rule))}</td>
-      <td>${rule.machineType === 'ANY' ? '全部' : pricingTierLabel(rule.machineType)}</td>
-      <td>${rule.machineType === 'SMALL' ? '單張價' : '元／令'} NT$ ${Number(rule.unitPrice || 0).toLocaleString()}</td>
-      <td>
-        <button class="btn small" type="button" data-edit-price-rule="${escapeHtml(rule.id)}">編輯</button>
-        <button class="btn small ghost" type="button" data-delete-price-rule="${escapeHtml(rule.id)}">刪除</button>
-      </td>
-    </tr>`).join('') : '<tr><td colspan="6">尚未建立客人價格。</td></tr>';
-}
-
-function getPriceRuleCustomerMatches(state) {
-  const keyword = ($('priceRuleCustomer')?.value || '').trim().toLowerCase();
-  if (!keyword) return [];
-  return (state.customers || [])
-    .filter((customer) => customer.active !== false)
-    .filter((customer) => [customer.name, customer.taxId, customer.phone, customer.address]
-      .some((value) => String(value || '').toLowerCase().includes(keyword)))
-    .sort((a, b) => {
-      const aName = String(a.name || '').toLowerCase();
-      const bName = String(b.name || '').toLowerCase();
-      return Number(!aName.startsWith(keyword)) - Number(!bName.startsWith(keyword))
-        || aName.localeCompare(bName, 'zh-Hant');
-    })
-    .slice(0, 8);
-}
-
-function renderPriceRuleCustomerMatches(state) {
-  const box = $('priceRuleCustomerMatches');
-  if (!box) return;
-  const matches = getPriceRuleCustomerMatches(state);
-  box.innerHTML = matches.length ? matches.map((customer) => `
-    <button class="btn small customer-match-btn" type="button" data-price-rule-customer="${escapeHtml(customer.name || '')}">
-      ${escapeHtml(customer.name || '-')}
-      ${customer.taxId ? `<span>${escapeHtml(customer.taxId)}</span>` : ''}
-    </button>`).join('') : '';
 }
 
 function buildOrderFromForm(state) {
@@ -612,7 +422,7 @@ export function renderOrders(state, renderCustomerOptions) {
   const keyword = getOrderSearchKeyword();
   const filtered = sortedOrders(state)
     .filter((order) => visibleStatuses.has(order.status || '未完成'))
-    .filter((order) => (state.orderStatusFilter === '全部' ? true : order.status === state.orderStatusFilter))
+    .filter((order) => (state.orderStatusFilter === '全部' ? true : (order.status || '未完成') === state.orderStatusFilter))
     .filter((order) => matchesOrderSearch(order, keyword));
 
   const summary = $('ordersListSummary');
@@ -819,7 +629,7 @@ async function reportAiCorrection(state) {
   const response = await fetch('/api/orders/recognize/corrections', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-    body: JSON.stringify({ changes, confidence: lastRecognizedOrder?.confidence }),
+    body: JSON.stringify({ changes, customerHint: $('billingCustomerInput')?.value.trim(), confidence: lastRecognizedOrder?.confidence }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok || !data.ok) return alert(`回報失敗：${data.error || `HTTP ${response.status}`}`);
@@ -829,18 +639,28 @@ async function reportAiCorrection(state) {
   alert(`已記錄 ${data.savedFields} 個修正欄位，之後 AI 會參考這些案例。`);
 }
 
+let recognitionController;
+
 async function recognizeOrderFromImage(state) {
   const file = $('aiOrderImage')?.files?.[0];
   if (!file) return alert('請先拍照或選擇工單圖片。');
   const button = $('recognizeOrderBtn');
   const status = $('aiOrderStatus');
   const startedAt = performance.now();
+  recognitionController?.abort();
+  const controller = recognitionController = new AbortController();
+  const generation = orderFormGeneration;
+  const customerHint = $('billingCustomerInput')?.value.trim();
   button.disabled = true;
   status.textContent = '正在提升文字對比並分區辨識，通常需要 15 至 40 秒…';
   clearAiRecognitionReview();
   try {
     const image = await prepareOrderImage(file);
-    const order = await requestOrderRecognition(state, image, (message) => { status.textContent = message; });
+    controller.signal.throwIfAborted();
+    const order = await requestOrderRecognition(state, image, (message) => {
+      if (generation === orderFormGeneration) status.textContent = message;
+    }, controller.signal, customerHint);
+    if (generation !== orderFormGeneration) return;
     const addressFilledLocally = applyRecognizedOrder(state, order || {});
     const addressFilledFromCustomer = order?.addressSource === 'customer-system' || addressFilledLocally;
     const confidence = Math.round(Number(order?.confidence || 0) * 100);
@@ -849,11 +669,16 @@ async function recognizeOrderFromImage(state) {
     const needsReview = Array.isArray(order?.reviewFields) && order.reviewFields.length;
     status.textContent = `識別完成，耗時 ${elapsedSeconds} 秒，信心度 ${confidence}%${addressFilledFromCustomer ? '。送貨地址已使用下游客戶系統地址。' : ''}${needsReview ? ' 已標示需要確認的欄位。' : ' 請確認表單後再儲存。'}${notes ? ` ${notes}` : ''}`;
   } catch (err) {
+    if (err.name === 'AbortError' || generation !== orderFormGeneration) return;
     status.textContent = `識別失敗：${err.message}`;
     alert(`AI 識別工單失敗：${err.message}`);
   } finally {
     button.disabled = false;
   }
+}
+
+export function cancelOrderRecognition() {
+  recognitionController?.abort();
 }
 
 export function bindOrderEvents(state, saveState, renderAll) {
@@ -889,6 +714,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     event.preventDefault();
     event.returnValue = '';
   });
+  window.addEventListener('app:auth-changed', () => recognitionController?.abort());
   $('recognizeOrderBtn')?.addEventListener('click', () => recognizeOrderFromImage(state));
   $('reportAiCorrectionBtn')?.addEventListener('click', () => reportAiCorrection(state));
   $('aiRecognitionReview')?.addEventListener('click', async (event) => {
@@ -943,11 +769,10 @@ export function bindOrderEvents(state, saveState, renderAll) {
       id,
       ...currentOrderFields(state),
       sortOrder: existing?.sortOrder ?? Math.min(0, ...state.orders.map((order) => Number(order.sortOrder) || 0)) - 1,
-      updatedAt: new Date().toLocaleString(),
+      updatedAt: new Date().toISOString(),
     };
 
-    if (!payload.orderNumber) payload.orderNumber = nextOrderNumber(state);
-    const duplicated = state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
+    const duplicated = payload.orderNumber && state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
     if (duplicated) return alert(`工單編號已存在：${payload.orderNumber}`);
     $('orderId').value = id;
     $('orderNumber').value = payload.orderNumber;
@@ -977,8 +802,10 @@ export function bindOrderEvents(state, saveState, renderAll) {
       delete form.dataset.pendingPayload;
       delete form.dataset.pendingVersion;
       form.dataset.expectedVersion = String(result.updatedAt);
-      if (orderFormFingerprint() === fingerprint) unprotectedOrderForm = false;
-      if (orderFormFingerprint() === fingerprint && state.orderScreen === 'form') {
+      const unchanged = orderFormFingerprint() === fingerprint;
+      if (unchanged) unprotectedOrderForm = false;
+      if (!payload.orderNumber && result.orderNumber && !$('orderNumber').value.trim()) $('orderNumber').value = result.orderNumber;
+      if (unchanged && state.orderScreen === 'form') {
         clearOrderForm();
         state.orderScreen = 'list';
         renderAll();
@@ -1103,206 +930,31 @@ export function bindOrderEvents(state, saveState, renderAll) {
     if (!canLeaveOrderForm()) event.preventDefault();
   });
 
-  let pendingRowClick = null;
-  let pendingRowId = null;
-  let armedRow = null;
-  const cancelRowClick = () => {
-    clearTimeout(pendingRowClick);
-    armedRow?.classList.remove('is-tap-armed');
-    armedRow = null;
-    pendingRowClick = null;
-    pendingRowId = null;
-  };
-  const orderBody = $('ordersTbody');
-  function requestDeleteOrder(id) {
-    cancelRowClick();
-    const index = state.orders.findIndex(order => order.id === id);
-    if (index < 0) return;
-    const label = state.orders[index].orderNumber || '未命名工單';
-    if (!window.confirm(`確認刪除此工單「${label}」？刪除後無法復原。`)) return;
-    state.orders.splice(index, 1);
-    saveState();
-    renderAll();
-  }
-  bindOrderDeleteHold(orderBody, id => state.orders.find(order => order.id === id), requestDeleteOrder, cancelRowClick);
-  let drag = null;
-  let suppressRowClickUntil = 0;
-  let touchTap = null;
-  let suppressTouchClickUntil = 0;
-  function scheduleRowEdit(row, delay) {
-    cancelRowClick();
-    pendingRowId = row.dataset.edit;
-    armedRow = row;
-    row.classList.add('is-tap-armed');
-    pendingRowClick = setTimeout(() => {
-      const id = pendingRowId;
-      cancelRowClick();
-      openOrderForEdit(state, id);
-    }, delay);
-  }
-  function beginRowHold(event, point) {
-    const fromHandle = !!event.target.closest('button[data-drag-order]');
-    if (!fromHandle && event.target.closest('button, input, select, textarea, a')) return;
-    const row = event.target.closest('tr[data-edit]');
-    if (!row || !fromHandle && (!pendingRowClick || pendingRowId !== row.dataset.edit)) return;
-    cancelRowClick();
-    event.preventDefault();
-    drag = { row, id: row.dataset.edit, fromHandle, x: point.clientX, y: point.clientY, held: false, targetId: null, after: false };
-    drag.point = { clientX: point.clientX, clientY: point.clientY };
-    drag.timer = setTimeout(() => {
-      if (!drag) return;
-      liftRow();
-    }, 300);
-  }
-  function liftRow() {
-    if (!drag || drag.held) return;
-    clearTimeout(drag.timer);
-    drag.held = true;
-    drag.preview = createOrderDragPreview(orderBody, drag.row, { clientX: drag.x, clientY: drag.y }, (targetId, after) => {
-      if (!drag) return;
-      drag.targetId = targetId;
-      drag.after = after;
-    }, () => finishRowHold(true));
-    drag.preview.move(drag.point);
-  }
-  function moveRowHold(event, point) {
-    if (!drag) return;
-    event.preventDefault();
-    drag.point = { clientX: point.clientX, clientY: point.clientY };
-    if (Math.hypot(point.clientX - drag.x, point.clientY - drag.y) > 8) liftRow();
-    drag.preview?.move(drag.point);
-  }
-  function finishRowHold(cancelled = false) {
-    if (!drag) return;
-    // Resolve the last move before capturing the drop target for persistence.
-    if (!cancelled) drag.preview?.flush();
-    const finished = drag;
-    clearTimeout(finished.timer);
-    drag = null;
-    suppressRowClickUntil = Date.now() + 500;
-    const restoreList = () => {
+  bindOrderRowInteractions($('ordersTbody'), {
+    orderById: id => state.orders.find(order => order.id === id),
+    openOrder: id => openOrderForEdit(state, id),
+    copyOrder: id => copyOrderAsNew(state, id),
+    moveOrder,
+    renderAll,
+    removeOrder(id) {
+      const index = state.orders.findIndex(order => order.id === id);
+      if (index < 0) return;
+      state.orders.splice(index, 1);
+      saveState();
       renderAll();
-    };
-    if (!cancelled && finished.held && finished.targetId) {
-      const ordered = sortedOrders(state).filter(order => order.id !== finished.id);
-      const moved = state.orders.find(order => order.id === finished.id);
-      const index = ordered.findIndex(order => order.id === finished.targetId);
-      if (moved && index >= 0) {
-        ordered.splice(index + (finished.after ? 1 : 0), 0, moved);
-        // Send only movement intent; the server uses the latest list and never
-        // writes business fields from a stale browser snapshot.
-        moveOrder(finished.id, finished.targetId, finished.after)
-          .catch(error => window.alert(error.uncertainMove
-            ? '無法確認排序是否已儲存。請先保留其他未儲存的資料，再重新整理並核對順序。'
-            : `排序未儲存：${error.message}`));
-      }
-      finished.preview.drop(restoreList);
-    } else if (!cancelled && !finished.held) {
-      if (finished.fromHandle) restoreList();
-      else copyOrderAsNew(state, finished.id);
-    } else if (finished.preview) {
-      if (cancelled) finished.preview.cancel(restoreList);
-      else finished.preview.drop(restoreList);
-    } else {
-      restoreList();
-    }
-  }
-  orderBody?.addEventListener('touchstart', event => {
-    touchTap = null;
-    if (event.touches.length !== 1) {
-      cancelRowClick();
-      finishRowHold(true);
-      return;
-    }
-    if (event.target.closest('button, input, select, textarea, a') && !event.target.closest('button[data-drag-order]')) return;
-    const row = event.target.closest('tr[data-edit]');
-    if (!row) return;
-    const point = event.touches[0];
-    // Start the second press from the first touch release, without waiting for
-    // Safari to synthesize a click (which can be delayed or omitted).
-    beginRowHold(event, point);
-    if (!drag) {
-      cancelRowClick();
-      touchTap = { row, x: point.clientX, y: point.clientY, startedAt: Date.now() };
-    }
-  }, { passive: false });
-  document.addEventListener('touchmove', event => {
-    if (touchTap && (event.touches.length !== 1
-      || Math.hypot(event.touches[0].clientX - touchTap.x, event.touches[0].clientY - touchTap.y) > 12)) touchTap = null;
-    if (event.touches.length === 1) moveRowHold(event, event.touches[0]);
-  }, { passive: false });
-  document.addEventListener('touchend', event => {
-    if (drag) {
-      touchTap = null;
-      suppressTouchClickUntil = Date.now() + 700;
-      finishRowHold();
-      return;
-    }
-    if (!touchTap) return;
-    const tap = touchTap;
-    touchTap = null;
-    suppressTouchClickUntil = Date.now() + 700;
-    if (!event.defaultPrevented && !event.touches.length && tap.row.isConnected
-      && Date.now() - tap.startedAt < 700) scheduleRowEdit(tap.row, 500);
-  });
-  document.addEventListener('touchcancel', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
-  document.addEventListener('scroll', () => {
-    touchTap = null;
-    if (!drag) cancelRowClick();
-  }, true);
-  orderBody?.addEventListener('contextmenu', event => { if (drag) event.preventDefault(); });
-  orderBody?.addEventListener('pointerdown', event => {
-    if (event.pointerType === 'mouse' && event.button === 0) beginRowHold(event, event);
-  });
-  document.addEventListener('pointermove', event => {
-    if (event.pointerType === 'mouse') moveRowHold(event, event);
-  });
-  document.addEventListener('pointerup', event => {
-    if (event.pointerType === 'mouse') finishRowHold();
-  });
-  document.addEventListener('pointercancel', event => {
-    if (event.pointerType === 'mouse') finishRowHold(true);
-  });
-  window.addEventListener('blur', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
-  window.addEventListener('resize', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
-  $('ordersTbody')?.addEventListener('click', (e) => {
-    if (Date.now() < suppressRowClickUntil) return;
-    if (e.target.closest('button')) cancelRowClick();
-    const deleteBtn = e.target.closest('button[data-delete-order]');
-    if (deleteBtn) {
-      requestDeleteOrder(deleteBtn.dataset.deleteOrder);
-      return;
-    }
-    const quickBtn = e.target.closest('button[data-quick-status]');
-    if (quickBtn) {
-      const order = state.orders.find((o) => o.id === quickBtn.dataset.id);
-      if (!order) return;
-      if (order.status === '已送出') return;
+    },
+    quickStatus(quickBtn) {
+      const order = state.orders.find(row => row.id === quickBtn.dataset.id);
+      if (!order || order.status === '已送出') return;
       const shouldPrint = quickBtn.dataset.quickStatus === '已完成' && order.status !== '已完成';
-      const before = order.status;
       order.status = quickBtn.dataset.quickStatus;
-      order.updatedAt = new Date().toLocaleString();
+      order.updatedAt = new Date().toISOString();
       syncOrderToReceivables(order);
       highlightedOrderId = order.id;
       saveState();
       renderAll();
       if (shouldPrint) openOrderExportWindowFromModule(order);
-      return;
-    }
-
-    if (e.target.closest('button, input, select, textarea, a')) return;
-    if (Date.now() < suppressTouchClickUntil) return;
-    const row = e.target.closest('tr[data-edit]');
-    if (!row) return;
-    const orderId = row.dataset.edit;
-    if (pendingRowClick && pendingRowId === orderId) {
-      cancelRowClick();
-      e.preventDefault();
-      copyOrderAsNew(state, orderId);
-      return;
-    }
-    cancelRowClick();
-    scheduleRowEdit(row, 350);
+    },
   });
 
   $('clearOrderBtn')?.addEventListener('click', () => { clearOrderForm(); updateTaiInchPreview(); updateOrderSmartHint(state); });
@@ -1417,6 +1069,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     if (!btn) return;
     state.orderStatusFilter = btn.dataset.statusFilter;
     renderAll();
+    loadEntityPage('orders', 1, getOrderSearchKeyword()).catch(error => alert(error.message));
   });
 
   $('orderSearch')?.addEventListener('input', () => renderAll());
