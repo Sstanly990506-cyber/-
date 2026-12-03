@@ -157,20 +157,29 @@ def finance_overview_rows(start, end, *, reports=False):
                 result[entity].append({**{key: data.get(key) for key in keys}, 'id': rid, '_updatedAt': int(value.get('updatedAt') or 0)})
         return result
 
+    projections = []
+    for keys in fields.values():
+        pairs = ', '.join(f"'{key}', data_json->'{key}'" for key in keys)
+        projections.append(f'jsonb_build_object({pairs})')
+    orders, receivables, payables = projections
     with storage.get_read_connection() as conn, conn.cursor() as cur:
-        cur.execute("""
-            SELECT entity, record_id, updated_at, (
-                SELECT jsonb_object_agg(key, data_json->key)
-                FROM unnest(CASE entity WHEN 'orders' THEN %s::text[]
-                    WHEN 'receivables' THEN %s::text[] ELSE %s::text[] END) AS fields(key)
-            ) AS values
-            FROM app_records
-            WHERE entity=ANY(%s) AND NOT deleted
-              AND (%s OR entity<>'orders' OR data_json->>'status' IN ('已完成', '已送出'))
-              AND (entity='payables' OR COALESCE(app_business_day(data_json->>(CASE entity WHEN 'orders' THEN 'orderDate' ELSE 'date' END))
-                  BETWEEN %s::date AND %s::date, TRUE))
+        cur.execute(f"""
+            WITH candidates AS MATERIALIZED (
+                SELECT entity, record_id, data_json, updated_at,
+                    data_json->>(CASE WHEN entity='orders' THEN 'orderDate' ELSE 'date' END) AS raw_day
+                FROM app_records
+                WHERE entity=ANY(%s) AND NOT deleted
+                    AND (%s OR entity<>'orders' OR data_json->>'status' IN ('已完成', '已送出'))
+            ), business_days AS MATERIALIZED (
+                SELECT raw_day, app_business_day(raw_day) AS day
+                FROM (SELECT DISTINCT raw_day FROM candidates WHERE entity<>'payables' AND raw_day IS NOT NULL) AS dates
+            )
+            SELECT entity, record_id, updated_at, CASE entity
+                WHEN 'orders' THEN {orders} WHEN 'receivables' THEN {receivables} ELSE {payables} END AS values
+            FROM candidates LEFT JOIN business_days USING (raw_day)
+            WHERE entity='payables' OR COALESCE(day BETWEEN %s::date AND %s::date, TRUE)
             ORDER BY updated_at DESC, record_id
-        """, (*(list(keys) for keys in fields.values()), list(fields), reports, start, end))
+        """, (list(fields), reports, start, end))
         result = {entity: [] for entity in fields}
         for row in cur.fetchall():
             result[row['entity']].append({**row['values'], 'id': row['record_id'], '_updatedAt': row['updated_at']})
