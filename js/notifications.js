@@ -117,11 +117,12 @@ async function refreshLineTasks(state) {
   })();
   try { await lineTaskLoad; } finally {
     lineTaskLoad = null;
-    if (lineTaskAgain) { lineTaskAgain = false; scheduleLineTaskRefresh(state); }
+    if (lineTaskAgain) { lineTaskAgain = false; scheduleLineTaskRefresh(state, true); }
   }
 }
 
-function scheduleLineTaskRefresh(state) {
+let scheduledLineTaskRevision;
+function scheduleLineTaskRefresh(state, force = false) {
   if (!$('lineTaskList')) return;
   if (lineTaskToken !== state.authToken) {
     lineTaskToken = state.authToken;
@@ -131,9 +132,12 @@ function scheduleLineTaskRefresh(state) {
     lineTaskPages = 0;
     lineTaskCursors = new Map();
     lineTaskNextCursor = null;
+    scheduledLineTaskRevision = undefined;
     $('lineTaskList').textContent = '載入中…';
     renderLineTaskPager();
   }
+  if (!force && scheduledLineTaskRevision === (state.lineTaskRevision ?? 0)) return;
+  scheduledLineTaskRevision = state.lineTaskRevision ?? 0;
   clearTimeout(lineTaskTimer);
   lineTaskTimer = setTimeout(() => refreshLineTasks(state), 250);
 }

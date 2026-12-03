@@ -1,14 +1,10 @@
+import { requestApiJson } from './api-read.js?v=20261203-code-improvements-5';
+
 const POLL_INTERVAL_MS = 2000;
 const MAX_POLLS = 60;
 const MAX_NETWORK_FAILURES = 5;
 
 const wait = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-
-async function readResponse(response) {
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
-}
 
 function networkErrorMessage(error) {
   const message = String(error?.message || error || '未知錯誤');
@@ -28,9 +24,8 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
   };
   const request = async (url, options) => {
     checkCurrent();
-    const timeout = AbortSignal.timeout(Math.min(20000, deadline - Date.now()));
-    const response = await fetch(url, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-    const data = await readResponse(response);
+    const timeout = Math.max(1, Math.min(20000, deadline - Date.now()));
+    const data = await requestApiJson(url, { ...options, signal, timeout, requireOk: true });
     checkCurrent();
     return data;
   };

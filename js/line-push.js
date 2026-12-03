@@ -79,7 +79,7 @@ export function bindLinePush(button, state, buildMessage, onSuccess) {
       } else if (data.ok) {
         vault?.clear();
         pending = null;
-        alert(`LINE 已接收 ${data.sent} 個對象的推播。${unavailable}`);
+        alert(`LINE 已接收 ${data.accepted ?? data.sent} 個對象的推播。${unavailable}`);
         await onSuccess?.();
       } else throw new Error('無法確認推播結果');
     } catch (error) {

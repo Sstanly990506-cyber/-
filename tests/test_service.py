@@ -799,13 +799,14 @@ class ServiceTests(unittest.TestCase):
             'events': 6,
             'aiCorrections': 7,
         }
-        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.ensure_storage'), patch('api.service.get_storage_mode', return_value='postgresql'), patch('api.service.count_records_by_entity', return_value=(counts, 12.3, {'orders': 1.2})):
+        with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.ensure_storage'), patch('api.service.get_storage_mode', return_value='postgresql'), patch('api.service.count_records_by_entity', return_value=(counts, 12.3, {'orders': 1.2}, {'connectionMs': 1.5})):
             result = capacity_payload('token')
         self.assertEqual(result['totalRecords'], 46)
         self.assertEqual(result['counts']['orders'], 10)
         self.assertEqual(result['counts']['priceRules'], 8)
         self.assertEqual(result['countMs'], 12.3)
         self.assertEqual(result['timingsMs']['orders'], 1.2)
+        self.assertEqual(result['sourceTimingsMs'], {'connectionMs': 1.5})
         self.assertEqual(result['status'], 'ok')
 
     def test_legacy_per_sheet_price_matches_the_order_screen(self):

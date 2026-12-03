@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, list_statement_orders, upsert_record
 from api import backup_service, storage
 from api.errors import ApiError
+from api._common import unexpected_error_response
 from api.business_dates import TAIPEI, business_day
 from api.finance_overview import finance_overview
 from api.finance_amounts import outstanding_balance
@@ -98,22 +99,24 @@ def capacity_payload(token):
     if account.get('role')!='admin':raise ApiError('admin role required',403)
     started=time.perf_counter();ensure_storage();storage_ms=(time.perf_counter()-started)*1000
     entities=['orders','customers','receivables','payables','priceRules','inventory','audits','events','aiCorrections']
-    errors={};query_ms=0;timings={}
+    errors={};query_ms=0;timings={};source_timings={}
     try:
-        counts,query_ms,timings=count_records_by_entity(entities)
-    except Exception as err:
-        counts={entity:0 for entity in entities};errors['counts']=str(err)
+        counts,query_ms,timings,source_timings=count_records_by_entity(entities)
+    except Exception:
+        failure = unexpected_error_response()
+        counts={entity:0 for entity in entities};errors['counts']=f"{failure['error']}（{failure['reference']}）"
     total=sum(counts.values())
     warnings=[]
     if get_storage_mode()!='postgresql':warnings.append('目前不是 PostgreSQL，正式多人使用建議改用 PostgreSQL。')
     if counts.get('orders',0)>=100000:warnings.append('工單已超過 100,000 筆，建議加強搜尋索引與封存舊工單。')
     elif counts.get('orders',0)>=50000:warnings.append('工單已超過 50,000 筆，建議開始規劃封存與查詢優化。')
     if total>=200000:warnings.append('總資料量已超過 200,000 筆，建議拆分報表或增加資料庫索引。')
-    if query_ms>=1500:warnings.append('資料庫第一次連線偏慢，通常是 Vercel 或資料庫冷啟動；連續操作會變快。')
+    if source_timings.get('connectionMs', 0) >= 1500:warnings.append('這次取得資料庫連線花費超過 1.5 秒。')
+    if sum(timings.values()) >= 1500:warnings.append('這次各分類查詢合計超過 1.5 秒。')
     status='ok'
     if warnings:status='watch'
     if errors:status='error'
-    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'timingsMs':timings,'warnings':warnings,'errors':errors}
+    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'timingsMs':timings,'sourceTimingsMs':source_timings,'warnings':warnings,'errors':errors}
 def bootstrap_payload(token):
     return build_bootstrap_payload(require_account(token))
 
@@ -141,7 +144,11 @@ def build_bootstrap_payload(account,include_pages=True,source_state=None):
             for entity,page in payload['initialPages'].items():
                 page['items']=[visible_record(account,entity,row) for row in page.get('items',[])]
             payload['dashboardSummary']=dashboard_summary(account)
-        except Exception as err:payload['initialPagesError']=str(err);payload['initialPages']={}
+        except Exception:
+            failure = unexpected_error_response()
+            payload['initialPagesError'] = failure['error']
+            payload['initialPagesErrorReference'] = failure['reference']
+            payload['initialPages'] = {}
     return payload
 def get_state_payload(token):
     account=require_account(token);return filter_state_for_account(read_state(),account)
@@ -324,9 +331,11 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
     return writes, linked_deletes, guards
 
 
-def inventory_export_payload(token, query='', page=1, after_tick='', after_id=''):
+def inventory_export_payload(token, query='', page=1, after_tick='', after_id='', snapshot='', inventory_sort=''):
     require_entity_read_access(token, 'inventory')
     try:
+        if snapshot == '1':
+            return list_records('inventory', query=query, inventory_sort=inventory_sort, inventory_snapshot=True)
         return list_records('inventory', page, 250, query, **_cursor_options(after_tick, after_id))
     except ValueError as err:
         raise ApiError(str(err), 400) from err
@@ -672,7 +681,7 @@ def send_line_payload(token,payload):
         targets = payload.get('destinations')
         if targets is not None and (not isinstance(targets, list) or not all(isinstance(item, str) for item in targets)):
             raise ApiError('重試對象格式錯誤。', 400)
-        return send_line_message(payload.get('message'), key, targets)
+        return send_line_message(payload.get('message'), key, targets, owner=account.get('id') or account.get('username') or '')
     except LineBotError as err:raise ApiError(str(err),err.status) from err
 def _format_customer_phone(value):
     text=str(value or '').strip()

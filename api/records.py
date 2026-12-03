@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from threading import Lock
 
-from api import backup_archive, line_order_choices, storage
+from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
 
 ENTITY_FIELDS = {
@@ -142,7 +142,7 @@ def ensure_record_storage():
         RECORD_STORAGE_READY = True
 
 
-RECORD_SCHEMA_VERSION = 6
+RECORD_SCHEMA_VERSION = 7
 
 
 def _record_schema_version(cur):
@@ -155,10 +155,16 @@ def _record_schema_version(cur):
 
 def migrate_record_schema():
     with storage.get_db_connection() as conn, conn.transaction(), conn.cursor() as cur:
-        if _record_schema_version(cur) >= RECORD_SCHEMA_VERSION:
+        version = _record_schema_version(cur)
+        if version >= RECORD_SCHEMA_VERSION:
             return
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record-schema'))")
-        if _record_schema_version(cur) >= RECORD_SCHEMA_VERSION:
+        version = _record_schema_version(cur)
+        if version >= RECORD_SCHEMA_VERSION:
+            return
+        if version == 6:
+            line_push_operations.ensure_table(cur)
+            cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
             return
         cur.execute('''CREATE TABLE IF NOT EXISTS app_records (
             entity TEXT NOT NULL, record_id TEXT NOT NULL, data_json JSONB NOT NULL,
@@ -166,6 +172,7 @@ def migrate_record_schema():
             PRIMARY KEY (entity, record_id))''')
         backup_archive.ensure_table(cur)
         line_order_choices.ensure_table(cur)
+        line_push_operations.ensure_table(cur)
         cur.execute("""CREATE OR REPLACE FUNCTION app_order_created_time(raw text)
             RETURNS timestamptz LANGUAGE plpgsql STABLE STRICT SET timezone='UTC' AS $$
             BEGIN
@@ -281,9 +288,9 @@ def _finite_number(value):
 
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
-                 task_status='', inventory_sort='', after=None, task_id=''):
+                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False):
     ensure_record_storage()
-    if entity not in ENTITY_FIELDS:
+    if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory'):
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     query = str(query or '').strip().lower()
@@ -297,7 +304,15 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                    'downstream', 'address', 'status', 'updatedAt'),
         'inventory': ('material', 'name', 'category', 'note'),
         'customers': ('name', 'role', 'taxId', 'phone', 'fax', 'address', 'contact'),
-    }.get(entity, ())
+        'audits': ('action', 'entity', 'recordId', 'orderNumber', 'field', 'before', 'after', 'user', 'changedAt', 'detail'),
+        'events': ('kind', 'type', 'title', 'message', 'orderNumber', 'customerName', 'user', 'taskStatus', 'level', 'status', 'at'),
+        'receivables': ('customer', 'orderNumber', 'date', 'dueDate', 'note'),
+        'payables': ('vendor', 'item', 'date', 'dueDate', 'note'),
+        'priceRules': ('customer', 'glossType', 'pricingMode', 'machineType', 'note'),
+        'aiCorrections': ('orderNumber', 'field', 'note', 'status', 'createdAt'),
+        'lineDestinations': ('label', 'customerName', 'type', 'accessMode'),
+        'lineTaskHistory': ('taskId', 'action', 'handledBy', 'createdAt'),
+    }[entity]
     if for_dispatch:
         search_fields = ('orderNumber', 'upstream', 'downstream', 'address', 'status')
     status_field = "COALESCE(NULLIF(btrim(data_json->>'status'), ''), '未完成')"
@@ -323,20 +338,24 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 if entity == 'lineTaskHistory' and task_id:
                     where += " AND data_json->>'taskId'=%s"
                     params.append(task_id)
+                if inventory_sort == 'low-stock':
+                    where += f' AND {stock} <= {safety}'
                 if query:
-                    if search_fields:
-                        where += ' AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS fields(field) WHERE strpos(lower(data_json->>field), %s) > 0)'
-                        params.extend((list(search_fields), query))
-                    else:
-                        where += ' AND strpos(lower(data_json::text), %s) > 0'
-                        params.append(query)
+                    where += ' AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS fields(field) WHERE strpos(lower(data_json->>field), %s) > 0)'
+                    params.extend((list(search_fields), query))
                 ordering = 'updated_at DESC'
                 if inventory_sort:
                     ordering = {
                         'material-asc': "COALESCE(NULLIF(data_json->>'material',''), data_json->>'name', '')",
                         'stock-asc': stock, 'stock-desc': stock + ' DESC',
-                        'safety-asc': f'{stock} - {safety}',
+                        'safety-asc': f'{stock} - {safety}', 'low-stock': f'{stock} - {safety}',
                     }.get(inventory_sort, ordering)
+                if inventory_snapshot:
+                    cur.execute(f'''SELECT record_id, data_json, updated_at FROM app_records WHERE {where}
+                                    ORDER BY {ordering}, record_id''', params)
+                    return {'ok': True, 'items': [dict(row['data_json']) | {'id': row['record_id'],
+                             '_updatedAt': int(row['updated_at'])} for row in cur.fetchall()]}
+                if inventory_sort:
                     cur.execute(f"""SELECT COALESCE(NULLIF(data_json->>'unit', ''), 'kg') AS unit,
                         count(*) AS count, count(*) FILTER (WHERE {stock} <= {safety}) AS low,
                         sum({stock}) AS stock
@@ -361,6 +380,8 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             source = _load_local().get(entity, {})
         def matches(row):
             data = row.get('data') or {}
+            if inventory_sort == 'low-stock' and _finite_number(data.get('stock')) > _finite_number(data.get('safetyStock')):
+                return False
             if entity == 'events' and task_status and (data.get('kind') != 'line_task' or data.get('taskStatus') != task_status):
                 return False
             if entity == 'lineTaskHistory' and task_id and data.get('taskId') != task_id:
@@ -369,9 +390,7 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 return False
             if not query:
                 return True
-            if search_fields:
-                return any(query in str(data.get(key) or '').lower() for key in search_fields)
-            return query in json.dumps(data, ensure_ascii=False).lower()
+            return any(query in str(data.get(key) or '').lower() for key in search_fields)
         rows = [(rid, value) for rid, value in source.items() if not value.get('deleted') and matches(value)]
         if for_dispatch:
             rows = [(rid, value) for rid, value in rows
@@ -386,8 +405,8 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 count, safety_count = _finite_number(data.get('stock')), _finite_number(data.get('safetyStock'))
                 if inventory_sort == 'material-asc':
                     return (str(data.get('material') or data.get('name') or ''), rid)
-                if inventory_sort in ('stock-asc', 'stock-desc', 'safety-asc'):
-                    rank = {'stock-asc': count, 'stock-desc': -count, 'safety-asc': count - safety_count}
+                if inventory_sort in ('stock-asc', 'stock-desc', 'safety-asc', 'low-stock'):
+                    rank = {'stock-asc': count, 'stock-desc': -count, 'safety-asc': count - safety_count, 'low-stock': count - safety_count}
                     return (rank[inventory_sort], rid)
                 return (-int(value.get('updatedAt') or 0), rid)
             for _, value in rows:
@@ -402,8 +421,11 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
         if after is not None:
             rows = [item for item in rows if (-int(item[1].get('updatedAt') or 0), item[0]) > (-after[0], after[1])]
         offset = (page - 1) * page_size if after is None else 0
-        rows = rows[offset:offset + page_size + 1]
+        if not inventory_snapshot:
+            rows = rows[offset:offset + page_size + 1]
         items = [dict(value.get('data') or {}) | {'id': rid, '_updatedAt': int(value.get('updatedAt') or 0)} for rid, value in rows]
+        if inventory_snapshot:
+            return {'ok': True, 'items': items}
     next_cursor = [items[page_size - 1]['_updatedAt'], items[page_size - 1]['id']] if (
         len(items) > page_size and inventory_sort in ('', 'updatedAt-desc')) else None
     return {'ok': True, 'entity': entity, 'items': items[:page_size], 'page': page, 'pageSize': page_size,
@@ -418,22 +440,26 @@ def count_records_by_entity(entities=None):
     started = time.perf_counter()
     counts = {}
     timings = {}
+    source_timings = {}
     if storage.DATABASE_URL:
-        with storage.get_read_connection() as conn, conn.transaction(), conn.cursor() as cur:
-            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-            for entity in selected:
-                begin = time.perf_counter()
-                cur.execute('SELECT COUNT(*) AS count FROM app_records WHERE entity=%s AND NOT deleted', (entity,))
-                counts[entity] = int(cur.fetchone()['count'])
-                timings[entity] = round((time.perf_counter() - begin) * 1000, 3)
+        with storage.get_read_connection() as conn:
+            source_timings['connectionMs'] = round((time.perf_counter() - started) * 1000, 3)
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                for entity in selected:
+                    begin = time.perf_counter()
+                    cur.execute('SELECT COUNT(*) AS count FROM app_records WHERE entity=%s AND NOT deleted', (entity,))
+                    counts[entity] = int(cur.fetchone()['count'])
+                    timings[entity] = round((time.perf_counter() - begin) * 1000, 3)
     else:
         with RECORDS_LOCK:
             records = _load_local()
+        source_timings['loadMs'] = round((time.perf_counter() - started) * 1000, 3)
         for entity in selected:
             begin = time.perf_counter()
             counts[entity] = sum(1 for row in records.get(entity, {}).values() if not row.get('deleted'))
             timings[entity] = round((time.perf_counter() - begin) * 1000, 3)
-    return counts, round((time.perf_counter() - started) * 1000, 1), timings
+    return counts, round((time.perf_counter() - started) * 1000, 3), timings, source_timings
 
 
 def first_pages_for_entities(entities, page_size=100):
@@ -1061,13 +1087,22 @@ def export_records(entities=None):
     return data
 
 
+class BackupFieldError(ValueError):
+    def __init__(self, issues):
+        self.issues = issues
+        super().__init__('；'.join(f"{issue['entity']} 的 {issue['field']} 有 {issue['count']} 筆無效（例如第 {issue['rows'][0]} 筆）：{issue['message']}"
+                                 for issue in issues))
+
+
 def validate_backup_fields(entity, row):
     numeric_fields = {
         'orders': ('totalPrice', 'actualCost', 'unitPrice', 'sizeLength', 'sizeWidth', 'sheetCount'),
         'receivables': ('amount', 'received'),
         'payables': ('amount', 'paid'),
         'inventory': ('stock', 'safetyStock'),
+        'priceRules': ('unitPrice', 'minimumCharge', 'sizeLength', 'sizeWidth'),
     }
+    errors = []
     for field in numeric_fields.get(entity, ()):
         value = row.get(field)
         if value is None or value == '':
@@ -1077,14 +1112,15 @@ def validate_backup_fields(entity, row):
         except (ValueError, TypeError, OverflowError):
             valid = False
         if not valid:
-            raise ValueError(f'{field} 須為有效數字')
+            errors.append((field, f'{field} 須為有效數字'))
     if entity == 'orders' and row.get('status') not in (
         None, '', '未完成', '進行中', '完成', '已完成', '送出', '已出貨', '已送出', '取消', '已取消',
     ):
-        raise ValueError('工單狀態無法辨識')
+        errors.append(('status', '工單狀態無法辨識'))
+    return errors
 
 
-def validate_backup_records(records_by_entity):
+def validate_backup_records(records_by_entity, *, adjustments=None):
     # Older version 1 backups may predate these categories.
     required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory'}
     if not isinstance(records_by_entity, dict) or not required.issubset(records_by_entity):
@@ -1092,6 +1128,8 @@ def validate_backup_records(records_by_entity):
     if set(records_by_entity) - set(ENTITY_FIELDS):
         raise ValueError('此備份含有無法辨識的資料分類。')
     prepared = []
+    invalid = {}
+    status_aliases = {'完成': '已完成', '送出': '已送出', '已出貨': '已送出', '取消': '已取消'}
     for entity, rows in records_by_entity.items():
         if not isinstance(rows, list):
             raise ValueError(f'備份的 {entity} 格式錯誤，未還原任何資料。')
@@ -1110,13 +1148,22 @@ def validate_backup_records(records_by_entity):
                     raise ValueError(f'備份內工單編號「{number}」重複，第 {order_numbers[number]} 筆與第 {index + 1} 筆。')
                 order_numbers[number] = index + 1
             payload = {key: value for key, value in row.items() if key != '_updatedAt'}
-            try:
-                validate_backup_fields(entity, payload)
-            except ValueError as error:
-                raise ValueError(f'備份的 {entity} 第 {index + 1} 筆：{error}') from error
+            errors = validate_backup_fields(entity, payload)
+            for field, message in errors:
+                issue = invalid.setdefault((entity, field), {'entity': entity, 'field': field, 'message': message, 'count': 0, 'rows': []})
+                issue['count'] += 1
+                if len(issue['rows']) < 3:
+                    issue['rows'].append(index + 1)
+            if not errors and entity == 'orders' and payload.get('status') in status_aliases:
+                status = payload['status']
+                payload['status'] = status_aliases[status]
+                if adjustments is not None:
+                    adjustments[status] = adjustments.get(status, 0) + 1
             # Validate serialization before touching either records or settings.
             json.dumps(payload, allow_nan=False)
             prepared.append((entity, record_id, {**payload, 'id': record_id}))
+    if invalid:
+        raise BackupFieldError(list(invalid.values()))
     return prepared
 
 

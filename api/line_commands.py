@@ -1,8 +1,36 @@
 """Parse LINE mentions, work-order codes, item terms, and menu selections."""
 import re
 import unicodedata
+from dataclasses import dataclass
 
 BOT_MENTION_ALIASES = ('三青實業有限公司', '三青系統', '三青', 'sanqing')
+
+
+@dataclass(frozen=True)
+class CustomerOrderQuery:
+    action: str
+    term: str = ''
+    status: str = ''
+    page: int = 1
+
+
+def parse_customer_order_query(text, customer):
+    normalized = _normalize_command(_strip_bot_prefix(text))
+    explicit_item = re.fullmatch(r'(?:品名|產品名稱)[：:\s]*([0-9]+)', normalized)
+    if explicit_item:
+        return CustomerOrderQuery('numeric_item', explicit_item[1])
+    if not _has_any(normalized, ('品名', '產品名稱')):
+        number = _extract_customer_order_keyword(text)
+        if number:
+            return CustomerOrderQuery('ambiguous_number' if re.fullmatch(r'[0-9]+', normalized) else 'order', number)
+    if _choice_number(text) is not None and not _item_key(text).isdigit():
+        return CustomerOrderQuery('quoted_choice')
+    status = _extract_order_status(normalized)
+    page_match = re.search(r'第(\d+)頁', normalized)
+    if page_match or _is_customer_list_request(normalized):
+        page = int(page_match.group(1).lstrip('0')[:10] or '1') if page_match else 1
+        return CustomerOrderQuery('list', status=status, page=page)
+    return CustomerOrderQuery('interpret', _extract_item_keyword(text, customer), status)
 
 # Keep only item terms from familiar ways of asking about an order. An
 # ambiguous term falls back to the existing customer list without opening a task.

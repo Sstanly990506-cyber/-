@@ -202,7 +202,7 @@ class StaticStructureTests(unittest.TestCase):
 
     def test_refresh_renders_only_the_active_view(self):
         main = (ROOT / 'js' / 'main.js').read_text(encoding='utf-8')
-        render_all = main[main.index('function renderAll()'):main.index('function showView(id)')]
+        render_all = main[main.index('function renderAll('):main.index('function showView(id)')]
         self.assertIn('switch (activeViewId)', render_all)
         self.assertNotIn('\n  renderDashboard();', render_all)
         self.assertNotIn('\n  renderCustomers(state);', render_all)
@@ -238,7 +238,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertNotIn('dashboardSmartTip', view)
         self.assertNotIn('dashboardHeroTitle', view)
         self.assertIn('summaries = {', main)
-        dashboard_block = main[main.index('function renderDashboard()'):main.index('function renderAll()')]
+        dashboard_block = main[main.index('function renderDashboard()'):main.index('function renderAll(')]
         self.assertNotIn('formatDashboardMoney', dashboard_block)
         self.assertNotIn('NT$', dashboard_block)
         self.assertIn('pendingReceivables', dashboard_block)
@@ -697,7 +697,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIsNotNone(version)
         self.assertIn(f"notifications.js?v={version.group(1)}", main)
         self.assertIn(f"view-loader.js?v={version.group(1)}", (ROOT / 'index.html').read_text(encoding='utf-8'))
-        self.assertIn("refreshLineStatus(state)", main)
+        self.assertIn("viewEntries.set('notificationsView', notifications.refreshLineStatus)", main)
         self.assertIn('/api/line/destinations/configure', notifications)
         self.assertIn('/api/line/destinations/configure', routes)
         self.assertIn("('未完成工單', '未完成工單')", line_bot)

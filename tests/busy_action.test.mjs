@@ -131,7 +131,8 @@ async function settingsHarness(request, initialState = { userRole: 'admin', auth
   }, { context });
   const busy = await busyModule(context);
   const settings = new vm.SourceTextModule(settingsSource, { context });
-  await settings.link(specifier => specifier.includes('busy-action') ? busy : shared);
+  const api = new vm.SourceTextModule(fs.readFileSync(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
+  await settings.link(specifier => specifier.includes('busy-action') ? busy : specifier.includes('api-read') ? api : shared);
   await settings.evaluate();
   settings.namespace.bindSettingsEvents(initialState, () => {}, () => {});
   await settle(); // Finish the initial account list request before user interaction.

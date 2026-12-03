@@ -1,4 +1,5 @@
-"""Exercise two independent mobile editors against an isolated order database."""
+"""Exercise mobile order editing and photo upload against isolated fixtures."""
+import base64
 import json
 import os
 import socket
@@ -81,6 +82,25 @@ def run(browser, base, data):
     assert bob.locator('#orderId').input_value() == ''
     assert bob.locator('#orderFormHeading').inner_text() == '新增工單'
     print('Two mobile editors: resolve two successive conflicts, retain local/remote fields, and start a blank order: OK')
+    photo = bob.evaluate("""() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 128;
+        canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, 128, 64);
+        ctx.fillStyle = 'black';
+        ctx.fillText('PHOTO-001', 8, 30);
+        return canvas.toDataURL('image/png').split(',')[1];
+    }""")
+    bob.route('**/api/orders/recognize', lambda route: route.fulfill(json={'ok': True, 'order': {'orderNumber': 'PHOTO-001'}}))
+    bob.locator('#aiOrderImage').set_input_files({'name': 'order-fixture.png', 'mimeType': 'image/png', 'buffer': base64.b64decode(photo)})
+    with bob.expect_request('**/api/orders/recognize') as uploaded:
+        bob.locator('#recognizeOrderBtn').click()
+    image = uploaded.value.post_data_json['image']
+    assert image.startswith('data:image/jpeg;base64,')
+    assert base64.b64decode(image.split(',', 1)[1]).startswith(b'\xff\xd8')
+    print('Mobile photo file is decoded, processed and uploaded as JPEG: OK')
 
 
 def main():

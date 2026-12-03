@@ -20,7 +20,8 @@ test('authentication events observe only the current account identity', async ()
     this.setExport('mergeSettings', value => value);
   }, { context });
   const module = new vm.SourceTextModule(await readFile(new URL('../js/store.js', import.meta.url), 'utf8'), { context });
-  await module.link(() => shared);
+  const api = new vm.SourceTextModule(await readFile(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
+  await module.link(specifier => specifier.startsWith('./api-read.js') ? api : shared);
   await module.evaluate();
   store = module.namespace;
 

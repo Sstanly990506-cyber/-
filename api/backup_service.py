@@ -4,7 +4,7 @@ import uuid
 
 from api import backup_archive
 from api.errors import ApiError
-from api.records import clear_records, ensure_record_storage, export_backup, restore_records, validate_backup_records
+from api.records import BackupFieldError, clear_records, ensure_record_storage, export_backup, restore_records, validate_backup_records
 
 
 def clear_test_data(payload):
@@ -36,16 +36,19 @@ def _backup_contents(payload):
 
 def preview_restore(payload):
     backup, updates = _backup_contents(payload)
+    adjustments = {}
     try:
-        validate_backup_records(backup['records'])
+        validate_backup_records(backup['records'], adjustments=adjustments)
         json.dumps(updates, allow_nan=False)
+    except BackupFieldError as err:
+        raise ApiError(str(err), 400, issues=err.issues) from err
     except (TypeError, ValueError) as err:
         raise ApiError(str(err), 400) from err
     counts = {key: len(rows) for key, rows in backup['records'].items()}
     if 'events' in counts:
         counts.setdefault('lineTaskHistory', 0)
     return {'ok': True, 'requestId': str(uuid.uuid4()), 'exportedAt': backup.get('exportedAt'),
-            'counts': counts,
+            'counts': counts, 'adjustments': adjustments,
             'settings': 'settings' in updates, 'glossOptions': 'glossOptions' in updates}
 
 
@@ -70,6 +73,8 @@ def restore_backup(payload):
     try:
         request = {'request_id': str(uuid.UUID(str(payload['requestId'])))} if 'requestId' in payload else {}
         result = restore_records(backup['records'], state_updates=updates, **request)
+    except BackupFieldError as err:
+        raise ApiError(str(err), 400, issues=err.issues) from err
     except (ValueError, TypeError) as err:
         raise ApiError(str(err), 400) from err
     return {'ok': True, 'restored': result.get('restored') or {}, 'syncTick': result.get('updatedAt'),

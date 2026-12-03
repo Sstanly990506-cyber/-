@@ -4,7 +4,7 @@ import os
 from playwright.sync_api import sync_playwright
 base_url = os.environ.get('SMOKE_BASE_URL', 'http://127.0.0.1:4186')
 with sync_playwright() as p:
- b=p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None,args=['--no-sandbox'])
+ b=p.webkit.launch() if os.environ.get('SMOKE_BROWSER') == 'webkit' else p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None,args=['--no-sandbox'])
  c=b.new_context(viewport={'width':390,'height':844},has_touch=True,is_mobile=True)
  page=c.new_page();dialogs=[];requests=[]
  page.on('dialog',lambda d:(dialogs.append(d.message),d.accept()))

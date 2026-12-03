@@ -19,7 +19,8 @@ async function harness(fetch, events = [], hooks = {}) {
     this.setExport('mergeSettings', (value) => value);
   }, { context });
   const module = new vm.SourceTextModule(await readFile(new URL('../js/store.js', import.meta.url), 'utf8'), { context });
-  await module.link(() => shared);
+  const api = new vm.SourceTextModule(await readFile(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
+  await module.link(specifier => specifier.startsWith('./api-read.js') ? api : shared);
   await module.evaluate();
   const store = module.namespace;
   store.configureStore({ refreshFn: hooks.refreshFn || (() => {}), syncUiFn: hooks.syncUiFn || (() => {}), dashboardRefreshFn: hooks.dashboardRefreshFn });
@@ -80,6 +81,32 @@ test('remote changes cannot overwrite an unsaved local edit', async () => {
   store.state.customers[0].name = 'local edit';
   await store.pullServerState();
   assert.equal(store.state.customers[0].name, 'local edit');
+});
+
+test('background sync applies another record while a write is still pending', async () => {
+  let release;
+  const store = await harness(async (url, options) => {
+    if (options.method === 'PUT') {
+      await new Promise(resolve => { release = resolve; });
+      return response({ updatedAt: 21 });
+    }
+    if (url.startsWith('/api/changes')) return response({ cursor: 20, changes: [
+      { entity: 'customers', id: 'c1', data: { name: 'server edit' }, updatedAt: 19 },
+      { entity: 'customers', id: 'c2', data: { name: 'new customer' }, updatedAt: 20 },
+    ] });
+    return response();
+  });
+  store.state.customers[0].name = 'pending local edit';
+  const saving = store.saveState();
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  try {
+    await store.pullServerState();
+    assert.equal(store.state.customers.find(row => row.id === 'c1').name, 'pending local edit');
+    assert.equal(store.state.customers.find(row => row.id === 'c2').name, 'new customer');
+  } finally {
+    release();
+    await saving;
+  }
 });
 
 test('customer tax IDs are normalized at login and during incremental updates', async () => {

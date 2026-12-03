@@ -1,4 +1,5 @@
 import { formatTs, getTodayText, getDefaultSettings, mergeSettings } from './shared.js?v=20261203-code-improvements-4';
+import { requestApiJson } from './api-read.js?v=20261203-code-improvements-5';
 
 const ENTITY_MAP = {
   customers:'customers',
@@ -87,6 +88,7 @@ export const state = {
   financeSnapshotCursor: 0,
   financeOverview: null,
   financeRevision: 0,
+  lineTaskRevision: 0,
 };
 
 let onRefresh = () => {};
@@ -117,23 +119,13 @@ function headers(json = false) {
 
 async function jsonRequest(url, options = {}) {
   const requestVersion = sessionVersion;
-  const res = await fetch(url, options);
-  let data = null;
   try {
-    data = await res.json();
-  } catch {
-    data = null;
-  }
-  if (!res.ok) {
-    if (res.status === 401 && state.authToken && requestVersion === sessionVersion) window.dispatchEvent(new Event('app:session-expired'));
-    if (data?.financeLocked && requestVersion === sessionVersion) expireFinanceData();
-    const error = new Error(data?.error || `HTTP ${res.status}`);
-    error.conflict = !!data?.conflict;
-    error.duplicateOrderNumber = res.status === 409 && data?.duplicateOrderNumber === true;
-    error.httpStatus = res.status;
+    return await requestApiJson(url, options);
+  } catch (error) {
+    if (error.httpStatus === 401 && state.authToken && requestVersion === sessionVersion) window.dispatchEvent(new Event('app:session-expired'));
+    if (error.financeLocked && requestVersion === sessionVersion) expireFinanceData();
     throw error;
   }
-  return data;
 }
 
 function setUi(text, source, ok = true) {
@@ -239,15 +231,15 @@ function normalizeStateData() {
   state.settings = mergeSettings(state.settings || {});
 }
 
-function renderAllPagers() {
+function renderAllPagers(changedKeys = null) {
   for (const [key, anchor] of Object.entries(PAGER_ANCHORS)) {
-    renderPager(key, anchor);
+    if (!changedKeys || changedKeys.has(key)) renderPager(key, anchor);
   }
 }
 
-function refresh() {
-  onRefresh();
-  queueMicrotask(renderAllPagers);
+function refresh(changedKeys = null) {
+  onRefresh(changedKeys);
+  queueMicrotask(() => renderAllPagers(changedKeys));
 }
 
 export function setAuthToken(token, accountId = null) {
@@ -270,6 +262,7 @@ export function setAuthToken(token, accountId = null) {
     state.financeSnapshotCursor = 0;
     state.financeOverview = null;
     state.financeRevision = 0;
+    state.lineTaskRevision = 0;
   }
   state.authToken = nextToken;
   state.accountId = nextAccountId;
@@ -1089,9 +1082,9 @@ export function pullServerState() {
 async function pullServerChanges() {
   if (!state.authToken) return;
   const version = sessionVersion;
-  await saveQueue;
-  if (version !== sessionVersion) return;
   if (!initializedRemote) {
+    await saveQueue;
+    if (version !== sessionVersion) return;
     await loadBootstrap();
     return;
   }
@@ -1100,8 +1093,13 @@ async function pullServerChanges() {
     const data = await jsonRequest(`/api/changes?since=${changeCursor}&limit=5000`, { headers: headers() });
     if (version !== sessionVersion) return;
     const loadedRows = new Map();
-    for (const change of data.changes || []) applyChange(change, loadedRows);
+    const changedKeys = new Set();
+    for (const change of data.changes || []) {
+      const key = applyChange(change, loadedRows);
+      if (key) changedKeys.add(key);
+    }
     for (const [key, rows] of loadedRows) {
+      if (!changedKeys.has(key)) continue;
       const existingIds = new Set(state[key].map(row => row.id));
       const added = [];
       const retained = [];
@@ -1125,9 +1123,15 @@ async function pullServerChanges() {
       expireFinanceData();
     }
     if (version !== sessionVersion) return;
-    if (data.changes?.length) refresh();
+    if (data.changes?.length) {
+      const entities = new Set(data.changes.map(change => change.entity));
+      if (data.changes.some(change => change.entity === 'events' && (change.deleted || change.data?.kind === 'line_task'))) {
+        state.lineTaskRevision++;
+      }
+      refresh(new Set([...entities].map(entity => REVERSE_ENTITY[entity] || entity)));
+    }
     const inventoryPage = state.pagination.inventoryItems;
-    if (inventoryPage?.summary && loadedRows.has('inventoryItems')) {
+    if (inventoryPage?.summary && changedKeys.has('inventoryItems')) {
       const inventory = document.getElementById('inventoryView');
       if (inventory && !inventory.classList.contains('hidden')) {
         void loadEntityPage('inventoryItems', inventoryPage.page, inventoryPage.query).catch(error => {

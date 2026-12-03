@@ -19,12 +19,10 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore
 
-from api import line_order_choices
+from api import line_order_choices, line_push_operations
 from api.line_commands import (
-    _is_customer_list_request,
     _extract_customer_order_keyword,
     _item_key,
-    _extract_item_keyword,
     _choice_number,
     _normalize_command,
     _has_any,
@@ -34,6 +32,7 @@ from api.line_commands import (
     _strip_bot_mention,
     _bot_alias_pattern,
     _remove_invisible_chars,
+    parse_customer_order_query,
 )
 from api.line_order_messages import (
     _build_customer_help_text,
@@ -113,13 +112,25 @@ def line_status_payload():
     }
 
 
-def send_line_message(text=None, request_id=None, retry_ids=None):
+def send_line_message(text=None, request_id=None, retry_ids=None, *, owner=''):
     if not line_is_configured():
         raise LineBotError('LINE 尚未設定 LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN', 503)
     message = _trim_text(text or _build_system_reminder())
     destinations = [row for row in _active_destinations() if _destination_access_mode(row) == INTERNAL_ACCESS_MODE]
-    if not destinations and retry_ids is None:
+    if not destinations and retry_ids is None and not (request_id and owner):
         raise LineBotError('尚未綁定任何內部 LINE 聊天室；客戶群組不會接收內部主動提醒。', 400)
+    operation_key = None
+    accepted = set()
+    if request_id and owner:
+        operation_key, progress = line_push_operations.begin(owner, request_id, message, [row['id'] for row in destinations])
+        if not progress['targets']:
+            raise LineBotError('尚未綁定任何內部 LINE 聊天室；客戶群組不會接收內部主動提醒。', 400)
+        if progress['digest'] != hashlib.sha256(message.encode()).hexdigest():
+            raise LineBotError('這次推播的內容與原請求不符，請使用原訊息重試。', 409)
+        accepted = {target for target, status in progress['targets'].items() if status == 'accepted'}
+        retry_ids = set(progress['targets']) - accepted if retry_ids is None else set(retry_ids) - accepted
+        if not retry_ids <= set(progress['targets']):
+            raise LineBotError('推播對象與原請求不符。', 400)
     unavailable = []
     if retry_ids is not None:
         active_ids = {row.get('id') for row in destinations}
@@ -129,6 +140,7 @@ def send_line_message(text=None, request_id=None, retry_ids=None):
     failed = []
     for row in destinations:
         destination = row.get('destinationId') or row.get('id')
+        target = row.get('id') or destination
         try:
             body = {'to': destination, 'messages': [{'type': 'text', 'text': message}]}
             if request_id:
@@ -136,10 +148,15 @@ def send_line_message(text=None, request_id=None, retry_ids=None):
                 _line_api_post(LINE_PUSH_URL, body, retry_key=key)
             else:
                 _line_api_post(LINE_PUSH_URL, body)
-            sent.append(row.get('id') or destination)
+            if operation_key:
+                line_push_operations.record(operation_key, target, 'accepted')
+            sent.append(target)
         except LineBotError as err:
-            failed.append({'id': row.get('id') or destination, 'error': str(err)})
-    return {'ok': not failed, 'sent': len(sent), 'failed': failed, 'unavailable': unavailable, 'message': message}
+            if operation_key:
+                line_push_operations.record(operation_key, target, 'failed')
+            failed.append({'id': target, 'error': str(err)})
+    return {'ok': not failed, 'sent': len(sent), 'accepted': len(accepted) + len(sent),
+            'failed': failed, 'unavailable': unavailable, 'message': message}
 
 
 _WEBHOOK_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix='line-webhook')
@@ -238,12 +255,12 @@ def _line_api_post(url, payload, retry_key=None):
     except urllib.error.HTTPError as err:
         if retry_key and err.code == 409 and err.headers.get('X-Line-Accepted-Request-Id'):
             return {'status': 200}
-        detail = err.read().decode('utf-8', errors='replace')
-        raise LineBotError(f'LINE API HTTP {err.code}: {detail}', err.code) from err
+        logger.warning('LINE provider rejected an operation status=%d', err.code)
+        raise LineBotError(f'LINE API HTTP {err.code}，請稍後重試或確認聊天室設定。', err.code) from err
     except TimeoutError as err:
         raise LineBotError('LINE API 連線逾時', 502) from err
     except urllib.error.URLError as err:
-        raise LineBotError(f'LINE API 連線失敗：{err.reason}', 502) from err
+        raise LineBotError('LINE API 連線失敗，請稍後重試。', 502) from err
 
 
 def _handle_event(event):
@@ -281,9 +298,12 @@ def _handle_event(event):
                 logger.exception('Could not look up LINE order choices')
         if not mentioned and not selection:
             return
+    phase = time.perf_counter()
     destination = _destination_config(destination_id, destination_type)
     mode = _destination_access_mode(destination, destination_type)
     customer, customer_id = _bound_customer(destination) if mode == CUSTOMER_ACCESS_MODE else ('', '')
+    binding_ms = (time.perf_counter() - phase) * 1000
+    phase = time.perf_counter()
     if selection:
         if destination.get('active') is False or mode != CUSTOMER_ACCESS_MODE or not customer:
             return
@@ -298,7 +318,13 @@ def _handle_event(event):
                                      customer_scope=(customer, customer_id))
     if not reply_token or not response:
         return
-    _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared, customer_id)
+    query_ms = (time.perf_counter() - phase) * 1000
+    phase = time.perf_counter()
+    try:
+        _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared, customer_id)
+    finally:
+        logger.info('LINE reply mode=%s binding_ms=%.1f query_ms=%.1f publish_ms=%.1f', mode, binding_ms,
+                    query_ms, (time.perf_counter() - phase) * 1000)
 
 
 def _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared, customer_id):
@@ -508,15 +534,15 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
         return '不客氣，有需要再 @三青 查工單。'
     if _has_any(normalized, ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')):
         return '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
-    order_keyword = '' if _has_any(normalized, ('品名', '產品名稱')) else _extract_customer_order_keyword(text)
-    item_label = re.fullmatch(r'(?:品名|產品名稱)[：:\s]*([0-9]+)', normalized)
-    if item_label:
+    request = parse_customer_order_query(text, customer_name)
+    if request.action == 'numeric_item':
         try:
-            rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=item_label[1])
+            rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=request.term)
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
-        return _reply_customer_item(customer_name, item_label[1], '', rows=rows, customer_id=customer_id) or '查不到這個品名，請提供完整品名或工單編號。'
-    if order_keyword and re.fullmatch(r'[0-9]+', normalized):
+        return _reply_customer_item(customer_name, request.term, '', rows=rows, customer_id=customer_id) or '查不到這個品名，請提供完整品名或工單編號。'
+    if request.action == 'ambiguous_number':
+        order_keyword = request.term
         try:
             rows = _read_customer_orders(customer_name, customer_id=customer_id, numeric_key=order_keyword)
         except Exception:
@@ -530,17 +556,16 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
             return _customer_order_choices(matches[:8], '這個數字符合以下工單編號或品名，請選擇。', more=len(matches) > 8)
         return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id,
                                      destination_type=destination_type, event_id=event_id, rows=[], customer_id=customer_id)
-    if order_keyword:
-        return _reply_customer_orders(customer_name, order_keyword=order_keyword, destination_id=destination_id, destination_type=destination_type, event_id=event_id, customer_id=customer_id)
-    if _choice_number(text) is not None and not _item_key(text).isdigit():
+    if request.action == 'order':
+        return _reply_customer_orders(customer_name, order_keyword=request.term, destination_id=destination_id, destination_type=destination_type, event_id=event_id, customer_id=customer_id)
+    if request.action == 'quoted_choice':
         return '請使用 LINE 的「回覆」功能引用三青的工單清單再選第幾張，或點選工單編號。'
-    page_match = re.search(r'第(\d+)頁', normalized)
-    status = _extract_order_status(normalized)
+    status = request.status
     # Quick replies and ordinary list queries must not perform a product lookup.
-    if page_match or _is_customer_list_request(normalized):
+    if request.action == 'list':
         return _reply_customer_orders(customer_name, status=status or '未完成',
-                                      page=int(page_match.group(1).lstrip('0')[:10] or '1') if page_match else 1, customer_id=customer_id)
-    item_keyword = _extract_item_keyword(text, customer_name)
+                                      page=request.page, customer_id=customer_id)
+    item_keyword = request.term
     rows = None
     if item_keyword:
         status_filter = '' if re.search(r'了嗎|了沒|了沒有|好了沒|何時|什麼時候|進度|狀態', normalized) else status
@@ -683,12 +708,14 @@ def _query_with_ai_deadline(text):
 
     def run():
         token = _line_ai_deadline.set(deadline)
+        started = time.perf_counter()
         try:
             plan = _interpret_query_with_ai(text)
             if _line_ai_timeout() <= 0:
                 return _LINE_AI_RETRY_HINT
             return _execute_ai_query_plan(plan, text)
         finally:
+            logger.info('LINE AI query elapsed_ms=%.1f', (time.perf_counter() - started) * 1000)
             _line_ai_deadline.reset(token)
 
     try:

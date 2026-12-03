@@ -1,8 +1,8 @@
 """Time login to the dashboard and first usable order list on a mobile Chromium profile.
 
 Run: python tools/measure_mobile_login.py [--source /path/to/checkout] [--runs 5]
-Uses synthetic records in a temporary local server. Measurements start at submit,
-after initial page load. The dashboard is opened long enough to paint, then the
+Uses synthetic records in a temporary local server. Measures initial page load and
+starts the login measurements at submit. The dashboard is opened long enough to paint, then the
 benchmark selects the normal orders button immediately, excluding human delay.
 """
 import argparse
@@ -53,16 +53,17 @@ def wait_for_server(base, server):
 def sample(browser, base, password):
     with browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True) as context:
         page = context.new_page()
-        page.goto(base, wait_until='networkidle')
-        page.wait_for_function('window.__appBootstrapped')
-        page.locator('#username').fill('admin')
-        page.locator('#password').fill(password)
         cdp = context.new_cdp_session(page)
         cdp.send('Emulation.setCPUThrottlingRate', {'rate': 2})
         cdp.send('Network.enable')
         cdp.send('Network.emulateNetworkConditions', {
             'offline': False, 'latency': 120, 'downloadThroughput': 1_250_000, 'uploadThroughput': 250_000,
         })
+        page.goto(base, wait_until='domcontentloaded')
+        page.wait_for_function('window.__appBootstrapped')
+        startup = page.evaluate('Math.round(performance.now())')
+        page.locator('#username').fill('admin')
+        page.locator('#password').fill(password)
         page.evaluate("""() => {
           const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
           const shown = selector => document.querySelector(selector)?.getClientRects().length > 0;
@@ -81,7 +82,7 @@ def sample(browser, base, password):
         page.locator('#loginForm button[type="submit"]').click()
         page.wait_for_function('window.loginSample', timeout=20000)
         assert 'MOBILE-' in page.locator('#ordersTbody tr[data-edit]').first.inner_text()
-        return page.evaluate('window.loginSample')
+        return {'startup': startup, **page.evaluate('window.loginSample')}
 
 
 def main():

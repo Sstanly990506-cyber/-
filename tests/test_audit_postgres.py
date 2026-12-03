@@ -67,6 +67,8 @@ class PostgresAuditTests(unittest.TestCase):
         result = service.list_entity_payload('fixture', 'inventory', 1, 1, '紙', inventory_sort='stock-asc')
         self.assertEqual((result['total'], result['items'][0]['id']), (3, 'c'))
         self.assertEqual(result['summary'], {'low': 2, 'units': [['kg', 140.0], ['桶', 3.0]]})
+        low = service.inventory_export_payload('fixture', '紙', snapshot='1', inventory_sort='low-stock')
+        self.assertEqual([row['id'] for row in low['items']], ['b', 'c'])
 
     def test_continuation_does_not_skip_an_item_deleted_on_previous_page(self):
         records.write_record_batch([('orders', rid, {'status': '未完成'}) for rid in ('a', 'b', 'c')])
@@ -123,6 +125,26 @@ class PostgresAuditTests(unittest.TestCase):
             with patch.object(records, 'migrate_record_schema', side_effect=AssertionError('unexpected startup migration')):
                 records.ensure_record_storage()
             self.assertTrue(records.RECORD_STORAGE_READY)
+
+    def test_line_push_keeps_accepted_destinations_across_requests(self):
+        from api import line_bot
+
+        targets = [{'id': key, 'destinationId': key, 'accessMode': 'internal', 'type': 'group'} for key in ('one', 'two')]
+        key = uuid.uuid4()
+        posts = []
+
+        def post(url, body, retry_key):
+            posts.append(body['to'])
+            if posts == ['one', 'two']:
+                raise line_bot.LineBotError('fixture timeout', 503)
+
+        with patch.object(line_bot, 'line_is_configured', return_value=True), patch.object(line_bot, '_active_destinations', return_value=targets), patch.object(line_bot, '_line_api_post', side_effect=post):
+            self.assertEqual(line_bot.send_line_message('fixture', key, owner='A')['accepted'], 1)
+            self.assertEqual(line_bot.send_line_message('fixture', key, owner='A')['accepted'], 2)
+            self.assertEqual(line_bot.send_line_message('fixture', key, owner='A')['sent'], 0)
+            with self.assertRaises(line_bot.LineBotError):
+                line_bot.send_line_message('different body', key, owner='A')
+        self.assertEqual(posts, ['one', 'two', 'two'])
 
     def test_operations_summary_returns_only_relevant_order_details(self):
         self.save('waiting', number='OLD', orderDate='2020-01-01', status='未完成',
