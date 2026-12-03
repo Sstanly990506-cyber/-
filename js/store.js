@@ -88,6 +88,7 @@ export const state = {
   financeSnapshotCursor: 0,
   financeOverview: null,
   financeRevision: 0,
+  financeInvoiceRevision: 0,
   lineTaskRevision: 0,
 };
 
@@ -262,6 +263,7 @@ export function setAuthToken(token, accountId = null) {
     state.financeSnapshotCursor = 0;
     state.financeOverview = null;
     state.financeRevision = 0;
+    state.financeInvoiceRevision = 0;
     state.lineTaskRevision = 0;
   }
   state.authToken = nextToken;
@@ -1120,7 +1122,8 @@ async function pullServerChanges() {
         }
       }
       updateFinanceSnapshot(changes);
-      if (changes.some(change => ['orders', 'receivables', 'payables'].includes(change.entity))) state.financeRevision++;
+      if (changes.some(change => ['orders', 'receivables', 'payables', 'audits'].includes(change.entity))) state.financeRevision++;
+      if (changes.some(change => ['orders', 'customers'].includes(change.entity))) state.financeInvoiceRevision++;
     } else if (state.financeUntil || state.financeRecords || state.financeOverview) {
       expireFinanceData();
     }
@@ -1142,7 +1145,8 @@ async function pullServerChanges() {
     if (inventoryPage?.summary && changedKeys.has('inventoryItems')) {
       const inventory = document.getElementById('inventoryView');
       if (inventory && !inventory.classList.contains('hidden')) {
-        void loadEntityPage('inventoryItems', inventoryPage.page, inventoryPage.query).catch(error => {
+        void loadEntityPage('inventoryItems', inventoryPage.page, inventoryPage.query, true,
+          inventoryPage.pageCursors?.[inventoryPage.page]).catch(error => {
           if (version === sessionVersion) setUi('庫存摘要更新失敗', error.message, false);
         });
       } else {

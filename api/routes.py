@@ -31,6 +31,11 @@ from api.service import (
     report_order_correction_payload,
     report_payload,
     finance_data_payload,
+    finance_entry_payload,
+    finance_reports_payload,
+    finance_invoice_payload,
+    finance_concerns_payload,
+    finance_action_payload,
     finance_overview_payload,
     finance_statement_orders_payload,
     restore_backup_payload,
@@ -88,6 +93,16 @@ GET_ROUTES = {
         (token, query_value(query, 'customerId'), query_value(query, 'month'), query_value(query, 'includePending')),
     ),
     '/api/finance/data': lambda token, query: (finance_data_payload, (token,)),
+    '/api/finance/entry': lambda token, query: (finance_entry_payload, (token, query_value(query, 'number'))),
+    '/api/finance/reports': lambda token, query: (finance_reports_payload, (
+        token, query_value(query, 'start', None), query_value(query, 'end', None), query_value(query, 'month'),
+        tuple(query_value(query, 'page' + suffix, '1') for suffix in ('A', 'B', 'C')),
+        query_value(query, 'export'), query_value(query, 'customer'),
+    )),
+    '/api/finance/invoice': lambda token, query: (finance_invoice_payload, (token, *cursor_values(query), query_value(query, 'all'))),
+    '/api/finance/concerns': lambda token, query: (finance_concerns_payload, (
+        token, query_value(query, 'start', None), query_value(query, 'end', None),
+    )),
     '/api/finance/overview': lambda token, query: (
         finance_overview_payload, (token, query_value(query, 'start', None), query_value(query, 'end', None)),
     ),
@@ -108,6 +123,7 @@ GET_ROUTES = {
 
 
 POST_ROUTES = {
+    '/api/finance/action': lambda token, payload: (finance_action_payload, (token, payload)),
     '/api/line/tasks/resolve': lambda token, payload: (resolve_line_task_payload, (token, payload)),
     '/api/presence': lambda token, payload: (presence_payload, (token, payload)),
     '/api/orders/move': lambda token, payload: (move_order_payload, (token, payload)),

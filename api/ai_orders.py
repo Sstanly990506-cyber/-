@@ -57,9 +57,14 @@ CUSTOMER_CODE_PATTERN = re.compile(r'^[A-Z]{1,5}[-_ ]*\d{2,}$', re.IGNORECASE)
 RESPONSE_ID_PATTERN = re.compile(r'^resp_[A-Za-z0-9_-]{8,200}$')
 ROC_DATE_PATTERN = re.compile(r'(?<!\d)(\d{2,3})[./-](\d{1,2})[./-](\d{1,2})(?!\d)')
 REVIEWABLE_FIELDS = (
-    'orderNumber', 'orderDate', 'billingCustomer', 'upstream', 'downstream', 'address',
+    'orderNumber', 'itemName', 'orderDate', 'billingCustomer', 'upstream', 'downstream', 'address',
     'sheetCountText', 'sheetCount', 'sizeLength', 'sizeWidth', 'sizeUnit', 'glossType',
 )
+DOCUMENT_LAYOUTS = ('process-table', 'single-process', 'unknown')
+
+
+def normalize_document_layout(value):
+    return value if value in DOCUMENT_LAYOUTS else 'unknown'
 
 
 def _mark_review_fields(recognized, fields):
@@ -176,6 +181,7 @@ def normalize_recognized_order(recognized):
         else:
             recognized[key] = value
     recognized['orderDate'] = _normalize_delivery_date(recognized.get('orderDate'))
+    recognized['documentLayout'] = normalize_document_layout(recognized.get('documentLayout'))
     if cleared:
         notes = recognized.get('notes')
         if not isinstance(notes, list):
@@ -191,6 +197,8 @@ ORDER_SCHEMA = {
     'type': 'object',
     'properties': {
         'orderNumber': {'type': 'string'},
+        'itemName': {'type': 'string'},
+        'documentLayout': {'type': 'string', 'enum': list(DOCUMENT_LAYOUTS)},
         'orderDate': {'type': 'string'},
         'billingCustomer': {'type': 'string'},
         'upstream': {'type': 'string'},
@@ -207,7 +215,7 @@ ORDER_SCHEMA = {
         'notes': {'type': 'array', 'items': {'type': 'string'}},
     },
     'required': [
-        'orderNumber', 'orderDate', 'billingCustomer', 'upstream', 'downstream', 'address', 'sheetCountText', 'sheetCount',
+        'orderNumber', 'itemName', 'documentLayout', 'orderDate', 'billingCustomer', 'upstream', 'downstream', 'address', 'sheetCountText', 'sheetCount',
         'sizeLength', 'sizeWidth', 'sizeUnit', 'glossType', 'totalPrice', 'confidence', 'notes',
     ],
     'additionalProperties': False,
@@ -268,7 +276,9 @@ def _correction_examples(corrections):
             if isinstance(value, dict) and value.get('wrong') != value.get('correct')
         }
         if cleaned:
-            encoded = json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+            layout = normalize_document_layout(item.get('documentLayout'))
+            example = {'documentLayout': layout, 'fields': cleaned} if layout != 'unknown' else cleaned
+            encoded = json.dumps(example, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
             examples[encoded] = bool(item.get('customerMatch') or examples.get(encoded))
             counts[encoded] += 1
     ranked = sorted(examples, key=lambda row: (examples[row], counts[row]), reverse=True)
@@ -294,12 +304,14 @@ def relevant_order_corrections(corrections, customer=''):
             continue
         billing = changes.get('billingCustomer') or {}
         context = row.get('customerHint') or (billing.get('correct') if isinstance(billing, dict) else '')
+        layout = normalize_document_layout(row.get('documentLayout'))
         if key and company_key(context) == key:
-            scoped.append({'changes': changes, 'customerMatch': True})
+            scoped.append({'changes': changes, 'customerMatch': True, 'documentLayout': layout})
         else:
-            transferable = {field: changes[field] for field in ('glossType', 'sizeUnit') if field in changes}
+            fields = ('glossType', 'sizeUnit') if layout == 'unknown' else ('glossType', 'sizeUnit', 'sizeLength', 'sizeWidth')
+            transferable = {field: changes[field] for field in fields if field in changes}
             if transferable:
-                general.append({'changes': transferable})
+                general.append({'changes': transferable, 'documentLayout': layout})
     return scoped[:24] + general[:24]
 
 
@@ -328,6 +340,9 @@ def recognize_order_image(data_url, gloss_options=None, corrections=None, custom
         'Extract a single factory work order from this image. First read the document by regions: header/customer, '
         'upstream supplier, 三青 process row, downstream process row, quantities, and size fields. '
         'Then map only visible values to the JSON fields. Do not invent unreadable values. '
+        'Set documentLayout to process-table for separate production rows including an explicit coating step, '
+        'single-process for a single work specification with no other production rows, or unknown if unreadable. '
+        'Read the printed product name into itemName and the work-order number into orderNumber; never substitute one for the other. '
         'Use an empty string or zero when uncertain. orderDate must be YYYY-MM-DD when visible. '
         'Preserve the visible quantity wording and math symbols in sheetCountText. '
         'Put a numeric quantity in sheetCount only when the document separately shows one explicit calculation quantity. '
@@ -339,7 +354,8 @@ def recognize_order_image(data_url, gloss_options=None, corrections=None, custom
         f'Known company names from our customer system, when visible in the image: {customer_text or "none supplied"}. '
         'These names are spelling hints only. Use one only when the full visible text matches; never use fuzzy or partial-name autocomplete. '
         'Use the following recent human corrections as hints for recurring recognition mistakes, '
-        'but only apply them when supported by the current image: '
+        'but only apply them when supported by the current image. Ignore tagged examples belonging to a different documentLayout. '
+        'Examples illustrate field placement and reading errors. Never copy an example value into a new order: '
         f'{_correction_examples(corrections) or "none supplied"}.'
     )
     payload = {

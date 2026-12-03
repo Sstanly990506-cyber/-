@@ -115,7 +115,7 @@ async function settingsHarness(request, initialState = { userRole: 'admin', auth
   const requests = [], alerts = [];
   const document = { querySelectorAll: () => [permissionButton, role, checked, otherDraft, refresh, ...form.children] };
   const context = vm.createContext({
-    console, document,
+    console, document, AbortSignal,
     alert: message => alerts.push(message),
     window: { prompt: () => null },
     fetch: async (url, options) => {

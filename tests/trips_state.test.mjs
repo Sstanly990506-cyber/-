@@ -11,7 +11,7 @@ async function harness() {
   const directory = [];
   $('tripAddStopForm').reset = () => {};
   let pauseOptimize = null;
-  const context = vm.createContext({console,URLSearchParams,crypto:{randomUUID:()=>'manual-stop'},Option:class{},document:{createElement:element},alert:message=>alerts.push(message),fetch:async(url,options)=>{
+  const context = vm.createContext({console,URLSearchParams,AbortSignal,crypto:{randomUUID:()=>'manual-stop'},Option:class{},document:{createElement:element},alert:message=>alerts.push(message),fetch:async(url,options)=>{
     if (url.startsWith('/api/trips/orders?')) return {ok:true,json:async()=>({ok:true,items:state.orders,selected:[],page:1,pages:1,total:state.orders.length})};
     const body = JSON.parse(options.body); requests.push({url,body});
     if (url === '/api/trips/execute') return {ok:true,json:async()=>({ok:true,updated:body.orderIds.length,orders:body.orderIds.map(id=>({id,status:'已送出'}))})};
@@ -20,6 +20,7 @@ async function harness() {
   }});
   const core = new vm.SourceTextModule(await readFile(new URL('../js/trips/core.js', import.meta.url),'utf8'), {context});
   await core.link(()=>{throw new Error('unexpected core import');}); await core.evaluate();
+  const api = new vm.SourceTextModule(await readFile(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
   const exports = ['$', 'escapeHtml', 'DEFAULT_FACTORY', 'formatDistance', 'formatDuration', 'renderCustomerOptions', 'renderResult', 'renderManualRoute', 'readCustomerDirectory'];
   const deps = new vm.SyntheticModule(exports,function(){
     this.setExport('$',$);this.setExport('escapeHtml',String);
@@ -29,7 +30,7 @@ async function harness() {
     this.setExport('renderManualRoute',(route,confirmed)=>{rendered.route=route.map(row=>({...row}));rendered.confirmed=confirmed;});
   },{context});
   const mod = new vm.SourceTextModule(await readFile(new URL('../js/trips.js', import.meta.url),'utf8'),{context});
-  await mod.link(spec=>spec.includes('core.js')?core:deps);await mod.evaluate();
+  await mod.link(spec => spec.includes('core.js') ? core : spec.includes('api-read.js') ? api : deps);await mod.evaluate();
   const state = {customers:[],settings:{},authToken:'fixture',orders:['A','B'].map(id=>({id,orderNumber:`WO-${id}`,downstream:`Fixture ${id}`,address:`Address ${id}`,status:'未完成',_updatedAt:123}))};
   const render = ()=>mod.namespace.renderTrips(state);
   mod.namespace.bindTripEvents(state,()=>{},render);await mod.namespace.loadTripOrders(state);render();

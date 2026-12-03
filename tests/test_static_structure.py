@@ -318,7 +318,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('id="tripExecuteBtn"', route_card)
         self.assertLess(route_card.index('id="tripOptimizeBtn"'), route_card.index('id="tripConfirmManualBtn"'))
         self.assertLess(route_card.index('id="tripConfirmManualBtn"'), route_card.index('id="tripExecuteBtn"'))
-        self.assertIn("fetch('/api/trips/execute'", trips)
         self.assertIn("textContent = '執行中…'", trips)
         self.assertIn("expectedVersions:", trips)
         self.assertIn("'/api/trips/orders'", routes)
@@ -368,7 +367,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('data-finance-screen="concerns"', view)
         self.assertIn('data-finance-screen="entry"', view)
         self.assertIn('財經重點', view)
-        self.assertIn('getFinanceConcernCount', finance)
         self.assertIn('ensureFinanceOverview', finance)
         self.assertIn('applyFinanceScreen', finance)
         self.assertIn("entry.id = 'financeEntryScreen'", finance)
@@ -383,7 +381,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('statementCustomer', view)
         self.assertIn('exportMonthCloseBtn', view)
         self.assertIn('printCustomerStatementBtn', view)
-        self.assertIn('getMonthCloseData', finance)
         self.assertIn('exportCustomerStatement', finance)
 
     def test_customer_price_rules_are_present(self):

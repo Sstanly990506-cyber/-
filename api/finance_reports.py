@@ -1,0 +1,129 @@
+"""Finance tables and exports calculated from a single projected snapshot."""
+from collections import defaultdict
+from decimal import Decimal, InvalidOperation
+
+from api.business_dates import business_day
+from api.finance_amounts import ZERO, money_decimal
+from api.finance_overview import finance_overview, linked_receivables
+from api.records import finance_overview_rows, list_records
+
+PAGE_SIZE = 50
+
+
+def _amounts(rows):
+    for row in rows:
+        yield {key: float(value) if isinstance(value, Decimal) else value for key, value in row.items()}
+
+
+def _page(rows, page, full):
+    if full:
+        return list(_amounts(rows))
+    start = (page - 1) * PAGE_SIZE
+    return {'items': list(_amounts(rows[start:start + PAGE_SIZE])), 'total': len(rows), 'pageSize': PAGE_SIZE}
+
+
+def _month(value):
+    day = business_day(value)
+    return day.isoformat()[:7] if day else '日期未填'
+
+
+def _cost(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        cost = Decimal(str(value))
+        return cost if cost.is_finite() and 0 <= cost <= Decimal('1.7976931348623157e308') else None
+    except InvalidOperation:
+        return None
+
+
+def _cashflow(rows, start, end):
+    months = defaultdict(lambda: [ZERO, ZERO])
+    for item in rows['receivables']:
+        months[_month(item.get('date'))][0] += money_decimal(item.get('received'))
+    for item in rows['payables']:
+        day = business_day(item.get('date'))
+        if not day or start <= day <= end:
+            months[_month(item.get('date'))][1] += money_decimal(item.get('paid'))
+    return [{'month': month, 'income': income, 'expense': expense, 'net': income - expense}
+            for month, (income, expense) in sorted(months.items(), reverse=True)]
+
+
+def _age_receivables(rows, today):
+    for row in rows:
+        row['remain'] = max(ZERO, row['amount'] - row['received'])
+        day = business_day(row['date'])
+        row['age'] = (today - day).days if day else 0
+
+
+def concerns(start, end, today, receivable_days, payable_days):
+    rows = finance_overview_rows(start, end, reports=True)
+    receivables = linked_receivables(rows)
+    _age_receivables(receivables, today)
+    unpaid_receivables = [row for row in receivables if row['remain'] > 0]
+    payables = [{**row, 'unpaid': money_decimal(row.get('amount')) - money_decimal(row.get('paid'))} for row in rows['payables']]
+    unpaid_payables = [row for row in payables if row['unpaid'] > 0]
+    due = sorted((row for row in unpaid_receivables if business_day(row['date']) and row['age'] >= -7), key=lambda row: row['date'])
+    recent = list_records('audits', 1, 5)['items']
+    audit_fields = ('changedAt', 'orderNumber', 'field', 'before', 'after')
+    audits = [{key: row.get(key) for key in audit_fields} for row in recent]
+    return {
+        'summary': finance_overview(start, end, today, receivable_days, payable_days, rows=rows, receivables=receivables),
+        'amount': float(sum((row['amount'] for row in receivables), ZERO)),
+        'received': float(sum((row['received'] for row in receivables), ZERO)),
+        'remaining': float(sum((row['remain'] for row in receivables), ZERO)),
+        'audits': audits, 'dueCount': len(due), 'dueSoon': list(_amounts(due[:50])),
+        'receivables': list(_amounts(sorted(unpaid_receivables, key=lambda row: row['remain'], reverse=True)[:8])),
+        'payables': list(_amounts(sorted(unpaid_payables, key=lambda row: row['unpaid'], reverse=True)[:8])),
+        'payablesToday': list(_amounts([row for row in unpaid_payables if business_day(row.get('date')) == today][:50])),
+        'receivablesToday': list(_amounts([row for row in unpaid_receivables if business_day(row['date']) and row['age'] >= -1][:50])),
+        'critical': list(_amounts([row for row in unpaid_receivables if row['age'] >= 30][:5])),
+        'soon': list(_amounts([row for row in unpaid_receivables if 7 <= row['age'] < 30][:5])),
+        'unpaid': list(_amounts(unpaid_payables[:5])),
+        'cashflow': list(_amounts(_cashflow(rows, start, end)[:6])),
+    }
+
+
+def reports(start, end, today, close_month, pages, export='', customer=''):
+    rows = finance_overview_rows(start, end, reports=True)
+    if export in ('', 'a', 'month', 'statement'):
+        report_a = linked_receivables(rows)
+        _age_receivables(report_a, today)
+    if export in ('', 'b'):
+        report_b = []
+        for row in rows['orders']:
+            revenue = money_decimal(row.get('totalPrice'))
+            cost = _cost(row.get('actualCost'))
+            report_b.append({'orderNumber': row.get('orderNumber') or '', 'customer': row.get('billingCustomer') or
+                             row.get('downstream') or row.get('upstream') or '', 'revenue': revenue,
+                             'cost': cost, 'gross': revenue - cost if cost is not None else None})
+    if export in ('', 'c', 'month'):
+        payable_rows = [{**row, 'amount': money_decimal(row.get('amount')), 'paid': money_decimal(row.get('paid'))}
+                        for row in rows['payables']]
+    if export in ('', 'c'):
+        report_c = _cashflow(rows, start, end)
+    if export == 'a':
+        return {'items': _page(report_a, 1, True)}
+    if export == 'b':
+        return {'items': _page(report_b, 1, True)}
+    if export == 'c':
+        return {'items': _page(report_c, 1, True)}
+
+    month_receivables = [row for row in report_a if _month(row['date']) == close_month]
+    if export == 'statement':
+        matches = [row for row in month_receivables if customer and customer.casefold() in row['customer'].casefold()]
+        return {'items': list(_amounts(sorted(matches, key=lambda row: row['date'])))}
+    month_payables = [row for row in payable_rows if _month(row.get('date')) == close_month]
+    for row in month_payables:
+        row['unpaid'] = max(ZERO, row['amount'] - row['paid'])
+    receivable = sum((row['amount'] for row in month_receivables), ZERO)
+    received = sum((row['received'] for row in month_receivables), ZERO)
+    payable = sum((row['amount'] for row in month_payables), ZERO)
+    paid = sum((row['paid'] for row in month_payables), ZERO)
+    month = {'month': close_month, 'receivableTotal': float(receivable), 'receivedTotal': float(received),
+             'payableTotal': float(payable), 'paidTotal': float(paid), 'cashNet': float(received - paid),
+             'receivableUnpaid': float(max(ZERO, receivable - received)), 'payableUnpaid': float(max(ZERO, payable - paid))}
+    if export == 'month':
+        return {'summary': month, 'receivables': list(_amounts(month_receivables)), 'payables': list(_amounts(month_payables))}
+    return {'a': _page(report_a, pages[0], False), 'b': _page(report_b, pages[1], False),
+            'c': _page(report_c, pages[2], False), 'summary': month}

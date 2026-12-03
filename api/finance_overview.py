@@ -6,22 +6,40 @@ from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
 
 
-def finance_overview(start, end, today, receivable_days, payable_days):
-    rows = records.finance_overview_rows(start, end)
+def linked_receivables(rows):
     receivables = {}
     ids_by_number = defaultdict(list)
     for order in rows['orders']:
+        if order.get('status') not in ('已完成', '已送出'):
+            continue
         number = str(order.get('orderNumber') or '').strip() or f"ORDER-{order['id']}"
         ids_by_number[number].append(order['id'])
-        receivables[order['id']] = (order.get('orderDate'), money_decimal(order.get('totalPrice')), ZERO)
+        receivables[order['id']] = {
+            'key': order['id'], 'orderId': order['id'], '_updatedAt': order.get('_updatedAt', 0),
+            'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
+            'orderNumber': number, 'date': order.get('orderDate') or '',
+            'amount': money_decimal(order.get('totalPrice')), 'received': ZERO,
+        }
     for receipt in rows['receivables']:
         candidates = ids_by_number[str(receipt.get('orderNumber') or '').strip()]
         key = receipt.get('orderId') or (candidates[0] if len(candidates) == 1 else receipt['id'])
-        date, amount, _ = receivables.get(key, (None, ZERO, ZERO))
+        linked = receivables.setdefault(key, {'key': key, 'orderId': receipt.get('orderId'), 'orderNumber': receipt.get('orderNumber') or '(未命名工單)',
+                                             'date': '', 'customer': '-', 'amount': ZERO})
+        linked['receivableId'] = receipt['id']
+        linked['_updatedAt'] = receipt.get('_updatedAt', 0)
         if receipt.get('amount') is not None:
-            amount = money_decimal(receipt['amount'])
-        receivables[key] = (receipt.get('date') or date, amount, money_decimal(receipt.get('received')))
+            linked['amount'] = money_decimal(receipt['amount'])
+        linked['date'] = receipt.get('date') or linked['date']
+        linked['customer'] = receipt.get('customer') or linked['customer']
+        linked['received'] = money_decimal(receipt.get('received'))
+    return list(receivables.values())
 
+
+def finance_overview(start, end, today, receivable_days, payable_days, *, rows=None, receivables=None):
+    if rows is None:
+        rows = records.finance_overview_rows(start, end)
+    if receivables is None:
+        receivables = linked_receivables(rows)
     def age(value):
         date = business_day(value)
         return (today - date).days if date else 0
@@ -32,10 +50,10 @@ def finance_overview(start, end, today, receivable_days, payable_days):
 
     outstanding, payable, income, expense = ZERO, ZERO, ZERO, ZERO
     concerns = 0
-    for date, amount, received in receivables.values():
-        remains = max(ZERO, amount - received)
+    for row in receivables:
+        remains = max(ZERO, row['amount'] - row['received'])
         outstanding += remains
-        concerns += remains > 0 and age(date) >= receivable_days
+        concerns += remains > 0 and age(row['date']) >= receivable_days
     for row in rows['receivables']:
         if current_month(row.get('date')):
             income += money_decimal(row.get('received'))

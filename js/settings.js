@@ -1,6 +1,6 @@
 import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getModuleMeta, mergeSettings, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
-import { readApiJson } from './api-read.js?v=20261203-code-improvements-5';
+import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-5';
 
 function ensureSettings(state) {
   state.settings = mergeSettings(state.settings || {});
@@ -487,25 +487,14 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     const action = createBusyAction();
     button?.addEventListener('click', () => action({ button, task }));
   };
-  const adminHeaders = (json = false) => ({
-    ...(json ? { 'Content-Type': 'application/json' } : {}),
-    Authorization: `Bearer ${state.authToken || ''}`,
-  });
-
-  const adminAction = async (payload) => {
-    const res = await fetch('/api/users', {
-      method: 'POST',
-      headers: adminHeaders(true),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      const error = new Error(data.error || `HTTP ${res.status}`);
-      error.status = res.status;
-      error.conflict = !!data.conflict || res.status === 409;
+  const adminAction = async payload => {
+    try {
+      return await writeApiJson('/api/users', state.authToken, payload);
+    } catch (error) {
+      error.status = error.httpStatus;
+      error.conflict ||= error.httpStatus === 409;
       throw error;
     }
-    return data;
   };
 
   // General settings are versioned as one document. Serialize requests and
@@ -801,27 +790,18 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     const confirmText = '清空全部營運資料';
     const input = window.prompt(`將清除全部營運資料，包括正式工單、客戶、財務、價格規則及 LINE 綁定。\n帳號、財務密碼與系統設定會保留。\n\n如果確定要清空，請輸入：${confirmText}`);
     if (input !== confirmText) return;
-    const res = await fetch('/api/admin/clear-test-data', {
-      method: 'POST',
-      headers: adminHeaders(true),
-      body: JSON.stringify({ confirm: confirmText }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    return maintenanceRequest('/api/admin/clear-test-data', { confirm: confirmText });
   };
 
   const maintenanceRequest = async (url, payload) => {
-    const response = await fetch(url, {
-      method: payload ? 'POST' : 'GET',
-      headers: adminHeaders(!!payload),
-      cache: 'no-store',
-      ...(payload ? { body: JSON.stringify(payload) } : {}),
-    });
-    if (response.status === 413) throw new Error('檔案超過網站可傳輸的大小，請聯絡系統管理員。');
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    return data;
+    try {
+      return payload
+        ? await writeApiJson(url, state.authToken, payload, { timeout: 65000 })
+        : await readApiJson(url, state.authToken, { timeout: 65000 });
+    } catch (error) {
+      if (error.httpStatus === 413) throw new Error('檔案超過網站可傳輸的大小，請聯絡系統管理員。');
+      throw error;
+    }
   };
 
   const fileInput = $('restoreBackupFile');
@@ -977,9 +957,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
 
   bindBusyClick('downloadBackupBtn', async () => {
     try {
-      const res = await fetch('/api/admin/backup', { headers: adminHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await maintenanceRequest('/api/admin/backup');
       const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
       downloadJson(`sanqing-backup-${stamp}.json`, data.backup);
       alert('備份檔已下載。請把它放在安全的位置。');

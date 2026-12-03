@@ -22,7 +22,7 @@ async function harness(reply = () => ({ ok:true, json:async()=>({ok:true,setting
   const els={settingsForm:form,settingsAppTitle:title,settingsOpenAccess:access,saveOpenAccessBtn:accessBtn,resetSettingsBtn:resetBtn,settingsAutoSaveStatus:autoStatus,openAccessStatus:accessStatus,settingsOrderWarningDays:number,settingsCompanyPhone:phone,settingsEnableKeyboardShortcut:shortcut,settingsDefaultLandingView:landing,settingsThemeAccent:color};
   const handlers={},documentHandlers={},alerts=[],requests=[],timers=new Map();let now=0,nextTimer=0;
   const document={getElementById:id=>els[id],querySelectorAll:()=>[],addEventListener:(name,fn)=>{documentHandlers[name]=fn;},documentElement:{style:{setProperty(){}}},body:{dataset:{}}};
-  const context=vm.createContext({document,window:{addEventListener:(name,fn)=>{handlers[name]=fn;},confirm:()=>false},alert:s=>alerts.push(s),fetch:(url,options)=>{requests.push(JSON.parse(options.body));return reply(url,options);},console,
+  const context=vm.createContext({document,window:{addEventListener:(name,fn)=>{handlers[name]=fn;},confirm:()=>false},alert:s=>alerts.push(s),fetch:(url,options)=>{requests.push(JSON.parse(options.body));return reply(url,options);},console,AbortSignal,
     setTimeout:(fn,ms)=>{const id=++nextTimer;timers.set(id,{at:now+ms,fn});return id;},clearTimeout:id=>timers.delete(id)});
   const shared=new vm.SourceTextModule(source('shared.js'),{context}),busy=new vm.SourceTextModule(source('busy-action.js'),{context}),settings=new vm.SourceTextModule(source('settings.js'),{context});
   const api = new vm.SourceTextModule(source('api-read.js'), { context });

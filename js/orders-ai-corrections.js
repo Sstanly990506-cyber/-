@@ -1,9 +1,11 @@
 import { $, downloadCsv, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-4';
 
 let aiCorrectionsCache = [];
 
 const AI_FIELD_LABELS = {
   orderNumber: '工單編號',
+  itemName: '品名',
   orderDate: '交貨日期',
   billingCustomer: '客人',
   upstream: '上游客戶',
@@ -53,11 +55,9 @@ export async function loadAiCorrections(state) {
   if (state.settings?.moduleInternals?.orders?.showAiTools === false) return;
   const body = $('aiCorrectionsTbody');
   if (body) body.innerHTML = '<tr><td colspan="7">正在載入修正紀錄…</td></tr>';
-  const res = await fetch('/api/data/aiCorrections?page=1&pageSize=100', {
-    headers: { Authorization: `Bearer ${state.authToken || ''}` },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  const token = state.authToken;
+  const data = await readApiJson('/api/data/aiCorrections?page=1&pageSize=100', token);
+  if (state.authToken !== token) return;
   aiCorrectionsCache = data.items || [];
   renderAiCorrectionCenter();
 }

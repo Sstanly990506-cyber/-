@@ -1,5 +1,6 @@
 // Keep the same message and provider retry key until all requested groups accept it.
 import { createBusyAction } from './busy-action.js';
+import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-6';
 
 const retryLifetime = 23 * 3600000;
 const encode = bytes => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
@@ -8,11 +9,7 @@ const decode = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_
 async function retryStorage(accountId, token, action) {
   if (!accountId || !globalThis.crypto?.subtle) return null;
   const name = `sanqing-line-push:${accountId}:${action}`;
-  const response = await fetch('/api/line/push-key', {
-    headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.timeout(3000),
-  });
-  if (!response.ok) throw new Error('無法開啟 LINE 重試資料。');
-  const data = await response.json();
+  const data = await readApiJson('/api/line/push-key', token, { timeout: 3000 });
   if (String(data.ownerId) !== String(accountId)) throw new Error('登入已變更。');
   const key = await crypto.subtle.importKey('raw', decode(data.key), 'AES-GCM', false, ['encrypt', 'decrypt']);
   const additionalData = new TextEncoder().encode(name);
@@ -63,12 +60,7 @@ export function bindLinePush(button, state, buildMessage, onSuccess) {
       pending = saved || {owner, started: Date.now(), body: { manual: true, message: buildMessage(), requestId: crypto.randomUUID() }};
       await vault?.write(pending);
       if (!current()) return;
-      const response = await fetch('/api/line/push', {
-        method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
-        body:JSON.stringify(pending.body),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const data = await writeApiJson('/api/line/push', token, pending.body, { requireOk: false, timeout: 60000 });
       if (!current()) return;
       const unavailable = data.unavailable?.length ? ` ${data.unavailable.length} 個聊天室已離開原推播範圍。` : '';
       if (data.failed?.length) {

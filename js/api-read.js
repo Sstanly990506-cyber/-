@@ -20,3 +20,11 @@ export async function requestApiJson(url, { timeout = 20000, signal, requireOk =
 export function readApiJson(url, token, options = {}) {
   return requestApiJson(url, { ...options, requireOk: true, headers: { Authorization: `Bearer ${token}` } });
 }
+
+export function writeApiJson(url, token, payload, options = {}) {
+  return requestApiJson(url, {
+    method: 'POST', requireOk: true, ...options,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token || ''}` },
+    body: JSON.stringify(payload),
+  });
+}

@@ -55,7 +55,7 @@ const lazyViews = {
     const controls = [...$('financeView').querySelectorAll('button[data-finance-screen]')];
     for (const button of controls) button.disabled = true;
     const finance = await import('./finance.js?v=20261203-code-improvements-4');
-    finance.bindFinanceEvents(state, saveState, renderAll);
+    finance.bindFinanceEvents(state, renderAll);
     for (const button of controls) button.disabled = false;
     return finance.renderFinance;
   },

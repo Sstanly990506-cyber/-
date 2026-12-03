@@ -6,14 +6,15 @@ import fs from 'node:fs';
 async function harness(fetch) {
   const elements = new Map([['aiCorrectionsTbody', {innerHTML: ''}], ['aiCorrectionsSummary', {textContent: ''}]]);
   const exports = [];
-  const context = vm.createContext({fetch, Date});
+  const context = vm.createContext({fetch, Date, AbortSignal});
   const shared = new vm.SyntheticModule(['$', 'downloadCsv', 'escapeHtml'], function() {
     this.setExport('$', id => elements.get(id));
     this.setExport('downloadCsv', (name, rows) => exports.push({name, rows}));
     this.setExport('escapeHtml', value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])));
   }, {context});
+  const api = new vm.SourceTextModule(fs.readFileSync(new URL('../js/api-read.js', import.meta.url), 'utf8'), {context});
   const module = new vm.SourceTextModule(fs.readFileSync(new URL('../js/orders-ai-corrections.js', import.meta.url), 'utf8'), {context});
-  await module.link(() => shared); await module.evaluate();
+  await module.link(specifier => specifier.startsWith('./api-read.js') ? api : shared); await module.evaluate();
   return {api: module.namespace, elements, exports};
 }
 

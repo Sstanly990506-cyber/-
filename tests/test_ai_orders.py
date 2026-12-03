@@ -163,6 +163,16 @@ class AiOrderTests(unittest.TestCase):
         self.assertNotIn('乙的地址', encoded)
         self.assertLess(encoded.index('甲的地址'), encoded.index('PVA光'))
 
+    def test_layout_examples_keep_transferable_fields_and_never_include_other_customer_values(self):
+        examples = [{'customerHint': '乙公司', 'documentLayout': 'process-table', 'changes': {
+            key: {'wrong': 'old', 'correct': value} for key, value in {
+                'orderNumber': 'PRIVATE-42', 'itemName': '乙品項', 'orderDate': '2026-12-03', 'sizeLength': 20,
+            }.items()
+        }}]
+        rows = json.loads(ai_orders._correction_examples(ai_orders.relevant_order_corrections(examples, '甲公司')))
+        self.assertEqual(rows, [{'documentLayout': 'process-table', 'fields': {'sizeLength': {'wrong': 'old', 'correct': 20}}}])
+        self.assertEqual(ai_orders.normalize_recognized_order({'documentLayout': 'unsupported'})['documentLayout'], 'unknown')
+
     def test_business_rules_match_coating_factory_workflow(self):
         self.assertIn('delivery date / handover date', ai_orders.BUSINESS_RULES)
         self.assertIn('leave orderDate empty', ai_orders.BUSINESS_RULES)

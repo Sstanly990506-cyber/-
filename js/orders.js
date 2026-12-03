@@ -8,11 +8,17 @@ import {
   renderPriceRuleCustomerMatches,
 } from './orders-price-rule-form.js?v=20261203-code-improvements-4';
 import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { requestApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-6';
+import {
+  bindOrderPersistence, canLeaveOrderForm, hasOrderDraft, notifyOrderDraftChange, openOrderFormVersion,
+  orderFormFingerprint, orderFormGeneration, resetOrderFormProtection, updateOrderSaveStatus,
+} from './order-persistence.js';
+export { prepareOrderLogout } from './order-persistence.js';
 import { buildOrderFromForm as readOrderForm, fillOrderForm } from './order-form.js';
 import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
 import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed, saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-4';
+import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
 import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
@@ -20,19 +26,7 @@ import { openOrderExportWindow as openOrderExportWindowFromModule } from './orde
 import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-4';
 import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-4';
 import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-4';
-import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
-import { renderOrderReview, selectedOrderFields, fillReviewedFields, preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
-
-let activeReview = null;
-
-function closeOrderReview() {
-  activeReview = null;
-  const panel = $('orderReviewPanel');
-  if (panel) {
-    panel.hidden = true;
-    panel.querySelector('[data-order-review-fields]').replaceChildren();
-  }
-}
+import { preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
 function buildOrderFromForm(state) {
   return readOrderForm(state, {
@@ -49,70 +43,10 @@ let lastRecognizedOrder = null;
 let lastAutoPrice = 0;
 let highlightedOrderId = null;
 let pendingOrderMove = null;
-let orderFormGeneration = 0;
-let orderSaveInFlight = false;
-let orderDraftVault = null;
-let unprotectedOrderForm = false;
-let draftProtectionPending = false;
-
-function canLeaveOrderForm() {
-  if (!unprotectedOrderForm) return true;
-  alert(draftProtectionPending
-    ? '草稿正在保存，請稍候再切換或清空。工單列表仍可查看和移動。'
-    : '此裝置目前無法保存工單草稿，為避免資料遺失，請先完成儲存並保留此畫面。工單列表仍可查看和移動。');
-  return false;
-}
-
-function notifyOrderDraftChange() {
-  $('orderForm')?.dispatchEvent(new CustomEvent('order:draft-change'));
-}
-
-function updateOrderSaveStatus(message = '') {
-  const form = $('orderForm');
-  const blocked = form?.dataset.saveBlocked;
-  const status = $('orderSaveStatus');
-  if (status) status.textContent = message || (blocked === 'uncertain'
-    ? '儲存結果尚未確認。資料已保留，請先核對儲存結果，勿重新建立同一張工單。'
-    : blocked === 'conflict' ? '這張工單已有其他修改，請保留目前內容並核對最新資料。' : '');
-  const saveButton = $('saveOrderBtn');
-  if (saveButton) {
-    saveButton.disabled = orderSaveInFlight || !!blocked;
-    saveButton.textContent = orderSaveInFlight ? '儲存中…' : '儲存工單';
-  }
-  const verifyButton = $('orderVerifySaveBtn');
-  verifyButton?.classList.toggle('hidden', !blocked);
-  if (verifyButton) verifyButton.textContent = blocked === 'conflict' ? '比對最新工單' : '核對儲存結果';
-  if (verifyButton) verifyButton.disabled = orderSaveInFlight;
-}
-
-function orderFormFingerprint() {
-  return JSON.stringify(Array.from($('orderForm').elements)
-    .filter(element => element.id && !['button', 'submit', 'file'].includes(element.type))
-    .map(element => [element.id, element.value, element.checked]));
-}
-
-// Called before logout while the current account's encryption key is available.
-export async function prepareOrderLogout() {
-  const hasContent = !!orderDraftVault?.revision() || ['orderId', 'orderNumber', 'orderItemName', 'billingCustomerInput', 'upstreamInput', 'downstreamInput', 'orderAddress', 'sheetCountText', 'sheetCount', 'sizeNotation', 'sizeLength', 'sizeWidth', 'totalPrice', 'actualCost', 'orderUnitPrice']
-    .some(id => String($(id)?.value || '').trim());
-  if (!hasContent && !$('orderForm')?.dataset.saveBlocked) return true;
-  notifyOrderDraftChange();
-  const revision = orderDraftVault?.revision();
-  try {
-    const saved = !!await orderDraftVault?.flush(revision);
-    unprotectedOrderForm = !saved;
-    return saved;
-  } catch {
-    unprotectedOrderForm = true;
-    return false;
-  }
-}
-
 // Always clear the shared DOM at an account boundary. Detached encrypted drafts
 // belong to the previous account and remain available only to that account.
 export function resetOrderFormForAccountChange() {
-  unprotectedOrderForm = false;
-  draftProtectionPending = false;
+  resetOrderFormProtection();
   clearOrderForm();
 }
 const ORDER_ENTRY_FIELD_IDS = [
@@ -300,7 +234,7 @@ export function renderOrderScreen(state) {
   $('aiOrderRecognizer')?.classList.toggle('hidden', orderSettings.showAiTools === false);
   $('aiCorrectionCenter')?.classList.toggle('hidden', orderSettings.showAiTools === false);
 
-  const hasForm = !!$('orderId').value || !!orderDraftVault?.revision();
+  const hasForm = !!$('orderId').value || hasOrderDraft();
   $('resumeOrderForm').textContent = hasForm ? '繼續編輯' : '新增工單';
   $('startBlankOrder').hidden = !hasForm;
   $('orderFormHeading').textContent = $('orderId').value && Number($('orderForm').dataset.expectedVersion) > 0
@@ -453,14 +387,7 @@ export function renderOrders(state, renderCustomerOptions) {
 
 export function clearOrderForm() {
   if (!canLeaveOrderForm()) return false;
-  closeOrderReview();
-  delete $('orderForm').dataset.reviewedFields;
-  orderDraftVault?.detach();
-  orderFormGeneration += 1;
-  delete $('orderForm').dataset.saveBlocked;
-  delete $('orderForm').dataset.pendingPayload;
-  delete $('orderForm').dataset.pendingVersion;
-  $('orderForm').dataset.expectedVersion = '0';
+  openOrderFormVersion();
   $('orderForm').reset();
   $('orderId').value = '';
   $('actualCost').value = '';
@@ -483,14 +410,7 @@ export function openOrderForEdit(state, orderId) {
   const order = state.orders.find((o) => o.id === orderId);
   if (!order) return false;
   if (!canLeaveOrderForm()) return false;
-  closeOrderReview();
-  delete $('orderForm').dataset.reviewedFields;
-  orderDraftVault?.detach();
-  orderFormGeneration += 1;
-  delete $('orderForm').dataset.saveBlocked;
-  delete $('orderForm').dataset.pendingPayload;
-  delete $('orderForm').dataset.pendingVersion;
-  $('orderForm').dataset.expectedVersion = String(Number(order._updatedAt) || 0);
+  openOrderFormVersion(Number(order._updatedAt) || 0);
   updateOrderSaveStatus();
   fillOrderForm(order);
   state.orderScreen = 'form';
@@ -535,7 +455,7 @@ function copyOrderAsNew(state, orderId) {
 function applyRecognizedOrder(state, order) {
   const billingCustomer = order.billingCustomer || order.upstream || '';
   const fields = {
-    orderNumber: order.orderNumber, orderDate: order.orderDate, billingCustomerInput: billingCustomer, upstreamInput: order.upstream,
+    orderNumber: order.orderNumber, orderItemName: order.itemName, orderDate: order.orderDate, billingCustomerInput: billingCustomer, upstreamInput: order.upstream,
     downstreamInput: order.downstream, orderAddress: order.address, sheetCountText: order.sheetCountText, sheetCount: order.sheetCount,
     sizeNotation: order.sizeNotation, sizeLength: order.sizeLength, sizeWidth: order.sizeWidth, sizeUnit: order.sizeUnit, machineType: order.machineType, totalPrice: order.totalPrice,
   };
@@ -583,17 +503,23 @@ function buildAiCorrections(state) {
 async function reportAiCorrection(state) {
   const changes = buildAiCorrections(state);
   if (!Object.keys(changes).length) return alert('目前沒有發現你修改過的 AI 欄位。');
-  const response = await fetch('/api/orders/recognize/corrections', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
-    body: JSON.stringify({ changes, customerHint: $('billingCustomerInput')?.value.trim(), confidence: lastRecognizedOrder?.confidence }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.ok) return alert(`回報失敗：${data.error || `HTTP ${response.status}`}`);
-  lastRecognizedOrder = { ...buildOrderFromForm(state), confidence: lastRecognizedOrder?.confidence };
-  $('reportAiCorrectionBtn')?.classList.add('hidden');
-  loadAiCorrections(state).catch(() => {});
-  alert(`已記錄 ${data.savedFields} 個修正欄位，之後 AI 會參考這些案例。`);
+  const token = state.authToken;
+  const generation = orderFormGeneration;
+  const { confidence, documentLayout } = lastRecognizedOrder;
+  const submitted = buildOrderFromForm(state);
+  const current = () => token === state.authToken && generation === orderFormGeneration;
+  try {
+    const data = await writeApiJson('/api/orders/recognize/corrections', token, {
+      changes, customerHint: $('billingCustomerInput')?.value.trim(), confidence, documentLayout,
+    });
+    if (!current()) return;
+    lastRecognizedOrder = { ...submitted, confidence, documentLayout };
+    $('reportAiCorrectionBtn')?.classList.toggle('hidden', !Object.keys(buildAiCorrections(state)).length);
+    loadAiCorrections(state).catch(() => {});
+    alert(`已記錄 ${data.savedFields} 個修正欄位，之後 AI 會參考這些案例。`);
+  } catch (error) {
+    if (current()) alert(`回報失敗：${error.message}`);
+  }
 }
 
 let recognitionController;
@@ -639,37 +565,10 @@ export function cancelOrderRecognition() {
 }
 
 export function bindOrderEvents(state, saveState, renderAll) {
-  orderDraftVault = createOrderDraftVault(state);
-  const trackDraftProtection = () => {
-    const generation = orderFormGeneration;
-    const revision = orderDraftVault?.revision();
-    unprotectedOrderForm = true;
-    draftProtectionPending = !!revision;
-    if (!revision) return;
-    orderDraftVault.whenSettled(revision).then((saved) => {
-      const current = orderDraftVault?.revision();
-      if (generation !== orderFormGeneration || current?.id !== revision.id || current?.rev !== revision.rev) return;
-      draftProtectionPending = false;
-      unprotectedOrderForm = !saved;
-    }).catch(() => {
-      const current = orderDraftVault?.revision();
-      if (generation !== orderFormGeneration || current?.id !== revision.id || current?.rev !== revision.rev) return;
-      draftProtectionPending = false;
-      unprotectedOrderForm = true;
-    });
-  };
-  const form = $('orderForm');
-  form?.addEventListener('input', (event) => {
-    if (event.target.id) trackDraftProtection();
-  });
-  form?.addEventListener('change', (event) => {
-    if (event.target.id) trackDraftProtection();
-  });
-  form?.addEventListener('order:draft-change', trackDraftProtection);
-  window.addEventListener('beforeunload', (event) => {
-    if (!unprotectedOrderForm) return;
-    event.preventDefault();
-    event.returnValue = '';
+  bindOrderPersistence(state, {
+    currentOrderFields, buildOrderFromForm, clearOrderForm, renderAll, updateTaiInchPreview,
+    refreshForm() { updateTaiInchPreview(); updateOrderSmartHint(state); },
+    resetPrice() { lastAutoPrice = 0; },
   });
   window.addEventListener('app:auth-changed', () => recognitionController?.abort());
   $('recognizeOrderBtn')?.addEventListener('click', () => recognizeOrderFromImage(state));
@@ -705,188 +604,19 @@ export function bindOrderEvents(state, saveState, renderAll) {
     const btn = e.target.closest('[data-delete-ai-correction]');
     if (!btn) return;
     if (!window.confirm('確定要刪除這筆 AI 修正紀錄嗎？')) return;
-    const res = await fetch(`/api/data/aiCorrections/${encodeURIComponent(btn.dataset.deleteAiCorrection)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${state.authToken || ''}` },
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) return alert(`刪除失敗：${data.error || `HTTP ${res.status}`}`);
-    await loadAiCorrections(state);
+    const token = state.authToken;
+    try {
+      await requestApiJson(`/api/data/aiCorrections/${encodeURIComponent(btn.dataset.deleteAiCorrection)}`, {
+        method: 'DELETE', requireOk: true, headers: { Authorization: `Bearer ${token || ''}` },
+      });
+      if (token === state.authToken) await loadAiCorrections(state);
+    } catch (error) {
+      if (token === state.authToken) alert(`刪除失敗：${error.message}`);
+    }
   });
   if (getOrderModuleSettings(state).showAiTools !== false) {
     loadAiCorrections(state).catch(() => renderAiCorrectionCenter());
   }
-  $('orderForm')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const form = $('orderForm');
-    if (orderSaveInFlight || form.dataset.saveBlocked) return;
-    const id = $('orderId').value || crypto.randomUUID();
-    const existing = state.orders.find((o) => o.id === id);
-    const payload = {
-      id,
-      ...currentOrderFields(state),
-      sortOrder: existing?.sortOrder ?? Math.min(0, ...state.orders.map((order) => Number(order.sortOrder) || 0)) - 1,
-      updatedAt: new Date().toISOString(),
-    };
-
-    const duplicated = payload.orderNumber && state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
-    if (duplicated) return alert(`工單編號已存在：${payload.orderNumber}`);
-    $('orderId').value = id;
-    $('orderNumber').value = payload.orderNumber;
-    const expectedVersion = Number(form.dataset.expectedVersion || 0);
-    const generation = orderFormGeneration;
-    const fingerprint = orderFormFingerprint();
-    // Persist the exact request before sending, so an interrupted response can
-    // only be reconciled against the request that may actually have committed.
-    form.dataset.saveBlocked = 'uncertain';
-    form.dataset.pendingPayload = JSON.stringify(payload);
-    form.dataset.pendingVersion = String(expectedVersion);
-    orderSaveInFlight = true;
-    unprotectedOrderForm = true;
-    updateOrderSaveStatus('儲存中，請稍候…');
-    notifyOrderDraftChange();
-    const draftRevision = orderDraftVault?.revision();
-    let draftProtected = false;
-    try {
-      draftProtected = orderDraftVault ? await orderDraftVault.flush(draftRevision) : false;
-      if (generation === orderFormGeneration) unprotectedOrderForm = !draftProtected;
-      if (!draftProtected && generation === orderFormGeneration) updateOrderSaveStatus('無法在裝置保存草稿；儲存中請勿關閉本頁。');
-      const result = await saveOrderConfirmed(payload, expectedVersion);
-      // A local cleanup failure must never be reported as a failed server write.
-      try { await orderDraftVault?.clearIfRevision(draftRevision); } catch (error) { console.warn('清理工單草稿失敗', error); }
-      if (generation !== orderFormGeneration) return;
-      delete form.dataset.saveBlocked;
-      delete form.dataset.pendingPayload;
-      delete form.dataset.pendingVersion;
-      form.dataset.expectedVersion = String(result.updatedAt);
-      const unchanged = orderFormFingerprint() === fingerprint;
-      if (unchanged) unprotectedOrderForm = false;
-      if (!payload.orderNumber && result.orderNumber && !$('orderNumber').value.trim()) $('orderNumber').value = result.orderNumber;
-      if (unchanged && state.orderScreen === 'form') {
-        clearOrderForm();
-        state.orderScreen = 'list';
-        renderAll();
-      } else {
-        notifyOrderDraftChange();
-        updateOrderSaveStatus('工單已儲存；畫面上的後續修改尚未儲存。');
-      }
-    } catch (error) {
-      if (generation !== orderFormGeneration) return;
-      if (error.uncertain) {
-        form.dataset.saveBlocked = 'uncertain';
-        updateOrderSaveStatus(`儲存結果待核對，請先核對，勿重新建立同一張工單。${draftProtected ? '' : ' 此裝置未能保存草稿，請勿關閉本頁。'}`);
-      } else {
-        delete form.dataset.pendingPayload;
-        delete form.dataset.pendingVersion;
-        if (error.conflict && !error.duplicateOrderNumber) form.dataset.saveBlocked = 'conflict';
-        else delete form.dataset.saveBlocked;
-        updateOrderSaveStatus(form.dataset.saveBlocked === 'conflict'
-          ? '這張工單已有其他修改，請比對最新工單。'
-          : `儲存失敗，內容已保留：${error.message || '請稍後再試。'}`);
-        if (error.duplicateOrderNumber) $('orderNumber').focus();
-      }
-      notifyOrderDraftChange();
-    } finally {
-      orderSaveInFlight = false;
-      if (generation === orderFormGeneration) {
-        const message = $('orderSaveStatus')?.textContent || '';
-        updateOrderSaveStatus(message);
-      } else updateOrderSaveStatus();
-    }
-  });
-
-  $('orderVerifySaveBtn')?.addEventListener('click', async () => {
-    const form = $('orderForm');
-    if (orderSaveInFlight || !form.dataset.saveBlocked) return;
-    const generation = orderFormGeneration;
-    const id = $('orderId').value;
-    const expected = Number(form.dataset.expectedVersion);
-    const uncertain = form.dataset.saveBlocked === 'uncertain';
-    closeOrderReview();
-    orderSaveInFlight = true;
-    updateOrderSaveStatus('正在讀取最新工單…');
-    try {
-      let result;
-      if (uncertain) {
-        const payload = JSON.parse(form.dataset.pendingPayload || 'null');
-        if (!id || payload?.id !== id) throw new Error('缺少原始送出資料，請保留草稿並聯絡員工。');
-        result = await verifyOrderSave(payload, Number(form.dataset.pendingVersion));
-      } else {
-        const item = await readOrderForReview(id);
-        result = { status: item ? 'different' : 'missing', item };
-      }
-      if (generation !== orderFormGeneration) return;
-      if (result.status === 'saved') {
-        delete form.dataset.saveBlocked;
-        delete form.dataset.pendingPayload;
-        delete form.dataset.pendingVersion;
-        form.dataset.expectedVersion = String(result.item._updatedAt);
-        notifyOrderDraftChange();
-        updateOrderSaveStatus('已確認先前送出的工單已儲存；目前畫面保留，請核對後續修改。');
-      } else if (result.status === 'missing') {
-        updateOrderSaveStatus(uncertain
-          ? '目前查不到這張工單。草稿已保留，請稍後再核對儲存結果。'
-          : '目前查不到這張工單，可能已被刪除。請保留草稿並與同事確認。');
-      } else if (expected === 0) {
-        updateOrderSaveStatus('找到相同識別碼的工單，但內容與草稿不同。請從工單列表確認，草稿已保留。');
-      } else {
-        const local = currentOrderFields(state);
-        activeReview = { local, latest: result.item, generation, fingerprint: orderFormFingerprint() };
-        renderOrderReview($('orderReviewPanel'), local, result.item);
-        updateOrderSaveStatus('已找到工單，請在下方核對差異。');
-      }
-    } catch (error) {
-      if (generation === orderFormGeneration) updateOrderSaveStatus(`核對失敗，請重試：${error.message}`);
-    } finally {
-      orderSaveInFlight = false;
-      updateOrderSaveStatus(generation === orderFormGeneration ? $('orderSaveStatus')?.textContent : '');
-    }
-  });
-
-  $('orderReviewPanel')?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const panel = event.currentTarget;
-    const review = activeReview;
-    if (!review || orderSaveInFlight || !panel.reportValidity()) return;
-    if (review.generation !== orderFormGeneration || review.fingerprint !== orderFormFingerprint() ||
-        review.latest.id !== $('orderId').value) {
-      closeOrderReview();
-      return updateOrderSaveStatus('表單內容已變更，請重新比對最新工單。');
-    }
-    const selected = selectedOrderFields(panel, review.local, review.latest);
-    let version;
-    try {
-      version = acceptReviewedOrder(review.latest);
-    } catch (error) {
-      closeOrderReview();
-      return updateOrderSaveStatus(error.message);
-    }
-    const form = $('orderForm');
-    fillReviewedFields(selected);
-    form.dataset.reviewedFields = JSON.stringify({ selected, form: buildOrderFromForm(state) });
-    form.dataset.expectedVersion = String(version);
-    delete form.dataset.saveBlocked;
-    delete form.dataset.pendingPayload;
-    delete form.dataset.pendingVersion;
-    lastAutoPrice = 0;
-    updateTaiInchPreview();
-    updateOrderSmartHint(state);
-    closeOrderReview();
-    notifyOrderDraftChange();
-    updateOrderSaveStatus('已將選擇的內容放回表單。確認後請按「儲存工單」。');
-    $('saveOrderBtn').focus();
-  });
-  $('orderForm')?.addEventListener('order:draft-restored', () => {
-    closeOrderReview();
-    orderFormGeneration += 1;
-    updateTaiInchPreview();
-    updateOrderSaveStatus();
-    trackDraftProtection();
-  });
-  $('orderForm')?.addEventListener('order:before-draft-restore', (event) => {
-    if (!canLeaveOrderForm()) event.preventDefault();
-  });
-
   bindOrderRowInteractions($('ordersTbody'), {
     orderById: id => state.orders.find(order => order.id === id),
     openOrder: id => openOrderForEdit(state, id),
