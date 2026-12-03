@@ -13,6 +13,7 @@ from api.service import (
     operations_summary_payload,
     clear_test_data_payload,
     configure_line_destination_payload,
+    customer_links_payload,
     execute_trip_payload,
     inventory_export_payload,
     inventory_import_payload,
@@ -82,6 +83,7 @@ GET_ROUTES = {
     '/api/state': lambda token, query: (get_state_payload, (token,)),
     '/state': lambda token, query: (get_state_payload, (token,)),
     '/api/admin/backup': lambda token, query: (backup_payload, (token,)),
+    '/api/admin/customer-links': lambda token, query: (customer_links_payload, (token,)),
     '/api/admin/restore-points': lambda token, query: (restore_points_payload, (token, query_value(query, 'id'))),
     '/api/admin/capacity': lambda token, query: (capacity_payload, (token,)),
     '/api/changes': lambda token, query: (
@@ -139,6 +141,7 @@ POST_ROUTES = {
     '/api/users': lambda token, payload: (user_action_payload, (token, payload)),
     '/users': lambda token, payload: (user_action_payload, (token, payload)),
     '/api/admin/clear-test-data': lambda token, payload: (clear_test_data_payload, (token, payload)),
+    '/api/admin/customer-links': lambda token, payload: (customer_links_payload, (token, payload or {})),
     '/api/admin/restore-preview': lambda token, payload: (restore_preview_payload, (token, payload)),
     '/api/admin/restore': lambda token, payload: (restore_backup_payload, (token, payload)),
     '/api/admin/import-customers': lambda token, payload: (import_customers_payload, (token, payload)),
