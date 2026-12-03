@@ -222,20 +222,27 @@ def _record_id(entity, row, index=0):
 
 def ensure_record_storage():
     global RECORD_STORAGE_READY
-    storage.ensure_storage()
     if RECORD_STORAGE_READY:
         return
     with RECORD_STORAGE_INIT_LOCK:
         if RECORD_STORAGE_READY:
             return
         if storage.DATABASE_URL:
-            if os.environ.get('APP_REQUIRE_RECORD_SCHEMA') == '1':
+            try:
                 with storage.get_read_connection() as conn, conn.cursor() as cur:
-                    if _record_schema_version(cur) < RECORD_SCHEMA_VERSION:
-                        raise RuntimeError('營運資料庫版本未更新，請先執行 python -m api.migrate。')
-            else:
+                    cur.execute('SELECT COALESCE(MAX(version), 0) AS version FROM app_record_schema_versions')
+                    version = cur.fetchone()['version']
+            except storage.PsycopgError as exc:
+                if getattr(exc, 'sqlstate', None) != '42P01':  # Fresh database, no version table yet.
+                    raise
+                version = 0
+            if version < RECORD_SCHEMA_VERSION:
+                if os.environ.get('APP_REQUIRE_RECORD_SCHEMA') == '1':
+                    raise RuntimeError('營運資料庫版本未更新，請先執行 python -m api.migrate。')
+                storage.ensure_storage()
                 migrate_record_schema()
         else:
+            storage.ensure_storage()
             _migrate_local_once()
         RECORD_STORAGE_READY = True
 
@@ -695,6 +702,17 @@ def load_line_destination(destination_id):
         return None
     rid, row = min(matches, key=lambda pair: (pair[1]['data'].get('active') is False, -int(pair[1]['updatedAt']), pair[0]))
     return {**row['data'], 'id': rid, '_updatedAt': int(row['updatedAt'])}
+
+
+def load_line_internal_order_codes(code):
+    ensure_record_storage()
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT record_id, data_json FROM app_records
+            WHERE entity='orders' AND NOT deleted
+              AND strpos(lower(btrim(data_json->>'orderNumber')), lower(%s)) > 0
+            ORDER BY (lower(btrim(data_json->>'orderNumber')) = lower(%s)) DESC,
+                     updated_at DESC, record_id LIMIT 5""", (code, code))
+        return [{**row['data_json'], 'id': row['record_id']} for row in cur.fetchall()]
 
 
 def line_customer_matches(row, customer, customer_id=''):
