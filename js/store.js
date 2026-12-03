@@ -71,6 +71,7 @@ export const state = {
   lineDestinations: [],
   settings: getDefaultSettings(),
   settingsVersion: null,
+  settingsFieldVersions: null,
   inventoryItems: [],
   pagination: {},
   serverReport: null,
@@ -512,6 +513,7 @@ function dataKeysForAccount() {
 
 export function hydrateBootstrap(base = {}, source = '登入預載', refreshUi = true) {
   state.settingsVersion = base.settingsVersion ?? null;
+  state.settingsFieldVersions = base.settingsFieldVersions ?? null;
   state.dashboardSummary = base.dashboardSummary || null;
   state.glossOptions = base.glossOptions || ['PVA光', 'PVB光/油', '耐磨', '壓光', '其他'];
   state.settings = mergeSettings(base.settings || state.settings);
@@ -792,6 +794,10 @@ export function saveOrderConfirmed(payload, expectedVersion) {
     const saved = { ...(baseline || {}), ...sent, id: order.id, _updatedAt: result.updatedAt };
     if (Object.prototype.hasOwnProperty.call(result, 'createdAt')) saved.createdAt = result.createdAt;
     if (Object.prototype.hasOwnProperty.call(result, 'completedAt')) saved.completedAt = result.completedAt;
+    for (const [field, value] of Object.entries(result.customerRelations || {})) {
+      if (value) saved[field] = value;
+      else delete saved[field];
+    }
     if (result.orderNumber) saved.orderNumber = result.orderNumber;
     recordOrderConfirmation(saved);
     return { ...result, order: saved };

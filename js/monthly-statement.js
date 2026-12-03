@@ -46,7 +46,8 @@ export function buildMonthlyStatement(state, { customerId, month, taxRate = 5, i
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) throw new Error('請選擇正確的帳單月份。');
   if (!Number.isFinite(Number(taxRate)) || Number(taxRate) < 0 || Number(taxRate) > 100) throw new Error('稅率須介於 0 到 100。');
   const rows = (state.orders || [])
-    .filter(order => key(order.billingCustomer || order.upstream) === key(customer.name))
+    .filter(order => order.billingCustomerId ? order.billingCustomerId === customer.id
+      : key(order.billingCustomer || order.upstream) === key(customer.name))
     .filter(order => String(order.orderDate || '').slice(0, 7) === month)
     .filter(order => ['已完成', '已送出', ...(includePending ? ['未完成', '進行中'] : [])].includes(order.status))
     .sort((a, b) => String(a.orderDate).localeCompare(String(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)))

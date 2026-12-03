@@ -78,6 +78,27 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(second['items'][0]['id'], 'b')
         self.assertIsNotNone(second['nextCursor'])
 
+    def test_statement_keeps_the_customer_id_after_a_rename(self):
+        records.write_record_batch([('customers', 'client1', {'name': '甲公司'})])
+        self.save('order1', billingCustomer='甲公司', orderDate='2026-11-01')
+        records.write_record_batch([('customers', 'client1', {'name': '新甲公司'}),
+                                    ('customers', 'client2', {'name': '甲公司'})])
+        order = records.get_record('orders', 'order1')
+        self.save('order1', billingCustomer='甲公司', orderDate='2026-11-01', _expectedVersion=order['_updatedAt'])
+        self.assertEqual([row['id'] for row in records.list_statement_orders('新甲公司', '2026-11', ['已完成'], 'client1')], ['order1'])
+        self.assertEqual(records.list_statement_orders('甲公司', '2026-11', ['已完成'], 'client2'), [])
+
+    def test_schema_migration_imports_legacy_records_only_once(self):
+        with storage.get_db_connection() as conn:
+            conn.execute('DROP TABLE app_record_schema_versions')
+            conn.execute('UPDATE app_state SET state_json = %s WHERE id = 1',
+                         (storage.Jsonb({'orders': [{'id': 'legacy-order', 'orderNumber': 'OLD'}]}),))
+        records.migrate_record_schema()
+        self.assertEqual(records.get_record('orders', 'legacy-order')['orderNumber'], 'OLD')
+        records.delete_record('orders', 'legacy-order')
+        records.migrate_record_schema()
+        self.assertIsNone(records.get_record('orders', 'legacy-order'))
+
     def test_simultaneous_duplicate_numbers_cannot_both_commit(self):
         barrier=threading.Barrier(2); original=service.get_record
         def read(entity,rid):

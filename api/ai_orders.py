@@ -3,6 +3,7 @@ import difflib
 import json
 import os
 import re
+from collections import Counter
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -255,8 +256,7 @@ def _extract_output_text(response):
 
 def _correction_examples(corrections):
     examples = []
-    # Keep useful recurring corrections without making every request too large.
-    for item in (corrections or [])[:8]:
+    for item in corrections or []:
         changes = item.get('changes') if isinstance(item, dict) else None
         if not isinstance(changes, dict):
             continue
@@ -267,7 +267,17 @@ def _correction_examples(corrections):
         }
         if cleaned:
             examples.append(cleaned)
-    return json.dumps(examples, ensure_ascii=False, separators=(',', ':'))
+    encoded = [json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(',', ':')) for row in examples]
+    counts = Counter(encoded)
+    ranked = sorted(dict.fromkeys(encoded), key=counts.get, reverse=True)
+    selected = []
+    for row in ranked:
+        if len(row) > 1600:
+            continue
+        if len(selected) == 8 or sum(map(len, selected)) + len(row) > 4200:
+            break
+        selected.append(row)
+    return '[' + ','.join(selected) + ']'
 
 
 def _recognized_order_from_response(result, model):

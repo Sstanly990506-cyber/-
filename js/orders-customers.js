@@ -1,4 +1,4 @@
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-1';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-2';
 import { $ } from './shared.js';
 
 const ORDER_COMPANY_FIELDS = {

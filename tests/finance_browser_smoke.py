@@ -73,6 +73,12 @@ def verify(page, base):
     button.evaluate('(button) => { button.click(); button.click(); }')
     expect(button).to_be_enabled()
     assert len(requests) == 1 and requests[0]['manual'] and requests[0]['requestId'], requests
+    page.reload()
+    page.locator('#username').fill('admin')
+    page.locator('#password').fill(PASSWORD)
+    page.locator('#loginForm button[type=submit]').click()
+    page.locator('[data-target="financeView"]').click()
+    finance.locator('[data-finance-screen="concerns"]').first.click()
     button.click()
     expect(button).to_be_enabled()
     assert requests[1] == {**requests[0], 'destinations': ['remaining']}, requests
@@ -97,7 +103,7 @@ def main():
                     browser.close()
             finally:
                 server.terminate()
-    print('Receivable selection, single-company invoice, and LINE click locking: OK')
+    print('Receivable selection, single-company invoice, and LINE retry after reload: OK')
 
 
 if __name__ == '__main__':

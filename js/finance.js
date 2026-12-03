@@ -1,9 +1,9 @@
 import { createBusyAction } from './busy-action.js';
-import { bindLinePush } from './line-push.js';
+import { bindLinePush } from './line-push.js?v=20261203-code-improvements-2';
 import { $, COMPANY_INFO, money, downloadCsv, getTodayText, daysSinceBusinessDate, escapeHtml } from './shared.js?v=20261126-workflow-1';
-import { getOrderReceivableKey, isRecordDirty, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-1';
+import { getOrderReceivableKey, isRecordDirty, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-2';
 import { toTaiInch } from './pricing.js';
-import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-1';
+import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-2';
 
 function dueByBusinessDay(date, offset, today = getTodayText()) {
   const day = String(date || '').slice(0, 10);
@@ -594,7 +594,7 @@ function buildFinanceLineReminder(state, reportA) {
 
   const lines = [];
   lines.push(`${COMPANY_INFO.name} 財經提醒`);
-  lines.push(`時間：${new Date().toLocaleString()}`);
+  lines.push(`時間：${new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}`);
   lines.push('');
 
   if (dueCritical.length) {

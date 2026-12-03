@@ -4,16 +4,17 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, clear_records, count_records_by_entity, delete_record, export_backup, first_pages_for_entities, list_records, list_statement_orders, restore_records, upsert_record
 from api import backup_archive, storage
-from api.records import ensure_record_storage, snapshot_entity, validate_backup_records
+from api.records import customer_ids_by_name, ensure_record_storage, snapshot_entity, validate_backup_records
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_recognized_order, recognize_order_image
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
 from api.storage import authenticate_user_with_session
 from api.trip_optimizer import optimize_trip
 from api.pricing import calculate_customer_quote
-from api.settings_store import settings_version, update_settings_if_version
+from api.settings_store import settings_field_versions, settings_version, update_settings_if_version
 REQUIRED_STATE_KEYS=('glossOptions','customers','orders','audits','receivables','payables')
 ENTITY_VIEW={'orders':'ordersView','customers':'customersView','inventory':'inventoryView','events':'notificationsView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','aiCorrections':'ordersView','lineDestinations':'notificationsView'}
 STATE_FIELD_VIEW={'glossOptions':'ordersView','customers':'customersView','orders':'ordersView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','systemEvents':'notificationsView','inventoryItems':'inventoryView','lineDestinations':'notificationsView'}
@@ -130,6 +131,8 @@ def dashboard_summary(account):
     return summary
 def build_bootstrap_payload(account,include_pages=True,source_state=None):
     source=filter_state_for_account(read_state() if source_state is None else source_state,account);payload={key:([] if isinstance(value,list) else value) for key,value in DEFAULT_APP_STATE.items()};payload['glossOptions']=source.get('glossOptions') or DEFAULT_APP_STATE['glossOptions'];payload['settings']=source.get('settings');payload['settingsVersion']=settings_version(source.get('settings'));payload['syncTick']=source.get('syncTick') or 0;payload['scalableDataApi']=True
+    if account.get('role') == 'admin':
+        payload['settingsFieldVersions'] = settings_field_versions(payload['settings'])
     if include_pages:
         try:
             payload['initialPages']=first_pages_for_entities(bootstrap_entities_for_account(account),100)
@@ -228,13 +231,28 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             options['auto_order_prefix'] = f'WO-{day}-'
         result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True,**options)
         timestamps = {key: payload[key] for key in ('createdAt', 'completedAt') if key in payload}
-        return {**result, 'id': record_id, **timestamps}
+        relations = {key: payload.get(key) for key in ('billingCustomerId', 'upstreamCustomerId', 'downstreamCustomerId')}
+        return {**result, 'id': record_id, **timestamps, 'customerRelations': relations}
     except DuplicateOrderNumber as err:
         raise ApiError(str(err), 409, conflict=True, duplicateOrderNumber=True) from err
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
     except ValueError as err:raise ApiError(str(err),400) from err
 
 def prepare_order_write(account, record_id, order, previous, receivables=None, orders=None):
+    previous = previous or {}
+    names = {
+        'billingCustomerId': (order.get('billingCustomer') or order.get('upstream'), previous.get('billingCustomer') or previous.get('upstream')),
+        'upstreamCustomerId': (order.get('upstream'), previous.get('upstream')),
+        'downstreamCustomerId': (order.get('downstream'), previous.get('downstream')),
+    }
+    unmatched = [name for field, (name, old) in names.items() if name and (name != old or not previous.get(field))]
+    customers = customer_ids_by_name(unmatched)
+    for field, (name, old) in names.items():
+        order.pop(field, None)
+        customer_id = previous.get(field) if name and name == old else None
+        customer_id = customer_id or customers.get(str(name or '').strip().lower())
+        if customer_id:
+            order[field] = customer_id
     order.pop('completedAt', None)
     if order.get('status') == '已完成' and (previous or {}).get('status') != '已完成':
         order['completedAt'] = datetime.now(timezone.utc).isoformat()
@@ -560,7 +578,25 @@ def report_payload(token):
     account=require_account(token)
     require_finance(account)
     orders=_all_records('orders');receivables=_all_records('receivables');payables=_all_records('payables');inventory=_all_records('inventory')
-    return {'ok':True,'summary':{'ordersLoaded':len(orders),'pendingOrders':sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),'receivableOutstanding':sum(max(0,_number(row.get('amount'))-_number(row.get('received'))) for row in receivables),'payableOutstanding':sum(max(0,_number(row.get('amount'))-_number(row.get('paid'))) for row in payables),'lowInventory':sum(1 for row in inventory if _number(row.get('stock'))<=_number(row.get('safetyStock')))}}
+    return {'ok': True, 'summary': {
+        'ordersLoaded': len(orders),
+        'pendingOrders': sum(row.get('status') not in {'已完成', '已送出', '已取消'} for row in orders),
+        'receivableOutstanding': _outstanding_balance(receivables, 'received'),
+        'payableOutstanding': _outstanding_balance(payables, 'paid'),
+        'lowInventory': sum(_number(row.get('stock')) <= _number(row.get('safetyStock')) for row in inventory),
+    }}
+
+
+def _outstanding_balance(rows, paid_field):
+    def amount(value):
+        try:
+            number = Decimal(str(value or 0))
+        except InvalidOperation:
+            return Decimal(0)
+        return number if number.is_finite() and abs(number) < Decimal('1e20') else Decimal(0)
+
+    balance = sum(max(Decimal(0), amount(row.get('amount')) - amount(row.get(paid_field))) for row in rows)
+    return float(balance)
 def finance_data_payload(token):
     account = require_account(token)
     require_finance(account)
@@ -578,7 +614,7 @@ def finance_statement_orders_payload(token, customer_id, month, include_pending)
     statuses = ['已完成', '已送出']
     if include_pending == '1':
         statuses.extend(['未完成', '進行中'])
-    return {'ok': True, 'items': list_statement_orders(name, month, statuses)}
+    return {'ok': True, 'items': list_statement_orders(name, month, statuses, customer_id)}
 
 
 def line_status_payload(token):
@@ -745,6 +781,16 @@ def user_action_payload(token,payload):
         if account.get('role')!='admin':raise ApiError('admin role required',403)
         settings=payload.get('settings')
         if not isinstance(settings,dict):raise ApiError('invalid settings',400)
+        field_versions = payload.get('expectedFieldVersions')
+        if field_versions is not None:
+            if not isinstance(field_versions, dict) or not settings or field_versions.keys() != settings.keys():
+                raise ApiError('設定欄位版本不完整。', 400)
+            result = update_settings_if_version(settings, payload.get('expectedVersion'), field_versions)
+            if result is not None:
+                tick, merged = result
+                return {'ok': True, 'syncTick': tick, 'settings': merged, 'settingsVersion': settings_version(merged),
+                        'settingsFieldVersions': settings_field_versions(merged)}
+            raise ApiError('同一個設定已由其他人更新，請重新核對。你的修改仍保留。', 409, conflict=True)
         tick=update_settings_if_version(settings,payload.get('expectedVersion'))
         if tick is None:raise ApiError('設定已由其他人更新；你的修改仍保留，請先複製備份，再重新整理核對。',409,conflict=True)
         return {'ok':True,'syncTick':tick,'settingsVersion':settings_version(settings)}
@@ -852,7 +898,7 @@ def recognize_order_payload(token,payload):
     account=require_account(token)
     if not account_can_view(account,'ordersView'):raise ApiError('permission denied',403)
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
-    corrections=list_records('aiCorrections',1,20).get('items') or []
+    corrections=list_records('aiCorrections',1,80).get('items') or []
     customers=_customer_names_for_ai()
     try:job=recognize_order_image(payload.get('image'),payload.get('glossOptions'),corrections,customers,True,True)
     except ValueError as err:raise ApiError(str(err),400) from err

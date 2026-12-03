@@ -1,21 +1,20 @@
 import { $, money, escapeHtml } from './shared.js?v=20261126-workflow-1';
 
+import { readApiJson } from './api-read.js?v=20261203-code-improvements-2';
+
 let latestRequest = 0;
+let summaryRequest;
 
 export async function renderOpsCenter(state) {
   const token = state.authToken;
   const request = ++latestRequest;
+  summaryRequest?.abort();
+  summaryRequest = new AbortController();
   const scope = $('opsCountScope');
   scope.textContent = '正在更新工單統計…';
   let summary;
   try {
-    const response = await fetch('/api/operations/summary', {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(20000),
-    });
-    summary = await response.json();
-    if (!response.ok || !summary.ok) throw new Error(summary.error || `HTTP ${response.status}`);
+    summary = await readApiJson('/api/operations/summary', token, { signal: summaryRequest.signal });
   } catch (error) {
     if (request === latestRequest && token === state.authToken) scope.textContent = `無法更新統計：${error.message}`;
     return;

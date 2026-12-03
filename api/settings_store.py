@@ -11,16 +11,29 @@ def settings_version(settings):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def update_settings_if_version(settings, expected):
+def settings_field_versions(settings):
+    return {key: settings_version(value) for key, value in (settings or {}).items()}
+
+
+def update_settings_if_version(settings, expected, field_versions=None):
     storage.ensure_storage()
 
     def updated_state(current, current_tick):
-        if (not isinstance(expected, str) or len(expected) != 64
+        previous = current.get('settings') or {}
+        if field_versions is not None:
+            for key, version in field_versions.items():
+                actual = settings_version(previous[key]) if key in previous else None
+                if version != actual:
+                    return None, None
+            merged = {**previous, **settings}
+        elif (not isinstance(expected, str) or len(expected) != 64
                 or any(char not in '0123456789abcdef' for char in expected)
                 or not hmac.compare_digest(expected, settings_version(current.get('settings')))):
             return None, None
+        else:
+            merged = settings
         tick = max(int(time.time() * 1000), current_tick + 1)
-        updated = {**current, 'settings': settings, 'syncTick': tick, 'serverUpdatedAt': tick}
+        updated = {**current, 'settings': merged, 'syncTick': tick, 'serverUpdatedAt': tick}
         updated.pop('users', None)
         return updated, tick
 
@@ -37,7 +50,7 @@ def update_settings_if_version(settings, expected):
                     if updated is None:
                         return None
                     cur.execute('UPDATE app_state SET state_json = %s, updated_at = %s WHERE id = 1', (storage.Jsonb(updated), tick))
-        return tick
+        return (tick, updated['settings']) if field_versions is not None else tick
 
     with storage.LOCAL_FILE_LOCK:
         current = storage.load_local_state_file()
@@ -45,4 +58,4 @@ def update_settings_if_version(settings, expected):
         if updated is None:
             return None
         storage.write_local_state_file(updated)
-    return tick
+    return (tick, updated['settings']) if field_versions is not None else tick

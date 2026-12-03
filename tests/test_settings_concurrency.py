@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from api import service, storage
-from api.settings_store import settings_version, update_settings_if_version
+from api.settings_store import settings_field_versions, settings_version, update_settings_if_version
 
 
 class SettingsConcurrencyTests(unittest.TestCase):
@@ -41,3 +41,13 @@ class SettingsConcurrencyTests(unittest.TestCase):
         self.assertEqual(error.exception.status, 409)
         self.assertEqual(storage.read_state()['settings']['title'], 'first')
         self.assertEqual(first['settingsVersion'], settings_version({'title': 'first'}))
+
+    def test_disjoint_settings_merge_but_stale_same_field_is_rejected(self):
+        baseline = settings_field_versions({'title': 'original'})
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            title = executor.submit(update_settings_if_version, {'title': 'new'}, None, baseline)
+            access = executor.submit(update_settings_if_version, {'openAccess': False}, None, {'openAccess': None})
+            self.assertIsNotNone(title.result())
+            self.assertIsNotNone(access.result())
+        self.assertIsNone(update_settings_if_version({'title': 'stale'}, None, baseline))
+        self.assertEqual(storage.read_state()['settings'], {'title': 'new', 'openAccess': False})

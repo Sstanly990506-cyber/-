@@ -63,54 +63,73 @@ def ensure_record_storage():
         if RECORD_STORAGE_READY:
             return
         if storage.DATABASE_URL:
-            with storage.get_db_connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record-schema'))")
-                    cur.execute('''CREATE TABLE IF NOT EXISTS app_records (
-                        entity TEXT NOT NULL, record_id TEXT NOT NULL, data_json JSONB NOT NULL,
-                        updated_at BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                        PRIMARY KEY (entity, record_id))''')
-                    backup_archive.ensure_table(cur)
-                    line_order_choices.ensure_table(cur)
-                    cur.execute("""CREATE OR REPLACE FUNCTION app_order_created_time(raw text)
-                        RETURNS timestamptz LANGUAGE plpgsql STABLE STRICT SET timezone='UTC' AS $$
-                        BEGIN
-                            IF raw !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T].*)?$' THEN RETURN NULL; END IF;
-                            RETURN raw::timestamptz;
-                        EXCEPTION WHEN data_exception THEN RETURN NULL;
-                        END $$""")
-                    cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_updated_idx ON app_records(entity, updated_at)')
-                    cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_deleted_idx ON app_records(entity, deleted)')
-                    cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_destination_idx
-                        ON app_records ((COALESCE(NULLIF(data_json->>'destinationId', ''), record_id)))
-                        WHERE entity='lineDestinations' AND NOT deleted''')
-                    cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_customer_idx
-                        ON app_records ((lower(btrim(data_json->>'billingCustomer', E' \\t\\n\\r'))))
-                        WHERE entity='orders' AND NOT deleted''')
-                conn.commit()
-            _migrate_postgres_once()
+            migrate_record_schema()
         else:
             _migrate_local_once()
         RECORD_STORAGE_READY = True
 
 
-def _migrate_postgres_once():
-    with storage.get_db_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute('SELECT COUNT(*) AS count FROM app_records')
-            if int((cur.fetchone() or {}).get('count') or 0):
-                return
-        legacy = storage.read_state()
-        with conn.transaction():
-            with conn.cursor() as cur:
-                tick = _now()
-                for entity, field in ENTITY_FIELDS.items():
-                    for index, row in enumerate(legacy.get(field) or []):
-                        record_id = _record_id(entity, row, index)
-                        cur.execute('''INSERT INTO app_records(entity, record_id, data_json, updated_at, deleted)
-                            VALUES (%s, %s, %s, %s, FALSE) ON CONFLICT DO NOTHING''',
-                            (entity, record_id, storage.Jsonb(row), tick))
-        conn.commit()
+RECORD_SCHEMA_VERSION = 1
+
+
+def _record_schema_version(cur):
+    cur.execute("SELECT to_regclass('app_record_schema_versions') AS present")
+    if not cur.fetchone()['present']:
+        return 0
+    cur.execute('SELECT COALESCE(MAX(version), 0) AS version FROM app_record_schema_versions')
+    return cur.fetchone()['version']
+
+
+def migrate_record_schema():
+    with storage.get_db_connection() as conn, conn.transaction(), conn.cursor() as cur:
+        if _record_schema_version(cur) >= RECORD_SCHEMA_VERSION:
+            return
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record-schema'))")
+        if _record_schema_version(cur) >= RECORD_SCHEMA_VERSION:
+            return
+        cur.execute('''CREATE TABLE IF NOT EXISTS app_records (
+            entity TEXT NOT NULL, record_id TEXT NOT NULL, data_json JSONB NOT NULL,
+            updated_at BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+            PRIMARY KEY (entity, record_id))''')
+        backup_archive.ensure_table(cur)
+        line_order_choices.ensure_table(cur)
+        cur.execute("""CREATE OR REPLACE FUNCTION app_order_created_time(raw text)
+            RETURNS timestamptz LANGUAGE plpgsql STABLE STRICT SET timezone='UTC' AS $$
+            BEGIN
+                IF raw !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T].*)?$' THEN RETURN NULL; END IF;
+                RETURN raw::timestamptz;
+            EXCEPTION WHEN data_exception THEN RETURN NULL;
+            END $$""")
+        cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_updated_idx ON app_records(entity, updated_at)')
+        cur.execute('CREATE INDEX IF NOT EXISTS app_records_entity_deleted_idx ON app_records(entity, deleted)')
+        cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_destination_idx
+            ON app_records ((COALESCE(NULLIF(data_json->>'destinationId', ''), record_id)))
+            WHERE entity='lineDestinations' AND NOT deleted''')
+        cur.execute('''CREATE INDEX IF NOT EXISTS app_records_line_customer_idx
+            ON app_records ((lower(btrim(data_json->>'billingCustomer', E' \\t\\n\\r'))))
+            WHERE entity='orders' AND NOT deleted''')
+        cur.execute('''CREATE INDEX IF NOT EXISTS app_records_customer_name_idx
+            ON app_records ((lower(btrim(data_json->>'name'))))
+            WHERE entity='customers' AND NOT deleted''')
+        _migrate_postgres_once(cur)
+        cur.execute('CREATE TABLE IF NOT EXISTS app_record_schema_versions (version INTEGER PRIMARY KEY)')
+        cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
+
+
+def _migrate_postgres_once(cur):
+    cur.execute('SELECT EXISTS (SELECT 1 FROM app_records) AS present')
+    if cur.fetchone()['present']:
+        return
+    cur.execute('SELECT state_json FROM app_state WHERE id=1')
+    state = cur.fetchone()
+    legacy = (state or {}).get('state_json') or {}
+    tick = _now()
+    rows = [(entity, _record_id(entity, row, index), storage.Jsonb(row), tick)
+            for entity, field in ENTITY_FIELDS.items()
+            for index, row in enumerate(legacy.get(field) or [])]
+    if rows:
+        cur.executemany('''INSERT INTO app_records (entity, record_id, data_json, updated_at, deleted)
+            VALUES (%s, %s, %s, %s, FALSE) ON CONFLICT DO NOTHING''', rows)
 
 
 def _load_local():
@@ -463,23 +482,50 @@ def line_order_page(customer, statuses, page, size):
     return rows, rows[0]['total'] if rows else 0, rows[0]['legacy'] if rows else False
 
 
-def list_statement_orders(customer, month, statuses):
+def customer_ids_by_name(names):
+    names = {str(name).strip().lower() for name in names if name}
+    if not names:
+        return {}
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_db_connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT lower(btrim(data_json->>'name')) AS name, record_id AS id
+                FROM app_records WHERE entity='customers' AND NOT deleted
+                  AND data_json->'active' IS DISTINCT FROM 'false'::jsonb
+                  AND lower(btrim(data_json->>'name')) = ANY(%s)""", (sorted(names),))
+            candidates = cur.fetchall()
+    else:
+        with RECORDS_LOCK:
+            rows = _load_local().get('customers', {})
+        candidates = [{'name': str(row['data'].get('name') or '').strip().lower(), 'id': rid}
+                      for rid, row in rows.items() if not row.get('deleted') and row['data'].get('active') is not False]
+    matched = {}
+    for row in candidates:
+        if row['name'] in names:
+            matched.setdefault(row['name'], []).append(row['id'])
+    return {name: ids[0] for name, ids in matched.items() if len(ids) == 1}
+
+
+def list_statement_orders(customer, month, statuses, customer_id=''):
     ensure_record_storage()
     if storage.DATABASE_URL:
         with storage.get_db_connection() as conn, conn.cursor() as cur:
             cur.execute("""
                 SELECT record_id, data_json FROM app_records
                 WHERE entity = 'orders' AND NOT deleted
-                  AND lower(btrim(coalesce(nullif(data_json->>'billingCustomer', ''), data_json->>'upstream'))) = lower(%s)
+                  AND ((%s <> '' AND data_json->>'billingCustomerId' = %s)
+                    OR (coalesce(data_json->>'billingCustomerId', '') = '' AND
+                        lower(btrim(coalesce(nullif(data_json->>'billingCustomer', ''), data_json->>'upstream'))) = lower(%s)))
                   AND left(data_json->>'orderDate', 7) = %s
                   AND data_json->>'status' = ANY(%s)
-            """, (customer, month, statuses))
+            """, (customer_id, customer_id, customer, month, statuses))
             return [{**row['data_json'], 'id': row['record_id']} for row in cur.fetchall()]
     with RECORDS_LOCK:
         rows = _load_local().get('orders', {})
     return [{**row['data'], 'id': rid} for rid, row in rows.items()
             if not row.get('deleted')
-            and str(row['data'].get('billingCustomer') or row['data'].get('upstream') or '').strip().lower() == customer.lower()
+            and (row['data']['billingCustomerId'] == customer_id if row['data'].get('billingCustomerId') else
+                 str(row['data'].get('billingCustomer') or row['data'].get('upstream') or '').strip().lower() == customer.lower())
             and str(row['data'].get('orderDate') or '')[:7] == month
             and row['data'].get('status') in statuses]
 

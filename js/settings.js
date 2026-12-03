@@ -8,6 +8,16 @@ function ensureSettings(state) {
 
 let activeSettingsModuleId = null;
 let settingsDraft = null;
+let settingsEditBaseline = null;
+let settingsEditVersions = null;
+
+function sameSetting(left, right) {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key =>
+    Object.hasOwn(right, key) && sameSetting(left[key], right[key]));
+}
 let settingsDirty = false;
 let accessDirty = false;
 let accessDraft = false;
@@ -248,6 +258,7 @@ function optionalText(id, fallback) {
 
 function collectSettings() {
   const defaults = getDefaultSettings();
+  const internal = (settingsDraft || defaults).moduleInternals;
   const next = mergeSettings({
     ...(settingsDraft || defaults),
     appTitle: $('settingsAppTitle')?.value.trim() || defaults.appTitle,
@@ -272,17 +283,17 @@ function collectSettings() {
     inventoryLowStockDefault: toPositiveInt($('settingsInventoryLowStockDefault')?.value, defaults.inventoryLowStockDefault),
     moduleInternals: {
       orders: {
-        showFilters: !!$('settingsOrderShowFilters')?.checked,
-        showExport: !!$('settingsOrderShowExport')?.checked,
-        showAiTools: !!$('settingsOrderShowAiTools')?.checked,
+        showFilters: ($('settingsOrderShowFilters')?.checked ?? internal.orders.showFilters),
+        showExport: ($('settingsOrderShowExport')?.checked ?? internal.orders.showExport),
+        showAiTools: ($('settingsOrderShowAiTools')?.checked ?? internal.orders.showAiTools),
         statuses: {
-          '未完成': !!$('settingsOrderStatusPending')?.checked,
-          '已送出': !!$('settingsOrderStatusSent')?.checked,
-          '已完成': !!$('settingsOrderStatusDone')?.checked,
+          '未完成': ($('settingsOrderStatusPending')?.checked ?? internal.orders.statuses.未完成),
+          '已送出': ($('settingsOrderStatusSent')?.checked ?? internal.orders.statuses.已送出),
+          '已完成': ($('settingsOrderStatusDone')?.checked ?? internal.orders.statuses.已完成),
         },
         quickActions: {
-          '已送出': !!$('settingsOrderQuickSent')?.checked,
-          '已完成': !!$('settingsOrderQuickDone')?.checked,
+          '已送出': ($('settingsOrderQuickSent')?.checked ?? internal.orders.quickActions.已送出),
+          '已完成': ($('settingsOrderQuickDone')?.checked ?? internal.orders.quickActions.已完成),
         },
         pricingRules: {
           sizePresets: $('settingsPricingSizePresets')?.value.trim().slice(0, 2000) || '',
@@ -326,19 +337,19 @@ function collectSettings() {
       },
       customers: {
         roles: {
-          '上游': !!$('settingsCustomerRoleUpstream')?.checked,
-          '下游': !!$('settingsCustomerRoleDownstream')?.checked,
-          '兩者': !!$('settingsCustomerRoleBoth')?.checked,
+          '上游': ($('settingsCustomerRoleUpstream')?.checked ?? internal.customers.roles.上游),
+          '下游': ($('settingsCustomerRoleDownstream')?.checked ?? internal.customers.roles.下游),
+          '兩者': ($('settingsCustomerRoleBoth')?.checked ?? internal.customers.roles.兩者),
         },
       },
       trips: {
         stopTypes: {
-          delivery: !!$('settingsTripTypeDelivery')?.checked,
-          pickup: !!$('settingsTripTypePickup')?.checked,
+          delivery: ($('settingsTripTypeDelivery')?.checked ?? internal.trips.stopTypes.delivery),
+          pickup: ($('settingsTripTypePickup')?.checked ?? internal.trips.stopTypes.pickup),
         },
-        showManualStopForm: !!$('settingsTripShowManualStopForm')?.checked,
-        showOrderPool: !!$('settingsTripShowOrderPool')?.checked,
-        showManualRoute: !!$('settingsTripShowManualRoute')?.checked,
+        showManualStopForm: ($('settingsTripShowManualStopForm')?.checked ?? internal.trips.showManualStopForm),
+        showOrderPool: ($('settingsTripShowOrderPool')?.checked ?? internal.trips.showOrderPool),
+        showManualRoute: ($('settingsTripShowManualRoute')?.checked ?? internal.trips.showManualRoute),
       },
     },
   });
@@ -439,6 +450,8 @@ export function renderSettings(state) {
     return;
   }
   fillForm(settings);
+  settingsEditBaseline = settingsDraft;
+  settingsEditVersions = state.settingsFieldVersions;
   if (accessDirty && $('settingsOpenAccess')) $('settingsOpenAccess').checked = accessDraft;
 }
 
@@ -558,13 +571,37 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     else status('儲存中…');
     const task = (async () => {
       try {
-        const result = await adminAction({ action: 'update_settings', settings: next, expectedVersion: version });
+        const fieldVersions = state.settingsFieldVersions;
+        let update = { action: 'update_settings', settings: next, expectedVersion: version };
+        if (fieldVersions && kind !== 'reset') {
+          const baseline = kind === 'access' ? state.settings : settingsEditBaseline || state.settings;
+          const keys = Object.keys(next).filter(key => !sameSetting(next[key], baseline[key]));
+          if (!keys.length) {
+            if (kind === 'general' && revision === editRevision) { settingsDirty = false; status('已儲存'); }
+            return true;
+          }
+          const baselineVersions = kind === 'general' && settingsEditVersions ? settingsEditVersions : fieldVersions;
+          update = {
+            ...update,
+            settings: Object.fromEntries(keys.map(key => [key, next[key]])),
+            expectedFieldVersions: Object.fromEntries(keys.map(key => [key, baselineVersions[key] ?? null])),
+          };
+        }
+        const result = await adminAction(update);
         if (!result.settingsVersion) throw new Error('伺服器未回傳設定版本，無法確認儲存結果。');
         if (state.authToken !== token) return false;
         state.settingsVersion = result.settingsVersion;
-        state.settings = next;
+        state.settings = result.settings ? mergeSettings(result.settings) : next;
+        if (result.settingsFieldVersions) state.settingsFieldVersions = result.settingsFieldVersions;
+        else if (kind === 'reset') state.settingsFieldVersions = null;
         if (kind === 'general') {
-          if (revision === editRevision) { settingsDirty = false; settingsDraft = next; status('已儲存'); }
+          settingsEditBaseline = next;
+          if (result.settingsFieldVersions) {
+            const savedVersions = Object.fromEntries(Object.keys(update.settings)
+              .map(key => [key, result.settingsFieldVersions[key]]));
+            settingsEditVersions = { ...(settingsEditVersions || fieldVersions), ...savedVersions };
+          }
+          if (revision === editRevision) { settingsDirty = false; settingsDraft = state.settings; status('已儲存'); }
           else status('已儲存先前修改，新的修改等待儲存…');
         } else if (kind === 'access') {
           if (accessDraft === requestedAccess) accessDirty = false;
@@ -611,6 +648,8 @@ export function bindSettingsEvents(state, saveState, renderAll) {
       settingsDirty = false;
       accessDirty = false;
       settingsDraft = null;
+      settingsEditBaseline = null;
+      settingsEditVersions = null;
       settingsBlocked = false;
       autosaveQueued = false;
       activeSettingsModuleId = null;

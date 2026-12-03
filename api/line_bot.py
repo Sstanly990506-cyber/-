@@ -272,6 +272,10 @@ def _handle_event(event):
         response = _build_reply_text(text, destination_id, destination_type, destination, event.get('webhookEventId') or '')
     if not reply_token or not response:
         return
+    _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared)
+
+
+def _publish_event_reply(reply_token, response, destination_id, destination_type, customer, mode, shared):
     sent = _reply(reply_token, response, quick_reply=True, access_mode=mode, shared=shared)
     order_ids = getattr(response, 'order_ids', ())
     if not (shared and mode == CUSTOMER_ACCESS_MODE and customer and order_ids and isinstance(sent, dict)):

@@ -259,12 +259,12 @@ class StaticStructureTests(unittest.TestCase):
 
     def test_order_pricing_helpers_are_split_out(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
+        price_form = (ROOT / 'js' / 'orders-price-rule-form.js').read_text(encoding='utf-8')
         pricing_ui = (ROOT / 'js' / 'orders-pricing.js').read_text(encoding='utf-8')
-        imported = re.search(r"import \{([^}]+)\} from '\./orders-pricing\.js(?:\?[^']*)?'", orders)
-        self.assertIsNotNone(imported)
+        imports = re.findall(r"import \{([^}]+)\} from '\./orders-pricing\.js(?:\?[^']*)?'", orders + price_form)
         for helper in ('formatRuleSize', 'pricingTierLabel', 'isCustomerTierPriceRule', 'isCustomerPricingConfigRule'):
             with self.subTest(helper=helper):
-                self.assertIn(helper, imported.group(1))
+                self.assertTrue(any(helper in imported for imported in imports))
                 self.assertIn(f'export function {helper}(', pricing_ui)
                 self.assertNotIn(f'function {helper}(', orders)
 
@@ -421,9 +421,10 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('buildPriceRulesFromForm', orders)
         self.assertIn('isCustomerTierPriceRule', orders)
         self.assertIn('isCustomerPricingConfigRule', orders)
-        self.assertIn('getPriceRuleCustomerMatches', orders)
-        self.assertIn('data-price-rule-customer', orders)
-        self.assertIn('customer.taxId', orders)
+        price_form = (ROOT / 'js' / 'orders-price-rule-form.js').read_text(encoding='utf-8')
+        self.assertIn('getPriceRuleCustomerMatches', price_form)
+        self.assertIn('data-price-rule-customer', price_form)
+        self.assertIn('customer.taxId', price_form)
         self.assertIn("['glossType']", orders)
         self.assertIn("'其他'", orders)
         self.assertIn("'其他'", store)
@@ -483,7 +484,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('id="aiOrderRecognizer"', view)
         self.assertIn('id="aiCorrectionCenter"', view)
         self.assertIn('showAiTools: true', shared)
-        self.assertIn("showAiTools: !!$('settingsOrderShowAiTools')?.checked", settings)
+        self.assertIn("$('settingsOrderShowAiTools')?.checked", settings)
         self.assertIn("orderSettings.showAiTools === false", orders)
         corrections = (ROOT / 'js' / 'orders-ai-corrections.js').read_text(encoding='utf-8')
         self.assertIn("state.settings?.moduleInternals?.orders?.showAiTools === false", corrections)
@@ -594,9 +595,9 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('/api/orders/recognize/status?id=', ai_request)
         self.assertIn('requestOrderRecognition', orders)
         self.assertIn('MAX_NETWORK_FAILURES', ai_request)
-        self.assertIn("encoded.length <= 1_800_000", ai_ui)
-        self.assertIn("maxDimension = 1600", ai_ui)
-        self.assertIn("getImageData", ai_ui)
+        self.assertIn("encoded.length <= 1_800_000", (ROOT / "js" / "orders-ai-image.js").read_text())
+        self.assertIn("maxDimension = 1600", (ROOT / "js" / "orders-ai-image.js").read_text())
+        self.assertIn("getImageData", (ROOT / "js" / "orders-ai-image.js").read_text())
         self.assertIn("renderAiRecognitionReview", ai_ui)
         self.assertIn('applyRecognizedOrder', orders)
         self.assertIn('id="upstreamInput"', view)
@@ -690,7 +691,7 @@ class StaticStructureTests(unittest.TestCase):
         vercel = (ROOT / 'vercel.json').read_text(encoding='utf-8')
         ai_ui = (ROOT / 'js' / 'orders-ai.js').read_text(encoding='utf-8')
         self.assertIn('"maxDuration": 60', vercel)
-        self.assertIn('encoded.length <= 1_800_000', ai_ui)
+        self.assertIn('encoded.length <= 1_800_000', (ROOT / 'js' / 'orders-ai-image.js').read_text())
 
     def test_line_customer_portal_has_admin_scope_controls_and_buttons(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')

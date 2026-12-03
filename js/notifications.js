@@ -1,10 +1,18 @@
-import { bindLinePush } from './line-push.js';
+import { bindLinePush } from './line-push.js?v=20261203-code-improvements-2';
 import { $, formatTs, downloadCsv, escapeHtml } from './shared.js';
 
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-1';
+import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-2';
 
 const LINE_OFFICIAL_ACCOUNT_ID = '@971smwet';
 const LINE_OFFICIAL_ACCOUNT_LINK = `https://line.me/R/ti/p/${LINE_OFFICIAL_ACCOUNT_ID}`;
+const noticeBusinessDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+function eventBusinessDate(value) {
+  const text = String(value || '');
+  const instant = Date.parse(text);
+  if (Number.isFinite(instant) && /(?:Z|[+-]\d{2}:\d{2})$/.test(text)) return noticeBusinessDay.format(instant);
+  return text.slice(0, 10);
+}
 
 let lineTasks = [];
 let lineTaskToken = null;
@@ -98,7 +106,7 @@ function getFilteredEvents(state) {
   const keyword = ($('noticeKeyword')?.value || '').trim().toLowerCase();
   return events.filter((event) => {
     if (type !== 'all' && event.level !== type) return false;
-    const dateText = String(event.at || '').slice(0, 10);
+    const dateText = eventBusinessDate(event.at);
     if (from && dateText && dateText < from) return false;
     if (to && dateText && dateText > to) return false;
     if (!keyword) return true;

@@ -39,6 +39,20 @@ test('automatically saves only after two seconds of inactivity',async()=>{
   const h=await harness();h.title.value='新';h.form.emit('input',h.title);h.advance(1500);h.title.value='新的名稱';h.form.emit('input',h.title);h.advance(1999);assert.equal(h.requests.length,0);h.advance(1);await settle();
   assert.equal(h.requests.length,1);assert.equal(h.requests[0].settings.appTitle,'新的名稱');assert.equal(h.requests[0].expectedVersion,'v0');assert.equal(h.autoStatus.textContent,'已儲存');
 });
+test('autosave sends just the edited setting with its field version', async () => {
+  const h = await harness(() => ({ ok: true, json: async () => ({
+    ok: true, settingsVersion: 'v1', settings: { appTitle: '本機名稱', companyPhone: '02-9876-5432' },
+    settingsFieldVersions: { appTitle: 'title-v2', companyPhone: 'phone-v2' },
+  }) }));
+  h.state.settingsFieldVersions = { appTitle: 'title-v1', companyPhone: 'phone-v1' };
+  h.title.value = '本機名稱';
+  h.form.emit('input', h.title);
+  h.advance(2000);
+  await settle();
+  assert.deepEqual(h.requests[0].settings, { appTitle: '本機名稱' });
+  assert.deepEqual(h.requests[0].expectedFieldVersions, { appTitle: 'title-v1' });
+  assert.equal(h.state.settings.companyPhone, '02-9876-5432');
+});
 test('text change fired on blur after autosave does not send the same value twice',async()=>{
   const h=await harness();h.title.value='編輯完成';h.form.emit('input',h.title);h.advance(2000);await settle();assert.equal(h.requests.length,1);
   h.form.emit('change',h.title);h.advance(3000);await settle();assert.equal(h.requests.length,1);assert.equal(h.autoStatus.textContent,'已儲存');
