@@ -48,7 +48,7 @@ def report_payload(start, end, month, pages, export, customer):
         if not record:
             raise ApiError('請先選擇對帳客戶。', 400)
         name = str(record.get('name') or '').strip()
-        if customer_ids_by_name([name]).get(name.lower()) == customer_id:
+        if customer_ids_by_name([name], include_inactive=True).get(name.lower()) == customer_id:
             customer = name
     return {'ok': True, **reports(start_date, end_date, today, month, parsed_pages, export, customer, customer_id)}
 
