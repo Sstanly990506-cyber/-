@@ -593,6 +593,8 @@
             <article class="card">
               <h3>快到期帳款</h3>
               <ul id="financeDueSoonList" class="list"></ul>
+              <h3>已逾期應收款</h3>
+              <ul id="financeOverdueList" class="list"></ul>
             </article>
           </div>
           <article class="card">
@@ -719,7 +721,7 @@
 
               <div class="filter-row">
                 <input id="financeCloseMonth" type="month" />
-                <input id="statementCustomer" placeholder="客戶名稱，例如：Client001" />
+                <select id="statementCustomer" aria-label="對帳客戶"><option value="">請選擇對帳客戶</option></select>
                 <button class="btn" type="button" id="exportMonthCloseBtn">匯出月結 CSV</button>
                 <button class="btn" type="button" id="exportCustomerStatementBtn">匯出客戶對帳單</button>
                 <button class="btn primary" type="button" id="printCustomerStatementBtn">列印對帳單</button>

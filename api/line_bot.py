@@ -549,7 +549,8 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
             saved = record_group_issue(destination_id, 'unbound', event_id=event_id)
             reminder = '已在網站通知中心留下提醒。' if saved else '網站提醒未建立，請群組內員工手動處理。'
         label = f'（{_mask_destination(destination_id)}）' if destination_id else ''
-        return f'此群組{label}尚未指定客戶，為了保護資料目前無法查詢。請聯絡三青管理員到網站「通知中心」完成設定。{reminder}'
+        chat = '此 LINE 帳號' if destination_type == 'user' else '此群組'
+        return f'{chat}{label}尚未指定客戶，為了保護資料目前無法查詢。請聯絡三青管理員到網站「通知中心」完成設定。{reminder}'
     normalized = _normalize_command(_strip_bot_prefix(text))
     if normalized in {'說明', 'help', '幫助', '?', '選單', '功能'}:
         return _build_customer_help_text(customer_name)
@@ -612,7 +613,7 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
 
 
 _CUSTOMER_ORDER_STATUSES = {
-    '未完成': {'未完成', ''}, '已完成': {'已完成', '完成'}, '已送出': {'已送出', '已出貨', '送出'},
+    '未送出': {'未完成', '進行中', '完成', '已完成', ''}, '未完成': {'未完成', '進行中', ''}, '已完成': {'已完成', '完成'}, '已送出': {'已送出', '已出貨', '送出'},
 }
 
 

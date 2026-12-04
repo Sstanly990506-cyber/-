@@ -7,7 +7,7 @@ from api.errors import ApiError
 from api.finance_amounts import money_decimal
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
-from api.records import RecordConflict, finance_entry_records, finance_invoice_records, get_record, list_statement_orders, snapshot_entities, write_record_batch
+from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, list_statement_orders, snapshot_entities, write_record_batch
 from api.storage import read_state
 
 
@@ -41,7 +41,16 @@ def report_payload(start, end, month, pages, export, customer):
             raise ValueError
     except (TypeError, ValueError):
         raise ApiError('報表頁碼無效。', 400) from None
-    return {'ok': True, **reports(start_date, end_date, today, month, parsed_pages, export, customer[:200])}
+    customer_id = customer
+    customer = ''
+    if export == 'statement':
+        record = get_record('customers', customer_id) if customer_id else None
+        if not record:
+            raise ApiError('請先選擇對帳客戶。', 400)
+        name = str(record.get('name') or '').strip()
+        if customer_ids_by_name([name], include_inactive=True).get(name.lower()) == customer_id:
+            customer = name
+    return {'ok': True, **reports(start_date, end_date, today, month, parsed_pages, export, customer, customer_id)}
 
 
 def concerns_payload(start, end):

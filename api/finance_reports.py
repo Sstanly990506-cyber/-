@@ -63,7 +63,8 @@ def concerns(start, end, today, receivable_days, payable_days):
     unpaid_receivables = [row for row in receivables if row['remain'] > 0]
     payables = [{**row, 'unpaid': money_decimal(row.get('amount')) - money_decimal(row.get('paid'))} for row in rows['payables']]
     unpaid_payables = [row for row in payables if row['unpaid'] > 0]
-    due = sorted((row for row in unpaid_receivables if business_day(row['date']) and row['age'] >= -7), key=lambda row: row['date'])
+    due = sorted((row for row in unpaid_receivables if business_day(row['date']) and 0 <= receivable_days - row['age'] <= 7), key=lambda row: row['date'])
+    overdue = sorted((row for row in unpaid_receivables if row['age'] > receivable_days), key=lambda row: row['date'])
     recent = list_records('audits', 1, 5)['items']
     audit_fields = ('changedAt', 'orderNumber', 'field', 'before', 'after')
     audits = [{key: row.get(key) for key in audit_fields} for row in recent]
@@ -72,19 +73,19 @@ def concerns(start, end, today, receivable_days, payable_days):
         'amount': float(sum((row['amount'] for row in receivables), ZERO)),
         'received': float(sum((row['received'] for row in receivables), ZERO)),
         'remaining': float(sum((row['remain'] for row in receivables), ZERO)),
-        'audits': audits, 'dueCount': len(due), 'dueSoon': list(_amounts(due[:50])),
+        'overdue': list(_amounts(overdue[:50])), 'overdueCount': len(overdue), 'audits': audits, 'dueCount': len(due), 'dueSoon': list(_amounts(due[:50])),
         'receivables': list(_amounts(sorted(unpaid_receivables, key=lambda row: row['remain'], reverse=True)[:8])),
         'payables': list(_amounts(sorted(unpaid_payables, key=lambda row: row['unpaid'], reverse=True)[:8])),
         'payablesToday': list(_amounts([row for row in unpaid_payables if business_day(row.get('date')) == today][:50])),
-        'receivablesToday': list(_amounts([row for row in unpaid_receivables if business_day(row['date']) and row['age'] >= -1][:50])),
-        'critical': list(_amounts([row for row in unpaid_receivables if row['age'] >= 30][:5])),
-        'soon': list(_amounts([row for row in unpaid_receivables if 7 <= row['age'] < 30][:5])),
+        'receivablesToday': list(_amounts([row for row in unpaid_receivables if business_day(row['date']) and row['age'] == receivable_days][:50])),
+        'critical': list(_amounts(overdue[:5])),
+        'soon': list(_amounts(due[:5])),
         'unpaid': list(_amounts(unpaid_payables[:5])),
         'cashflow': list(_amounts(_cashflow(rows, start, end)[:6])),
     }
 
 
-def reports(start, end, today, close_month, pages, export='', customer=''):
+def reports(start, end, today, close_month, pages, export='', customer='', customer_id=''):
     rows = finance_overview_rows(start, end, reports=True)
     if export in ('', 'a', 'month', 'statement'):
         report_a = linked_receivables(rows)
@@ -111,7 +112,8 @@ def reports(start, end, today, close_month, pages, export='', customer=''):
 
     month_receivables = [row for row in report_a if _month(row['date']) == close_month]
     if export == 'statement':
-        matches = [row for row in month_receivables if customer and customer.casefold() in row['customer'].casefold()]
+        matches = [row for row in month_receivables if (row['customerId'] == customer_id if row.get('customerId')
+                      else customer and customer.casefold() == row['customer'].strip().casefold())]
         return {'items': list(_amounts(sorted(matches, key=lambda row: row['date'])))}
     month_payables = [row for row in payable_rows if _month(row.get('date')) == close_month]
     for row in month_payables:

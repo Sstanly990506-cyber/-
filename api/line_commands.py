@@ -52,7 +52,7 @@ def _is_customer_list_request(normalized):
         '工單排程', '排程', '我的工單', '工單進度', '查工單', '工單', '訂單',
         '已完成工單', '已送出工單', '未完成工單', '我的工單好了嗎？',
     } or bool(re.fullmatch(
-        r'(?:請問|幫我查|列出)?(?:我的|我們的)?(?:未完成|尚未完成|還沒完成|已完成|已送出|還沒送出)'
+        r'(?:請問|幫我查|列出)?(?:我的|我們的)?(?:未完成|尚未完成|還沒完成|已完成|已送出|還沒送出|未送出|尚未出貨|未出貨)'
         r'的?(?:工單|訂單)(?:有哪些|有哪幾張|還有幾張)?[?？。！!]*', normalized,
     ))
 
@@ -120,7 +120,7 @@ def _is_pending_order_question(normalized):
 
 def _extract_order_status(normalized):
     if _has_any(normalized, ('未送出', '尚未出貨', '還沒送出', '未出貨')):
-        return '未完成'
+        return '未送出'
     if _has_any(normalized, ('已送出', '已出貨', '送出了', '送過去')):
         return '已送出'
     if _has_any(normalized, ('未完成', '還沒完成', '尚未完成', '還沒做完', '尚未做完', '沒做完')):

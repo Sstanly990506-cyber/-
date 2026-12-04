@@ -139,7 +139,7 @@ def finance_overview_rows(start, end, *, reports=False):
         'payables': ('date', 'amount', 'paid'),
     }
     if reports:
-        fields['orders'] += ('billingCustomer', 'upstream', 'downstream', 'actualCost')
+        fields['orders'] += ('billingCustomerId', 'billingCustomer', 'upstream', 'downstream', 'actualCost')
         fields['receivables'] += ('customer',)
         fields['payables'] += ('vendor', 'item')
     if not storage.DATABASE_URL:
@@ -837,7 +837,7 @@ def line_order_page(customer, statuses, page, size, *, customer_id=''):
     return rows, rows[0]['total'] if rows else 0, rows[0]['legacy'] if rows else False
 
 
-def customer_ids_by_name(names):
+def customer_ids_by_name(names, *, include_inactive=False):
     names = {str(name).strip().lower() for name in names if name}
     if not names:
         return {}
@@ -846,14 +846,14 @@ def customer_ids_by_name(names):
         with storage.get_read_connection() as conn, conn.cursor() as cur:
             cur.execute("""SELECT lower(btrim(data_json->>'name')) AS name, record_id AS id
                 FROM app_records WHERE entity='customers' AND NOT deleted
-                  AND data_json->'active' IS DISTINCT FROM 'false'::jsonb
-                  AND lower(btrim(data_json->>'name')) = ANY(%s)""", (sorted(names),))
+                  AND (%s OR data_json->'active' IS DISTINCT FROM 'false'::jsonb)
+                  AND lower(btrim(data_json->>'name')) = ANY(%s)""", (include_inactive, sorted(names)))
             candidates = cur.fetchall()
     else:
         with RECORDS_LOCK:
             rows = _load_local().get('customers', {})
         candidates = [{'name': str(row['data'].get('name') or '').strip().lower(), 'id': rid}
-                      for rid, row in rows.items() if not row.get('deleted') and row['data'].get('active') is not False]
+                      for rid, row in rows.items() if not row.get('deleted') and (include_inactive or row['data'].get('active') is not False)]
     matched = {}
     for row in candidates:
         if row['name'] in names:

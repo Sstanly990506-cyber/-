@@ -17,8 +17,9 @@ function renderOrderTable(order) {
     <div class="footer"><span>客戶簽收：_____________</span><span>經手人：______________</span></div>`;
 }
 
-export function openOrderExportWindow(order) {
+export function openOrderExportWindow(order, win = window.open('', '_blank', 'width=900,height=760')) {
   if (!order.orderNumber) {
+    win?.close();
     alert('請先輸入工單編號，再列印工單。');
     return;
   }
@@ -42,7 +43,6 @@ export function openOrderExportWindow(order) {
     <script>window.print();</script>
   </body></html>`;
 
-  const win = window.open('', '_blank', 'width=900,height=760');
   if (!win) {
     alert('無法開啟列印視窗，請確認瀏覽器沒有封鎖彈出視窗。');
     return;
