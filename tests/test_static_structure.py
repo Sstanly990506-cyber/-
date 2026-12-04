@@ -541,7 +541,7 @@ class StaticStructureTests(unittest.TestCase):
     def test_completing_an_order_opens_the_print_view(self):
         orders = (ROOT / 'js' / 'orders.js').read_text(encoding='utf-8')
         self.assertIn("quickBtn.dataset.quickStatus === '已完成'", orders)
-        self.assertIn('if (shouldPrint) openOrderExportWindowFromModule(order);', orders)
+        self.assertIn('if (shouldPrint) openOrderExportWindowFromModule(result.order, win);', orders)
 
     def test_order_size_notation_supports_tai_inches_and_configurable_presets(self):
         view = (ROOT / 'views' / 'app-shell.html').read_text(encoding='utf-8')

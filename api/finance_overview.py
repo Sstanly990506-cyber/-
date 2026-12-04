@@ -15,7 +15,7 @@ def linked_receivables(rows):
         number = str(order.get('orderNumber') or '').strip() or f"ORDER-{order['id']}"
         ids_by_number[number].append(order['id'])
         receivables[order['id']] = {
-            'key': order['id'], 'orderId': order['id'], '_updatedAt': order.get('_updatedAt', 0),
+            'customerId': order.get('billingCustomerId'), 'key': order['id'], 'orderId': order['id'], '_updatedAt': order.get('_updatedAt', 0),
             'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
             'orderNumber': number, 'date': order.get('orderDate') or '',
             'amount': money_decimal(order.get('totalPrice')), 'received': ZERO,

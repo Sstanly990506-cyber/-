@@ -99,7 +99,7 @@ GET_ROUTES = {
     '/api/finance/reports': lambda token, query: (finance_reports_payload, (
         token, query_value(query, 'start', None), query_value(query, 'end', None), query_value(query, 'month'),
         tuple(query_value(query, 'page' + suffix, '1') for suffix in ('A', 'B', 'C')),
-        query_value(query, 'export'), query_value(query, 'customer'),
+        query_value(query, 'export'), query_value(query, 'customerId'),
     )),
     '/api/finance/invoice': lambda token, query: (finance_invoice_payload, (token, *cursor_values(query), query_value(query, 'all'))),
     '/api/finance/concerns': lambda token, query: (finance_concerns_payload, (

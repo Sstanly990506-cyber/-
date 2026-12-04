@@ -41,6 +41,12 @@ function renderMonthlyCustomerOptions(state) {
   const selected = select.value;
   select.replaceChildren(new Option('請選擇客戶', ''), ...(monthlyCustomers.length ? monthlyCustomers : state.customers).map(customer => new Option(customer.name, customer.id)));
   select.value = selected;
+  const statement = $('statementCustomer');
+  if (statement) {
+    const id = statement.value;
+    statement.replaceChildren(...Array.from(select.options, option => new Option(option.text, option.value)));
+    statement.value = id;
+  }
   if ($('monthlyMonth') && !$('monthlyMonth').value) $('monthlyMonth').value = currentMonthText();
 }
 
@@ -442,7 +448,7 @@ function exportMonthClose(data, receivables, payables) {
 }
 
 function exportCustomerStatement(statement) {
-  if (!statement.customer) return alert('請先輸入客人關鍵字。');
+  if (!statement.customer) return alert('請先選擇對帳客戶。');
   if (!statement.rows.length) return alert('這個月份沒有符合條件的對帳資料。');
   const totals = {
     amount: sumMoney(statement.rows, row => row.amount),
@@ -492,6 +498,10 @@ function renderFinanceInsights(data) {
     ? recent.map((a) => `<li>${escapeHtml(a.changedAt || '-')}｜${escapeHtml(a.orderNumber || '-')}｜${escapeHtml(a.field || '-')}：${escapeHtml(a.before)} → ${escapeHtml(a.after)}</li>`).join('')
     : '<li>目前沒有修改紀錄。</li>';
 
+  const overdue = $('financeOverdueList');
+  if (overdue) overdue.innerHTML = data.overdue?.length
+    ? data.overdue.map(r => `<li>${escapeHtml(r.customer)}｜${escapeHtml(r.orderNumber)}｜未收 ${money(r.remain)}</li>`).join('')
+    : '<li>目前沒有逾期應收款。</li>';
   const dueSoon = data.dueSoon;
   $('financeDueSoonCount').textContent = String(data.dueCount);
   const dueWrap = $('financeDueSoonList');
@@ -577,13 +587,13 @@ function buildFinanceLineReminder({ critical: dueCritical, soon: dueSoon, unpaid
   lines.push('');
 
   if (dueCritical.length) {
-    lines.push('逾期應收款：30 天以上');
+    lines.push('已逾期應收款');
     dueCritical.forEach((r) => lines.push(`- ${r.customer} / ${r.orderNumber} / 未收 ${money(r.remain)} / ${r.age} 天`));
     lines.push('');
   }
 
   if (dueSoon.length) {
-    lines.push('近期應收款：7-29 天');
+    lines.push('未來 7 天內到期應收款');
     dueSoon.forEach((r) => lines.push(`- ${r.customer} / ${r.orderNumber} / 未收 ${money(r.remain)} / ${r.age} 天`));
     lines.push('');
   }
@@ -936,13 +946,14 @@ export function bindFinanceEvents(state, renderAll) {
     const button = $(id);
     button?.addEventListener('click', () => reportExport({ button, task: async () => {
       const token = state.authToken;
-      const customer = $('statementCustomer').value.trim();
-      if (type === 'statement' && !customer) return alert('請先輸入客人關鍵字。');
+      const customerId = $('statementCustomer').value;
+      const customer = customerId && $('statementCustomer').selectedOptions[0].text;
+      if (type === 'statement' && !customer) return alert('請先選擇對帳客戶。');
       const printWindow = printing ? window.open('', '_blank', 'width=980,height=760') : null;
       if (printing && !printWindow) return alert('請允許瀏覽器開啟彈出視窗。');
       const params = reportParams();
       params.set('export', type);
-      params.set('customer', customer);
+      params.set('customerId', customerId);
       try {
         const data = await readApiJson(`/api/finance/reports?${params}`, token, { timeout: 60000 });
         if (state.authToken !== token || Date.now() >= state.financeUntil) { printWindow?.close(); return; }
@@ -1079,7 +1090,7 @@ export function bindFinanceEvents(state, renderAll) {
     if (!btn) return;
     state.financeScreen = btn.dataset.financeScreen;
     renderFinance(state);
-    if (state.financeScreen === 'billing') loadMonthlyCustomers(state);
+    if (['billing', 'workspace'].includes(state.financeScreen)) loadMonthlyCustomers(state);
     if (state.financeScreen === 'entry') lookupEntry();
   });
 }

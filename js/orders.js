@@ -18,7 +18,7 @@ import { buildOrderFromForm as readOrderForm, fillOrderForm } from './order-form
 import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
 import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { loadEntityPage, syncOrderToReceivables, moveOrder, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
+import { loadEntityPage, saveOrderConfirmed, moveOrder, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
 import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
@@ -630,17 +630,24 @@ export function bindOrderEvents(state, saveState, renderAll) {
       saveState();
       renderAll();
     },
-    quickStatus(quickBtn) {
+    async quickStatus(quickBtn) {
       const order = state.orders.find(row => row.id === quickBtn.dataset.id);
       if (!order || order.status === '已送出') return;
       const shouldPrint = quickBtn.dataset.quickStatus === '已完成' && order.status !== '已完成';
-      order.status = quickBtn.dataset.quickStatus;
-      order.updatedAt = new Date().toISOString();
-      syncOrderToReceivables(order);
-      highlightedOrderId = order.id;
-      saveState();
-      renderAll();
-      if (shouldPrint) openOrderExportWindowFromModule(order);
+      const status = quickBtn.dataset.quickStatus;
+      const win = shouldPrint ? window.open('', '_blank', 'width=900,height=760') : null;
+      quickBtn.disabled = true;
+      quickBtn.textContent = '儲存中…';
+      try {
+        const result = await saveOrderConfirmed({ ...order, status, updatedAt: new Date().toISOString() }, order._updatedAt);
+        highlightedOrderId = order.id;
+        if (shouldPrint) openOrderExportWindowFromModule(result.order, win);
+      } catch (error) {
+        win?.close();
+        alert(error.uncertain ? '儲存結果待確認，請重新查詢工單狀態。' : error.message);
+      } finally {
+        renderAll();
+      }
     },
   });
 
