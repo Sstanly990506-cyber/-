@@ -41,6 +41,7 @@ from api.line_order_messages import (
     _customer_order_choices,
 )
 from api import storage
+from api.records import count_records_by_entity, load_line_reply_context, snapshot_entity
 from api.records import line_order_page, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, load_line_internal_order_codes, write_record_batch
 
 def all_records(entity, query=""):
@@ -60,7 +61,7 @@ LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply'
 LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push'
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 LINE_DESTINATION_ENTITY = 'lineDestinations'
-LINE_ASSISTANT_VERSION = '20261203-reply-latency-1'
+LINE_ASSISTANT_VERSION = '20261204-db-roundtrips-1'
 _GREETINGS = {'嗨', '哈囉', '哈啰', '你好', '您好', '早安', '午安', '晚安', 'hi', 'hello', 'hey'}
 _ACKNOWLEDGEMENTS = {'謝謝', '謝謝你', '感謝', '收到', '了解', '好的'}
 logger = logging.getLogger(__name__)
@@ -301,9 +302,19 @@ def _handle_event(event):
         if not mentioned and not selection:
             return
     phase = time.perf_counter()
-    destination = _destination_config(destination_id, destination_type)
-    mode = _destination_access_mode(destination, destination_type)
-    customer, customer_id = _bound_customer(destination) if mode == CUSTOMER_ACCESS_MODE else ('', '')
+    orders = []
+    if storage.DATABASE_URL:
+        # Only prefetch standalone codes. Other queries keep their normal parser.
+        stripped = _strip_bot_prefix(text)
+        code = _extract_customer_order_keyword(text) if re.fullmatch(r'[A-Za-z0-9_-]{3,128}', stripped) else ''
+        destination, linked_customer, orders = load_line_reply_context(destination_id, code)
+        destination = destination or {'destinationId': destination_id, 'type': destination_type, 'active': False}
+        mode = _destination_access_mode(destination, destination_type)
+        customer, customer_id = _customer_scope(destination, linked_customer) if mode == CUSTOMER_ACCESS_MODE else ('', '')
+    else:
+        destination = _destination_config(destination_id, destination_type)
+        mode = _destination_access_mode(destination, destination_type)
+        customer, customer_id = _bound_customer(destination) if mode == CUSTOMER_ACCESS_MODE else ('', '')
     binding_ms = (time.perf_counter() - phase) * 1000
     phase = time.perf_counter()
     if selection:
@@ -315,6 +326,8 @@ def _handle_event(event):
         elif selection.get('customerId') or customer.casefold() != selection.get('customer'):
             return
         response = _reply_order_choice(selection, _choice_number(text), customer, customer_id)
+    elif orders and mode == INTERNAL_ACCESS_MODE and destination.get('active') is not False:
+        response = _format_order_results(orders)
     else:
         response = _build_reply_text(text, destination_id, destination_type, destination, event.get('webhookEventId') or '',
                                      customer_scope=(customer, customer_id))
@@ -400,7 +413,7 @@ def _register_unseen_customer_group(destination_id, destination_type, already_ch
 
 
 def _active_destinations():
-    rows = all_records(LINE_DESTINATION_ENTITY)
+    rows = snapshot_entity(LINE_DESTINATION_ENTITY) if storage.DATABASE_URL else all_records(LINE_DESTINATION_ENTITY)
     return [row for row in rows if row.get('active') is not False and (row.get('destinationId') or row.get('id'))]
 
 
@@ -409,11 +422,14 @@ def _destination_config(destination_id, destination_type=''):
 
 
 def _bound_customer(destination):
-    name = str(destination.get('customerName') or '').strip()
+    customer_id = str(destination.get('customerId') or '').strip()
+    return _customer_scope(destination, get_record('customers', customer_id) if customer_id else None)
+
+
+def _customer_scope(destination, customer):
     customer_id = str(destination.get('customerId') or '').strip()
     if not customer_id:
-        return name, ''
-    customer = get_record('customers', customer_id)
+        return str(destination.get('customerName') or '').strip(), ''
     if not customer or customer.get('active') is False:
         return '', ''
     return str(customer.get('name') or '').strip(), customer_id
@@ -1030,6 +1046,10 @@ def _reply_orders(keyword=''):
         rows = _search_records('orders', keyword, 5)
     if not rows:
         return f'查不到工單：{keyword or "未提供關鍵字"}'
+    return _format_order_results(rows)
+
+
+def _format_order_results(rows):
     lines = ['【工單查詢】']
     for row in rows:
         lines.append(_format_order(row))
@@ -1495,6 +1515,12 @@ def _build_system_reminder():
 
 def _safe_counts():
     entities = ['orders', 'customers', 'receivables', 'payables', LINE_DESTINATION_ENTITY]
+    if storage.DATABASE_URL:
+        try:
+            counts, _, _, _ = count_records_by_entity(entities)
+            return counts
+        except storage.PsycopgError as exc:
+            raise LineBotError('系統狀態讀取未完成，請稍後再試。', 503) from exc
     counts = {}
     for entity in entities:
         try:

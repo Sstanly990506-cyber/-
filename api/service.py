@@ -112,7 +112,7 @@ def capacity_payload(token):
     elif counts.get('orders',0)>=50000:warnings.append('工單已超過 50,000 筆，建議開始規劃封存與查詢優化。')
     if total>=200000:warnings.append('總資料量已超過 200,000 筆，建議拆分報表或增加資料庫索引。')
     if source_timings.get('connectionMs', 0) >= 1500:warnings.append('這次取得資料庫連線花費超過 1.5 秒。')
-    if sum(timings.values()) >= 1500:warnings.append('這次各分類查詢合計超過 1.5 秒。')
+    if source_timings.get('groupedQueryMs', sum(timings.values())) >= 1500:warnings.append('這次統計資料筆數花費超過 1.5 秒。')
     status='ok'
     if warnings:status='watch'
     if errors:status='error'

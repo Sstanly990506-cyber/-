@@ -174,14 +174,18 @@ function renderCapacity(payload, requestMs, responseBytes) {
   const warnings = $('capacityWarnings');
   if (!summary || !metrics || !warnings) return;
   const statusText = payload.status === 'ok' ? '正常' : payload.status === 'watch' ? '需觀察' : '有錯誤';
-  const queryText = payload.countMs != null ? `｜批次查詢 ${Number(payload.countMs || 0).toLocaleString()} ms` : '';
+  const queryText = payload.countMs != null ? `｜統計總耗時 ${Number(payload.countMs || 0).toLocaleString()} ms` : '';
   const start = performance.now();
-  metrics.innerHTML = Object.entries(payload.counts || {}).map(([entity, count]) => `<div class="kpi"><span>${CAPACITY_LABELS[entity] || entity}</span><strong>${Number(count || 0).toLocaleString()}</strong><small>${payload.timingsMs?.[entity] == null ? '未取得耗時' : `${Number(payload.timingsMs[entity]).toLocaleString()} ms`}</small></div>`).join('');
+  metrics.innerHTML = Object.entries(payload.counts || {}).map(([entity, count]) => {
+    const timing = payload.timingsMs?.[entity];
+    return `<div class="kpi"><span>${CAPACITY_LABELS[entity] || entity}</span><strong>${Number(count || 0).toLocaleString()}</strong>${timing == null ? '' : `<small>${Number(timing).toLocaleString()} ms</small>`}</div>`;
+  }).join('');
   const lines = [...(payload.warnings || [])];
   Object.entries(payload.errors || {}).forEach(([entity, message]) => lines.push(`${CAPACITY_LABELS[entity] || entity} 檢測失敗：${message}`));
   warnings.innerHTML = lines.length ? lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('') : '<li>目前沒有明顯容量警訊。</li>';
   const phases = [
     payload.sourceTimingsMs?.connectionMs != null && `連線 ${payload.sourceTimingsMs.connectionMs.toFixed(1)} ms`,
+    payload.sourceTimingsMs?.groupedQueryMs != null && `分組計數 ${payload.sourceTimingsMs.groupedQueryMs.toFixed(1)} ms`,
     payload.sourceTimingsMs?.loadMs != null && `資料讀取 ${payload.sourceTimingsMs.loadMs.toFixed(1)} ms`,
     `請求 ${requestMs.toFixed(1)} ms`,
     Number.isFinite(responseBytes) && `回應 ${responseBytes.toLocaleString()} 位元組`,
