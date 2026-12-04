@@ -39,6 +39,24 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_month_close_uses_selected_month_and_separate_credit_balances(self):
+        from api.finance_reports import reports
+        records.write_record_batch([
+            ('orders', 'o', dict(orderDate='2026-10-01', status='已完成', billingCustomerId='a', totalPrice=1000)),
+            ('receivables', 'r', dict(orderId='o', date='2026-11-01', amount=1000, received=1200)),
+            ('receivables', 'b', dict(date='2026-11-30', amount=500, received=0)),
+            ('payables', 'p', dict(date='2026-11-30', amount=500, paid=0)),
+            ('payables', 'q', dict(date='2026-11-01', amount=100, paid=150)),
+        ])
+        today = date(2026, 12, 4)
+        args = (today, today, today, '2026-11', [1, 1, 1])
+        summary = reports(*args)['summary']
+        self.assertEqual(summary, reports(*args, 'month')['summary'])
+        self.assertEqual((summary['receivableUnpaid'], summary['receivedExcess']), (500, 200))
+        self.assertEqual((summary['payableUnpaid'], summary['paidExcess']), (500, 50))
+        self.assertEqual(len(reports(*args, 'statement', '', 'a')['items']), 1)
+        self.assertEqual(reports(today, today, today, '2026-10', [], 'month')['summary']['receivableTotal'], 0)
+
     def test_capacity_counts_selected_active_records_in_one_grouped_query(self):
         records.write_record_batch([
             ('orders', 'live', {}), ('orders', 'deleted', {}), ('customers', 'customer', {}),

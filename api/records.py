@@ -131,7 +131,7 @@ def finance_invoice_records(after=None, full=False):
     }
 
 
-def finance_overview_rows(start, end, *, reports=False):
+def finance_overview_rows(start, end, *, reports=False, include_linked=False):
     ensure_record_storage()
     fields = {
         'orders': ('status', 'orderDate', 'orderNumber', 'totalPrice'),
@@ -145,6 +145,18 @@ def finance_overview_rows(start, end, *, reports=False):
     if not storage.DATABASE_URL:
         with RECORDS_LOCK:
             source = _load_local()
+        linked_ids, linked_numbers = set(), set()
+        if include_linked:
+            for entity, field in [('orders', 'orderDate'), ('receivables', 'date')]:
+                for rid, record in source.get(entity, {}).items():
+                    data = record['data']
+                    day = business_day(data.get(field))
+                    if not record.get('deleted') and day and start <= day <= end:
+                        linked_ids.add(rid if entity == 'orders' else data.get('orderId'))
+                        linked_numbers.add(str(data.get('orderNumber') or '').strip())
+            linked_ids.discard(None)
+            linked_ids.discard('')
+            linked_numbers.discard('')
         result = {}
         for entity, keys in fields.items():
             rows = sorted(source.get(entity, {}).items(), key=lambda item: (-int(item[1].get('updatedAt') or 0), item[0]))
@@ -155,7 +167,9 @@ def finance_overview_rows(start, end, *, reports=False):
                     continue
                 day = business_day(data.get('orderDate' if entity == 'orders' else 'date'))
                 if entity != 'payables' and day and not start <= day <= end:
-                    continue
+                    order_id = rid if entity == 'orders' else data.get('orderId')
+                    if order_id not in linked_ids and str(data.get('orderNumber') or '').strip() not in linked_numbers:
+                        continue
                 result[entity].append({**{key: data.get(key) for key in keys}, 'id': rid, '_updatedAt': int(value.get('updatedAt') or 0)})
         return result
 
@@ -164,6 +178,21 @@ def finance_overview_rows(start, end, *, reports=False):
         pairs = ', '.join(f"'{key}', data_json->'{key}'" for key in keys)
         projections.append(f'jsonb_build_object({pairs})')
     orders, receivables, payables = projections
+    links_cte = ''
+    links_filter = ''
+    params = [list(fields), reports]
+    if include_linked:
+        links_cte = ''', monthly_links AS MATERIALIZED (
+            SELECT CASE entity WHEN 'orders' THEN record_id ELSE data_json->>'orderId' END AS oid,
+                   nullif(btrim(data_json->>'orderNumber'), '') AS number
+            FROM candidates JOIN business_days USING (raw_day)
+            WHERE entity IN ('orders','receivables') AND day BETWEEN %s::date AND %s::date
+        )'''
+        links_filter = ''' OR (CASE entity WHEN 'orders' THEN record_id ELSE nullif(data_json->>'orderId','') END)
+                              IN (SELECT oid FROM monthly_links)
+                           OR btrim(data_json->>'orderNumber') IN (SELECT number FROM monthly_links)'''
+        params.extend((start, end))
+    params.extend((start, end))
     with storage.get_read_connection() as conn, conn.cursor() as cur:
         cur.execute(f"""
             WITH candidates AS MATERIALIZED (
@@ -176,12 +205,13 @@ def finance_overview_rows(start, end, *, reports=False):
                 SELECT raw_day, app_business_day(raw_day) AS day
                 FROM (SELECT DISTINCT raw_day FROM candidates WHERE entity<>'payables' AND raw_day IS NOT NULL) AS dates
             )
+            {links_cte}
             SELECT entity, record_id, updated_at, CASE entity
                 WHEN 'orders' THEN {orders} WHEN 'receivables' THEN {receivables} ELSE {payables} END AS values
             FROM candidates LEFT JOIN business_days USING (raw_day)
-            WHERE entity='payables' OR COALESCE(day BETWEEN %s::date AND %s::date, TRUE)
+            WHERE entity='payables' OR COALESCE(day BETWEEN %s::date AND %s::date, TRUE) {links_filter}
             ORDER BY updated_at DESC, record_id
-        """, (list(fields), reports, start, end))
+        """, params)
         result = {entity: [] for entity in fields}
         for row in cur.fetchall():
             result[row['entity']].append({**row['values'], 'id': row['record_id'], '_updatedAt': row['updated_at']})

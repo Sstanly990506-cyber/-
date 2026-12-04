@@ -390,6 +390,9 @@ export function clearOrderForm() {
   openOrderFormVersion();
   $('orderForm').reset();
   $('orderId').value = '';
+  $('orderUnitPrice').value = '';
+  $('originalOrderMachine').value = '';
+  $('originalPricingMode').value = '';
   $('actualCost').value = '';
   $('orderDate').value = getTodayText();
   $('sizeUnit').value = 'tai-inch';
@@ -427,6 +430,8 @@ function copyOrderAsNew(state, orderId) {
   $('orderNumber').value = '';
   $('orderItemName').value = order.itemName || '';
   $('orderUnitPrice').value = order.unitPrice ?? '';
+  $('originalOrderMachine').value = order.machineType || 'BIG';
+  $('originalPricingMode').value = order.pricingMode || '';
   $('orderDate').value = order.orderDate || getTodayText();
   $('billingCustomerInput').value = order.billingCustomer || '';
   $('upstreamInput').value = order.upstream || '';

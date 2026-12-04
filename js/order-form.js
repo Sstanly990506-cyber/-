@@ -27,8 +27,16 @@ export function buildOrderFromForm(state, { machineType, defaultStatus }) {
   const quote = calculateOrderQuote(state, order);
   const enteredPrice = $('orderUnitPrice').value;
   const existing = state.orders.find(row => row.id === $('orderId').value);
-  order.unitPrice = enteredPrice !== '' ? Number(enteredPrice) : existing ? null : quote?.unitPrice ?? null;
-  order.pricingMode = existing?.pricingMode || quote?.pricingMode || (order.machineType === 'SMALL' ? 'sheet' : 'ream');
+  const originalMachine = existing?.machineType || $('originalOrderMachine')?.value;
+  const originalMode = existing?.pricingMode || $('originalPricingMode')?.value;
+  const machineChanged = originalMachine && machineType !== originalMachine;
+  const newMode = quote?.pricingMode || (machineType === 'SMALL' ? 'sheet' : 'ream');
+  order.pricingMode = machineChanged ? newMode : originalMode || newMode;
+  if (machineChanged && originalMode !== newMode) {
+    order.unitPrice = quote?.unitPrice ?? null;
+  } else {
+    order.unitPrice = enteredPrice !== '' ? Number(enteredPrice) : existing ? null : quote?.unitPrice ?? null;
+  }
   return order;
 }
 
@@ -37,6 +45,8 @@ export function fillOrderForm(order) {
   $('orderNumber').value = order.orderNumber || '';
   $('orderItemName').value = order.itemName || '';
   $('orderUnitPrice').value = order.unitPrice ?? '';
+  $('originalOrderMachine').value = order.machineType || 'BIG';
+  $('originalPricingMode').value = order.pricingMode || '';
   $('orderDate').value = order.orderDate || '';
   $('billingCustomerInput').value = order.billingCustomer || order.upstream || '';
   $('upstreamInput').value = order.upstream || '';

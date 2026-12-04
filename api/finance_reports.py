@@ -1,4 +1,6 @@
 """Finance tables and exports calculated from a single projected snapshot."""
+from calendar import monthrange
+from datetime import date
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 
@@ -86,8 +88,10 @@ def concerns(start, end, today, receivable_days, payable_days):
 
 
 def reports(start, end, today, close_month, pages, export='', customer='', customer_id=''):
-    rows = finance_overview_rows(start, end, reports=True)
-    if export in ('', 'a', 'month', 'statement'):
+    monthly_only = export in ('month', 'statement')
+    if not monthly_only:
+        rows = finance_overview_rows(start, end, reports=True)
+    if export in ('', 'a'):
         report_a = linked_receivables(rows)
         _age_receivables(report_a, today)
     if export in ('', 'b'):
@@ -98,9 +102,6 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
             report_b.append({'orderNumber': row.get('orderNumber') or '', 'customer': row.get('billingCustomer') or
                              row.get('downstream') or row.get('upstream') or '', 'revenue': revenue,
                              'cost': cost, 'gross': revenue - cost if cost is not None else None})
-    if export in ('', 'c', 'month'):
-        payable_rows = [{**row, 'amount': money_decimal(row.get('amount')), 'paid': money_decimal(row.get('paid'))}
-                        for row in rows['payables']]
     if export in ('', 'c'):
         report_c = _cashflow(rows, start, end)
     if export == 'a':
@@ -110,12 +111,16 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
     if export == 'c':
         return {'items': _page(report_c, 1, True)}
 
-    month_receivables = [row for row in report_a if _month(row['date']) == close_month]
+    month_start = date.fromisoformat(close_month + '-01')
+    month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1])
+    monthly_rows = finance_overview_rows(month_start, month_end, reports=True, include_linked=True)
+    month_receivables = [row for row in linked_receivables(monthly_rows) if _month(row['date']) == close_month]
+    _age_receivables(month_receivables, today)
     if export == 'statement':
         matches = [row for row in month_receivables if (row['customerId'] == customer_id if row.get('customerId')
                       else customer and customer.casefold() == row['customer'].strip().casefold())]
         return {'items': list(_amounts(sorted(matches, key=lambda row: row['date'])))}
-    month_payables = [row for row in payable_rows if _month(row.get('date')) == close_month]
+    month_payables = [{**row, 'amount': money_decimal(row.get('amount')), 'paid': money_decimal(row.get('paid'))} for row in monthly_rows['payables'] if _month(row.get('date')) == close_month]
     for row in month_payables:
         row['unpaid'] = max(ZERO, row['amount'] - row['paid'])
     receivable = sum((row['amount'] for row in month_receivables), ZERO)
@@ -124,7 +129,10 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
     paid = sum((row['paid'] for row in month_payables), ZERO)
     month = {'month': close_month, 'receivableTotal': float(receivable), 'receivedTotal': float(received),
              'payableTotal': float(payable), 'paidTotal': float(paid), 'cashNet': float(received - paid),
-             'receivableUnpaid': float(max(ZERO, receivable - received)), 'payableUnpaid': float(max(ZERO, payable - paid))}
+             'receivableUnpaid': float(sum(row['remain'] for row in month_receivables)),
+             'payableUnpaid': float(sum(row['unpaid'] for row in month_payables)),
+             'receivedExcess': float(sum(max(ZERO, row['received'] - row['amount']) for row in month_receivables)),
+             'paidExcess': float(sum(max(ZERO, row['paid'] - row['amount']) for row in month_payables))}
     if export == 'month':
         return {'summary': month, 'receivables': list(_amounts(month_receivables)), 'payables': list(_amounts(month_payables))}
     return {'a': _page(report_a, pages[0], False), 'b': _page(report_b, pages[1], False),
