@@ -39,6 +39,17 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_capacity_counts_selected_active_records_in_one_grouped_query(self):
+        records.write_record_batch([
+            ('orders', 'live', {}), ('orders', 'deleted', {}), ('customers', 'customer', {}),
+        ])
+        records.delete_record('orders', 'deleted')
+        counts, total_ms, per_entity, phases = records.count_records_by_entity(('orders', 'inventory'))
+        self.assertEqual(counts, {'orders': 1, 'inventory': 0})
+        self.assertEqual(per_entity, {})
+        self.assertGreaterEqual(total_ms, phases['groupedQueryMs'])
+        self.assertGreaterEqual(total_ms, phases['connectionMs'])
+
     def test_relative_move_uses_adjacent_rank_and_preserves_distant_orders(self):
         for position, record_id in enumerate(('first', 'second', 'third', 'fourth')):
             self.save(record_id, number=record_id, sortOrder=position)
@@ -216,6 +227,34 @@ class PostgresAuditTests(unittest.TestCase):
                 patch.object(storage, 'ensure_storage', side_effect=AssertionError('unnecessary account startup')):
             self.assertEqual(records.load_line_destination('fixture')['accessMode'], 'internal')
             self.assertEqual([row['id'] for row in records.load_line_internal_order_codes('0074')], ['exact', 'suffix'])
+
+    def test_line_reply_context_only_prefetches_orders_for_active_internal_chats(self):
+        from api import line_bot
+
+        records.write_record_batch([
+            ('lineDestinations', 'internal', {'accessMode': 'internal', 'active': True}),
+            ('lineDestinations', 'disabled', {'accessMode': 'internal', 'active': False}),
+            ('lineDestinations', 'client', {'accessMode': 'customer', 'customerId': 'company', 'customerName': '舊名'}),
+            ('customers', 'company', {'name': '現用公司名稱'}),
+            ('orders', 'exact', {'orderNumber': '0074'}),
+            ('orders', 'suffix', {'orderNumber': '115100074'}),
+        ])
+        _, _, orders = records.load_line_reply_context('internal', '0074')
+        self.assertEqual([row['orderNumber'] for row in orders], ['0074', '115100074'])
+        for key in ('disabled', 'client', 'missing'):
+            self.assertEqual(records.load_line_reply_context(key, '0074')[2], [])
+        destination, customer, _ = records.load_line_reply_context('client')
+        self.assertEqual(line_bot._customer_scope(destination, customer), ('現用公司名稱', 'company'))
+        records.delete_record('customers', 'company')
+        destination, customer, _ = records.load_line_reply_context('client')
+        self.assertEqual(line_bot._customer_scope(destination, customer), ('', ''))
+
+        event = {'source': {'userId': 'internal'}, 'replyToken': 'fixture', 'type': 'message',
+                 'message': {'type': 'text', 'text': '0074'}}
+        with patch.object(line_bot, '_reply') as reply, \
+                patch.object(line_bot, '_reply_orders', side_effect=AssertionError('repeat order query')):
+            line_bot._handle_event(event)
+        self.assertIn('115100074', reply.call_args.args[1])
 
     def test_line_push_keeps_accepted_destinations_across_requests(self):
         from api import line_bot

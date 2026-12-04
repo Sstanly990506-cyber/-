@@ -1,5 +1,6 @@
 """Normalized record storage used by paginated CRUD and incremental sync APIs."""
 import json
+import logging
 import math
 import os
 import time
@@ -27,6 +28,7 @@ RECORDS_PATH = storage.DATA_DIR / 'records.json'
 RECORDS_LOCK = Lock()
 RECORD_STORAGE_INIT_LOCK = Lock()
 RECORD_STORAGE_READY = False
+logger = logging.getLogger(__name__)
 
 
 def all_records(entity, query=''):
@@ -582,15 +584,15 @@ def count_records_by_entity(entities=None):
     timings = {}
     source_timings = {}
     if storage.DATABASE_URL:
+        counts = dict.fromkeys(selected, 0)
         with storage.get_read_connection() as conn:
             source_timings['connectionMs'] = round((time.perf_counter() - started) * 1000, 3)
-            with conn.transaction(), conn.cursor() as cur:
-                cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-                for entity in selected:
-                    begin = time.perf_counter()
-                    cur.execute('SELECT COUNT(*) AS count FROM app_records WHERE entity=%s AND NOT deleted', (entity,))
-                    counts[entity] = int(cur.fetchone()['count'])
-                    timings[entity] = round((time.perf_counter() - begin) * 1000, 3)
+            with conn.cursor() as cur:
+                begin = time.perf_counter()
+                cur.execute('''SELECT entity, COUNT(*) AS count FROM app_records
+                    WHERE entity=ANY(%s) AND NOT deleted GROUP BY entity''', (selected,))
+                counts.update((row['entity'], int(row['count'])) for row in cur.fetchall())
+                source_timings['groupedQueryMs'] = round((time.perf_counter() - begin) * 1000, 3)
     else:
         with RECORDS_LOCK:
             records = _load_local()
@@ -702,6 +704,45 @@ def load_line_destination(destination_id):
         return None
     rid, row = min(matches, key=lambda pair: (pair[1]['data'].get('active') is False, -int(pair[1]['updatedAt']), pair[0]))
     return {**row['data'], 'id': rid, '_updatedAt': int(row['updatedAt'])}
+
+
+def load_line_reply_context(destination_id, order_code=''):
+    """Read the chat scope and an authorized standalone order lookup together."""
+    if not destination_id:
+        return None, None, []
+    started = time.perf_counter()
+    ensure_record_storage()
+    ready = time.perf_counter()
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        acquired = time.perf_counter()
+        cur.execute("""WITH destination AS (
+            SELECT record_id, data_json, updated_at
+            FROM app_records WHERE entity='lineDestinations' AND NOT deleted
+              AND COALESCE(NULLIF(data_json->>'destinationId', ''), record_id) = %s
+            ORDER BY (data_json->'active' IS DISTINCT FROM 'false'::jsonb) DESC,
+                     updated_at DESC, record_id LIMIT 1
+        )
+        SELECT destination.*, customer.data_json AS customer,
+            ARRAY(SELECT orders.data_json FROM app_records AS orders
+                WHERE code.value <> '' AND orders.entity='orders' AND NOT orders.deleted
+                  AND destination.data_json->'active' IS DISTINCT FROM 'false'::jsonb
+                  AND lower(btrim(destination.data_json->>'accessMode')) = 'internal'
+                  AND strpos(lower(btrim(orders.data_json->>'orderNumber')), code.value) > 0
+                ORDER BY (lower(btrim(orders.data_json->>'orderNumber')) = code.value) DESC,
+                         orders.updated_at DESC, orders.record_id LIMIT 5) AS order_matches
+        FROM destination CROSS JOIN (SELECT lower(%s) AS value) AS code
+        LEFT JOIN app_records AS customer ON customer.entity='customers' AND NOT customer.deleted
+            AND customer.record_id = btrim(destination.data_json->>'customerId')
+        """, (destination_id, order_code))
+        row = cur.fetchone()
+        queried = time.perf_counter()
+    logger.info('LINE storage schema_ms=%.1f checkout_ms=%.1f query_ms=%.1f release_ms=%.1f',
+                (ready - started) * 1000, (acquired - ready) * 1000,
+                (queried - acquired) * 1000, (time.perf_counter() - queried) * 1000)
+    if not row:
+        return None, None, []
+    destination = {**row['data_json'], 'id': row['record_id'], '_updatedAt': int(row['updated_at'])}
+    return destination, row['customer'], row['order_matches']
 
 
 def load_line_internal_order_codes(code):
