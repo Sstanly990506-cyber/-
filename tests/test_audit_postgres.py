@@ -84,6 +84,25 @@ class PostgresAuditTests(unittest.TestCase):
         self.save('o', 'T-1', status='已送出', _expectedVersion=records.get_record('orders','o')['_updatedAt'])
         self.assertEqual(summarize_operations(today, 3, lambda: [])['completedToday'], 1)
 
+    def test_receivable_reconciliation_is_scoped_across_months(self):
+        from api.finance_reports import reports
+        records.write_record_batch([
+            ('orders', 'o', {'status':'已完成', 'orderNumber':'W1', 'billingCustomer':'甲公司',
+                             'billingCustomerId':'a', 'orderDate':'2026-11-01', 'totalPrice':900}),
+            ('receivables', 'r1', {'orderId':'o', 'orderNumber':'W1', 'customer':'乙公司',
+                                    'customerId':'b', 'date':'2026-11-05', 'amount':900, 'received':300}),
+            ('receivables', 'r2', {'orderId':'o', 'orderNumber':'W1', 'customer':'乙公司',
+                                    'customerId':'b', 'date':'2026-12-04', 'amount':900, 'received':200}),
+        ])
+        for month, day in ((11, 30), (12, 31)):
+            start, end = date(2026, month, 1), date(2026, month, day)
+            result = reports(start, end, end, f'2026-{month:02}', [1, 1, 1])
+            self.assertEqual(result['a']['total'], 1)
+            self.assertTrue(result['a']['items'][0]['needsReview'])
+            self.assertEqual(result['a']['items'][0]['customerId'], 'b')
+            self.assertEqual(result['summary']['duplicateReceivables'], 1)
+            self.assertEqual(result['summary']['receivableTotal'], 0)
+
     def test_capacity_counts_selected_active_records_in_one_grouped_query(self):
         records.write_record_batch([
             ('orders', 'live', {}), ('orders', 'deleted', {}), ('customers', 'customer', {}),

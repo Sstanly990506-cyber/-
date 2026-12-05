@@ -180,6 +180,10 @@ function renderCapacity(payload, requestMs, responseBytes) {
     const timing = payload.timingsMs?.[entity];
     return `<div class="kpi"><span>${CAPACITY_LABELS[entity] || entity}</span><strong>${Number(count || 0).toLocaleString()}</strong>${timing == null ? '' : `<small>${Number(timing).toLocaleString()} ms</small>`}</div>`;
   }).join('');
+  if (payload.databaseBytes != null) {
+    const mb = Number(payload.databaseBytes) / 1024 / 1024;
+    metrics.insertAdjacentHTML('beforeend', `<div class="kpi"><span>資料庫大小</span><strong>${mb.toLocaleString('zh-TW', { maximumFractionDigits: 2 })} MiB</strong><small>方案總容量請至資料庫服務商查詢</small></div>`);
+  }
   const lines = [...(payload.warnings || [])];
   Object.entries(payload.errors || {}).forEach(([entity, message]) => lines.push(`${CAPACITY_LABELS[entity] || entity} 檢測失敗：${message}`));
   warnings.innerHTML = lines.length ? lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('') : '<li>目前沒有明顯容量警訊。</li>';

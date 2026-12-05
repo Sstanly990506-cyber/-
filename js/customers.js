@@ -73,9 +73,7 @@ function updateCustomerSmartHint(state) {
 
   const role = inferRoleFromHistory(state, name);
   if (role) {
-    hint.textContent = `已依歷史資料選用「${role}」。`;
-    const roles = getCustomerRoles(state);
-    if (roles.includes(role)) $('customerRole').value = role;
+    hint.textContent = `目前載入的工單曾使用此客戶作為「${role}」，請確認後選擇角色。`;
     return;
   }
 

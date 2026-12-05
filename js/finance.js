@@ -170,6 +170,16 @@ function renderFinanceKpis(summary = {}) {
     const element = $(id);
     if (element) element.textContent = summary[key] == null ? '—' : money(summary[key]);
   }
+  let warning = $('financeDuplicateWarning');
+  const parent = $('kpiReceivable')?.closest('.kpi-grid');
+  if (!warning && parent) {
+    warning = document.createElement('p');
+    warning.id = 'financeDuplicateWarning';
+    warning.setAttribute('role', 'status');
+    parent.after(warning);
+  }
+  if (warning) warning.textContent = summary.duplicateReceivables
+    ? `有 ${summary.duplicateReceivables} 筆應收紀錄關聯同一張工單，已暫不計入金額。請到「疑慮待辦」核對。` : '';
 }
 
 // escapeHtml(value) is imported from shared.js so finance output uses one sanitizer.
@@ -416,7 +426,7 @@ function currentMonthText() {
 
 function renderMonthClose(data) {
   if ($('financeMonthSummary')) {
-    $('financeMonthSummary').textContent = `${data.month} 月結：已收 ${money(data.receivedTotal)}，已付 ${money(data.paidTotal)}，現金淨額 ${money(data.cashNet)}，未收 ${money(data.receivableUnpaid)}，未付 ${money(data.payableUnpaid)}，溢收 ${money(data.receivedExcess)}，溢付 ${money(data.paidExcess)}`;
+    $('financeMonthSummary').textContent = `${data.month} 月結：已收 ${money(data.receivedTotal)}，已付 ${money(data.paidTotal)}，現金淨額 ${money(data.cashNet)}，未收 ${money(data.receivableUnpaid)}，未付 ${money(data.payableUnpaid)}，溢收 ${money(data.receivedExcess)}，溢付 ${money(data.paidExcess)}${data.duplicateReceivables ? `。${data.duplicateReceivables} 筆重複關聯應收待核對，暫未計入。` : ''}`;
   }
   if ($('financeMonthCloseTbody')) {
     $('financeMonthCloseTbody').innerHTML = `
@@ -433,6 +443,7 @@ function renderMonthClose(data) {
 }
 
 function exportMonthClose(data, receivables, payables) {
+  if (data.duplicateReceivables) return alert('本月有重複關聯的應收紀錄，請先在疑慮待辦核對，再匯出月結。');
   const rows = [
     ['月份', '應收', '已收', '未收', '應付', '已付', '未付', '現金淨額', '溢收', '溢付'],
     [data.month, data.receivableTotal, data.receivedTotal, data.receivableUnpaid, data.payableTotal, data.paidTotal, data.payableUnpaid, data.cashNet, data.receivedExcess, data.paidExcess],
@@ -541,14 +552,14 @@ function renderFinanceQuickActions(data) {
   const receivableWrap = $('financeReceivableActions');
   const payableWrap = $('financePayableActions');
   if (receivableWrap) {
-    const rows = data.receivables;
+    const rows = [...(data.reviewReceivables || []), ...data.receivables];
     receivableWrap.innerHTML = rows.length ? rows.map((r) => `
       <tr>
         <td>${escapeHtml(r.customer || '-')}</td>
-        <td>${escapeHtml(r.orderNumber || '-')}</td>
+        <td>${escapeHtml(r.orderNumber || '-')}${r.needsReview ? '（重複關聯，請核對）' : ''}</td>
         <td>${money(r.remain)}</td>
         <td class="table-actions">
-          <button class="btn small" type="button" data-finance-receivable-done="${escapeHtml(r.key)}">收款</button>
+          <button class="btn small" type="button" data-finance-receivable-done="${escapeHtml(r.key)}" ${r.needsReview ? 'disabled' : ''}>收款</button>
           <button class="btn small ghost" type="button" data-finance-receivable-delete="${escapeHtml(r.key)}" ${r.receivableId ? '' : 'disabled'}>刪除</button>
         </td>
       </tr>`).join('') : '<tr><td colspan="4">目前沒有待收款資料。</td></tr>';
@@ -876,7 +887,7 @@ export function bindFinanceEvents(state, renderAll) {
   reportStatus.setAttribute('role', 'status');
   $('financeReportsScreen')?.querySelector('h3')?.after(reportStatus);
   const tables = {
-    a: ['reportATbody', row => [row.customer, row.orderNumber, money(row.amount), money(row.received), money(row.remain), row.age]],
+    a: ['reportATbody', row => [row.customer, `${row.orderNumber}${row.needsReview ? '（重複關聯，請核對）' : ''}`, money(row.amount), money(row.received), money(row.remain), row.age]],
     b: ['reportBTbody', row => [row.orderNumber, row.customer, money(row.revenue), row.cost == null ? '尚未填成本' : money(row.cost), row.gross == null ? '無法計算' : money(row.gross)]],
     c: ['reportCTbody', row => [row.month, money(row.income), money(row.expense), money(row.net)]],
   };
@@ -977,7 +988,7 @@ export function bindFinanceEvents(state, renderAll) {
     } }));
   };
   bindExport('exportReportABtn', 'a', data => downloadCsv('report-A-receivables.csv', [
-    ['客戶', '工單', '應收', '已收', '未收', '帳齡(天)'], ...data.items.map(r => [r.customer, r.orderNumber, r.amount, r.received, r.remain, r.age]),
+    ['客戶', '工單', '應收', '已收', '未收', '帳齡(天)', '核對狀態'], ...data.items.map(r => [r.customer, r.orderNumber, r.amount, r.received, r.remain, r.age, r.needsReview ? '重複關聯，請核對' : '']),
   ]));
   bindExport('exportReportBBtn', 'b', data => downloadCsv('report-B-margin.csv', [
     ['工單', '客戶', '收入', '實際成本', '毛利'], ...data.items.map(r => [r.orderNumber, r.customer, r.revenue, r.cost ?? '尚未填成本', r.gross ?? '無法計算']),
@@ -1040,6 +1051,7 @@ export function bindFinanceEvents(state, renderAll) {
     if (financeConcerns?.token !== state.authToken || financeConcerns.key !== financeOverviewKey(state)) {
       throw new Error('請等候財務資料更新。');
     }
+    if (financeConcerns.data.reviewReceivables?.length) throw new Error('有重複關聯的應收紀錄，請先核對後再傳送提醒。');
     return buildFinanceLineReminder(financeConcerns.data);
   });
 
@@ -1055,7 +1067,9 @@ export function bindFinanceEvents(state, renderAll) {
       const token = state.authToken;
       const id = button?.getAttribute(`data-finance-${recordKey}-${done ? 'done' : 'delete'}`);
       if (!id || financeConcerns?.token !== token || financeConcerns.key !== financeOverviewKey(state)) return;
-      const records = financeConcerns.data[entity];
+      const records = entity === 'receivables'
+        ? [...(financeConcerns.data.reviewReceivables || []), ...financeConcerns.data.receivables]
+        : financeConcerns.data[entity];
       const row = records.find(value => (value.key || value.id) === id);
       if (!row) return;
       if (remove && !window.confirm(`確定要刪除這筆${recordKey === 'receivable' ? '應收' : '應付'}款資料嗎？`)) return;

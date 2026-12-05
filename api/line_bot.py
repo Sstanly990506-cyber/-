@@ -41,8 +41,9 @@ from api.line_order_messages import (
     _customer_order_choices,
 )
 from api import storage
+from api.finance_amounts import money_decimal
 from api.records import count_records_by_entity, load_line_reply_context, snapshot_entity
-from api.records import line_order_page, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, load_line_internal_order_codes, write_record_batch
+from api.records import line_order_page, line_customer_search, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, load_line_internal_order_codes, write_record_batch
 
 def all_records(entity, query=""):
     try:
@@ -460,10 +461,15 @@ def _quick_reply_items(access_mode=INTERNAL_ACCESS_MODE, shared=False, reply=Non
     if access_mode == CUSTOMER_ACCESS_MODE:
         labels = [(str(number)[:20], f'工單 {number}') for number in getattr(reply, 'order_numbers', [])]
         labels.extend([('未完成工單', '未完成工單'), ('已完成工單', '已完成工單'), ('已送出工單', '已送出工單')])
+        item_keyword = getattr(reply, 'item_keyword', '')
+        def page_message(page):
+            if item_keyword:
+                return f'品名查詢 {item_keyword} [{reply.status or "全部"}] 第{page}頁'
+            return f'{reply.status}工單 第{page}頁'
         if getattr(reply, 'page', 1) > 1:
-            labels.append(('上一頁', f'{reply.status}工單 第{reply.page - 1}頁'))
+            labels.append(('上一頁', page_message(reply.page - 1)))
         if getattr(reply, 'page', 1) < getattr(reply, 'pages', 1):
-            labels.append(('下一頁', f'{reply.status}工單 第{reply.page + 1}頁'))
+            labels.append(('下一頁', page_message(reply.page + 1)))
     else:
         labels = [
             ('待送工單', '有哪些要送'),
@@ -559,6 +565,18 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     if _has_any(normalized, ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')):
         return '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
     request = parse_customer_order_query(text, customer_name)
+    if request.action == 'item_page':
+        try:
+            rows = _read_customer_orders(
+                customer_name, customer_id=customer_id, item_key=request.term,
+                statuses=_CUSTOMER_ORDER_STATUSES[request.status] if request.status else None,
+                page=request.page,
+            )
+        except Exception:
+            return '工單資料讀取未完成，請稍後再試。'
+        reply = _reply_customer_item(customer_name, request.term, request.status, rows=rows,
+                                     customer_id=customer_id, page=request.page)
+        return reply or '這頁沒有符合的工單，請重新查詢品名。'
     if request.action == 'numeric_item':
         try:
             rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=request.term)
@@ -594,7 +612,8 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
     if item_keyword:
         status_filter = '' if re.search(r'了嗎|了沒|了沒有|好了沒|何時|什麼時候|進度|狀態', normalized) else status
         try:
-            rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=item_keyword)
+            rows = _read_customer_orders(customer_name, customer_id=customer_id, item_key=item_keyword,
+                                         statuses=_CUSTOMER_ORDER_STATUSES[status_filter] if status_filter else None)
         except Exception:
             return '工單資料讀取未完成，請稍後再試。'
         match = _reply_customer_item(customer_name, item_keyword, status_filter, rows=rows, customer_id=customer_id)
@@ -631,6 +650,10 @@ def _reply_order_choice(selection, number, customer, customer_id=''):
 
 
 def _read_customer_orders(customer, order_keyword='', *, customer_id='', **filters):
+    if storage.DATABASE_URL and customer_id and (filters.get('item_key') or filters.get('numeric_key')):
+        return line_customer_search(customer, customer_id=customer_id, **filters)
+    filters.pop('statuses', None)
+    filters.pop('page', None)
     if not storage.DATABASE_URL:
         filters = {}
     if customer_id:
@@ -638,7 +661,7 @@ def _read_customer_orders(customer, order_keyword='', *, customer_id='', **filte
     return load_line_customer_orders(customer, order_keyword, **filters)
 
 
-def _reply_customer_item(customer, keyword, status, rows=None, *, customer_id=''):
+def _reply_customer_item(customer, keyword, status, rows=None, *, customer_id='', page=1):
     try:
         source = _read_customer_orders(customer, customer_id=customer_id) if rows is None else rows
     except Exception:
@@ -649,10 +672,17 @@ def _reply_customer_item(customer, keyword, status, rows=None, *, customer_id=''
             and (not status or str(row.get('status') or '').strip() in _CUSTOMER_ORDER_STATUSES[status])]
     if not rows:
         return None
-    if len(rows) == 1:
-        return _format_customer_order_status(rows[0], include_item=True)
     rows.sort(key=_customer_order_created_key, reverse=True)
-    return _customer_order_choices(rows[:8], f'找到 {len(rows)} 張符合品名的工單。', more=len(rows) > 8)
+    if not (storage.DATABASE_URL and customer_id):
+        rows = rows[(page - 1) * 8:page * 8 + 1]
+    if not rows:
+        return None
+    if len(rows) == 1 and page == 1:
+        return _format_customer_order_status(rows[0], include_item=True)
+    more = len(rows) > 8
+    header = f'【品名：{keyword}】第 {page} 頁'
+    return _customer_order_choices(rows[:8], header, status=status, page=page,
+                                   pages=page + int(more), more=more, item_keyword=keyword)
 
 
 def _customer_order_created_key(row):
@@ -973,8 +1003,14 @@ def _collect_website_context(entities, keyword='', date_scope='', status=''):
             }
             continue
         try:
-            rows = all_records(entity, keyword)
-            result = {'items': rows, 'total': len(rows)}
+            if entity not in {'receivables', 'payables'} and not (keyword or date_scope or status):
+                # The model sees only a small sample for these broad questions.
+                # Fetch one bounded page while retaining the server's full count.
+                result = list_records(entity, 1, row_limit)
+                rows = list(result.get('items') or [])
+            else:
+                rows = all_records(entity, keyword)
+                result = {'items': rows, 'total': len(rows)}
         except Exception:
             context[entity] = {'error': '資料讀取未完成，無法提供統計', 'complete': False}
             continue
@@ -994,9 +1030,11 @@ def _collect_website_context(entities, keyword='', date_scope='', status=''):
             'module': _line_entity_label(entity),
             'totalMatched': len(rows) if (keyword or date_scope or status) else int(result.get('total') or len(rows)),
             'returned': len(compact_rows),
-            'truncated': len(rows) > len(compact_rows),
+            'truncated': int(result.get('total') or len(rows)) > len(compact_rows),
             'scope': '摘要資料，截斷時不可推論完整排名或跨模組總額',
-            'aggregate': {'outstanding': sum(max(0, _number(row.get('amount')) - _number(row.get('received' if entity == 'receivables' else 'paid'))) for row in rows)} if entity in {'receivables','payables'} else {},
+            'aggregate': {'outstanding': float(sum(max(money_decimal(0), money_decimal(row.get('amount'))
+                - money_decimal(row.get('received' if entity == 'receivables' else 'paid'))) for row in rows))}
+                if entity in {'receivables', 'payables'} else {},
             'records': compact_rows,
         }
     return context
@@ -1119,27 +1157,27 @@ def _reply_customers(keyword=''):
 
 def _reply_receivables(keyword=''):
     rows = _search_records('receivables', keyword, None)
-    unpaid = [row for row in rows if _number(row.get('amount')) > _number(row.get('received'))]
+    unpaid = [row for row in rows if money_decimal(row.get('amount')) > money_decimal(row.get('received'))]
     if not unpaid:
         return f'查不到應收未收資料：{keyword or "全部"}'
-    total = sum(_number(row.get('amount')) - _number(row.get('received')) for row in unpaid)
-    lines = [f'【應收未收】共 {len(unpaid)} 筆，合計 NT$ {int(total):,}']
+    total = sum(money_decimal(row.get('amount')) - money_decimal(row.get('received')) for row in unpaid)
+    lines = [f'【應收未收】共 {len(unpaid)} 筆，合計 NT$ {_format_money(total)}']
     for row in unpaid[:8]:
-        remain = _number(row.get('amount')) - _number(row.get('received'))
-        lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / 未收 NT$ {int(remain):,}')
+        remain = money_decimal(row.get('amount')) - money_decimal(row.get('received'))
+        lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / 未收 NT$ {_format_money(remain)}')
     return '\n'.join(lines)
 
 
 def _reply_payables(keyword=''):
     rows = _search_records('payables', keyword, None)
-    unpaid = [row for row in rows if _number(row.get('amount')) > _number(row.get('paid'))]
+    unpaid = [row for row in rows if money_decimal(row.get('amount')) > money_decimal(row.get('paid'))]
     if not unpaid:
         return f'查不到應付未付資料：{keyword or "全部"}'
-    total = sum(_number(row.get('amount')) - _number(row.get('paid')) for row in unpaid)
-    lines = [f'【應付未付】共 {len(unpaid)} 筆，合計 NT$ {int(total):,}']
+    total = sum(money_decimal(row.get('amount')) - money_decimal(row.get('paid')) for row in unpaid)
+    lines = [f'【應付未付】共 {len(unpaid)} 筆，合計 NT$ {_format_money(total)}']
     for row in unpaid[:8]:
-        remain = _number(row.get('amount')) - _number(row.get('paid'))
-        lines.append(f'- {row.get("vendor") or "-"} / {row.get("item") or "-"} / 未付 NT$ {int(remain):,}')
+        remain = money_decimal(row.get('amount')) - money_decimal(row.get('paid'))
+        lines.append(f'- {row.get("vendor") or "-"} / {row.get("item") or "-"} / 未付 NT$ {_format_money(remain)}')
     return '\n'.join(lines)
 
 
@@ -1160,11 +1198,11 @@ def _reply_smart_summary(keyword):
     customers = _search_records('customers', keyword, 3)
     receivables = [
         row for row in _search_records('receivables', keyword, None)
-        if _number(row.get('amount')) > _number(row.get('received'))
+        if money_decimal(row.get('amount')) > money_decimal(row.get('received'))
     ]
     payables = [
         row for row in _search_records('payables', keyword, None)
-        if _number(row.get('amount')) > _number(row.get('paid'))
+        if money_decimal(row.get('amount')) > money_decimal(row.get('paid'))
     ]
     inventory = _search_records('inventory', keyword, 3)
     if not any((orders, customers, receivables, payables, inventory)):
@@ -1182,14 +1220,14 @@ def _reply_smart_summary(keyword):
         for row in orders[:5]:
             lines.append(_format_order(row))
     if receivables:
-        total = sum(_number(row.get('amount')) - _number(row.get('received')) for row in receivables)
-        lines.append(f'應收未收：{len(receivables)} 筆 / NT$ {int(total):,}')
+        total = sum(money_decimal(row.get('amount')) - money_decimal(row.get('received')) for row in receivables)
+        lines.append(f'應收未收：{len(receivables)} 筆 / NT$ {_format_money(total)}')
         for row in receivables[:3]:
-            remain = _number(row.get('amount')) - _number(row.get('received'))
-            lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / NT$ {int(remain):,}')
+            remain = money_decimal(row.get('amount')) - money_decimal(row.get('received'))
+            lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / NT$ {_format_money(remain)}')
     if payables:
-        total = sum(_number(row.get('amount')) - _number(row.get('paid')) for row in payables)
-        lines.append(f'應付未付：{len(payables)} 筆 / NT$ {int(total):,}')
+        total = sum(money_decimal(row.get('amount')) - money_decimal(row.get('paid')) for row in payables)
+        lines.append(f'應付未付：{len(payables)} 筆 / NT$ {_format_money(total)}')
     if inventory:
         lines.append('庫存：' + '、'.join(str(row.get('material') or row.get('name') or '-') for row in inventory))
     lines.append('想縮小範圍可以問：工單、客戶、應收、應付、庫存。')
@@ -1215,8 +1253,8 @@ def _reply_global_search(keyword):
 def _format_order(row):
     customer = row.get('billingCustomer') or row.get('upstream') or row.get('downstream') or '-'
     date = row.get('orderDate') or row.get('deliveryDate') or '-'
-    price = _number(row.get('totalPrice'))
-    price_text = f' / NT$ {int(price):,}' if price else ''
+    price = money_decimal(row.get('totalPrice'))
+    price_text = f' / NT$ {_format_money(price)}' if price else ''
     return f'- {row.get("orderNumber") or "-"} / {date} / {customer} / {row.get("status") or "未完成"}{price_text}'
 
 
@@ -1352,14 +1390,14 @@ def _date_scope_label(date_scope):
 
 def _is_delivery_order(row):
     status = str((row or {}).get('status') or '').strip()
-    if status in {DONE_STATUS, '已送出', '已出貨', '完成', '送出'}:
+    if status in {DONE_STATUS, '已送出', '已出貨', '完成', '送出', '已取消', '取消'}:
         return False
     return bool((row or {}).get('orderNumber') or (row or {}).get('downstream') or (row or {}).get('address'))
 
 
 def _is_pending_order(row):
     status = str((row or {}).get('status') or '').strip()
-    return status not in {DONE_STATUS, '完成', '已送出', '已出貨', '送出'}
+    return status not in {DONE_STATUS, '完成', '已送出', '已出貨', '送出', '已取消', '取消'}
 
 
 def _is_order_question(normalized, order_keyword=''):
@@ -1486,30 +1524,30 @@ def _build_system_reminder():
     orders = all_records('orders')
     receivables = all_records('receivables')
     payables = all_records('payables')
-    pending = [row for row in orders if row.get('status') != DONE_STATUS]
+    pending = [row for row in orders if _is_pending_order(row)]
     unpaid_receivables = [
         row for row in receivables
-        if _number(row.get('amount')) > _number(row.get('received'))
+        if money_decimal(row.get('amount')) > money_decimal(row.get('received'))
     ]
     unpaid_payables = [
         row for row in payables
-        if _number(row.get('amount')) > _number(row.get('paid'))
+        if money_decimal(row.get('amount')) > money_decimal(row.get('paid'))
     ]
-    lines = ['【三青系統提醒】', f'時間：{time.strftime("%Y-%m-%d %H:%M:%S")}', '']
+    lines = ['【三青系統提醒】', f'時間：{datetime.now(TAIPEI_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")}', '']
     lines.append(f'未完成工單：{len(pending)} 筆')
     for row in pending[:5]:
         lines.append(_format_order(row))
     lines.append('')
     lines.append(f'應收未收：{len(unpaid_receivables)} 筆')
     for row in unpaid_receivables[:5]:
-        remain = _number(row.get('amount')) - _number(row.get('received'))
-        lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / 未收 NT$ {int(remain):,}')
+        remain = money_decimal(row.get('amount')) - money_decimal(row.get('received'))
+        lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / 未收 NT$ {_format_money(remain)}')
     lines.append('')
     lines.append(f'應付未付：{len(unpaid_payables)} 筆')
     for row in unpaid_payables[:5]:
-        remain = _number(row.get('amount')) - _number(row.get('paid'))
-        lines.append(f'- {row.get("vendor") or "-"} / {row.get("item") or "-"} / 未付 NT$ {int(remain):,}')
-    if len(lines) <= 7:
+        remain = money_decimal(row.get('amount')) - money_decimal(row.get('paid'))
+        lines.append(f'- {row.get("vendor") or "-"} / {row.get("item") or "-"} / 未付 NT$ {_format_money(remain)}')
+    if not pending and not unpaid_receivables and not unpaid_payables:
         lines.append('目前沒有明顯待處理事項。')
     return '\n'.join(lines)
 
@@ -1529,6 +1567,11 @@ def _safe_counts():
         except Exception:
             counts[entity] = 0
     return counts
+
+
+def _format_money(value):
+    text = format(money_decimal(value), ',f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
 
 
 def _number(value):

@@ -14,13 +14,33 @@ function networkErrorMessage(error) {
   return message;
 }
 
-export async function requestOrderRecognition(state, image, onProgress = () => {}, signal, customerHint = '') {
+const resumeKey = 'sanqing:recognition-job';
+
+export function getPendingRecognition(state) {
+  try {
+    const job = JSON.parse(sessionStorage.getItem(resumeKey) || 'null');
+    if (job?.accountId !== String(state.accountId || '') || !job.recognitionId || Date.now() - job.startedAt > 24 * 60 * 60 * 1000) return null;
+    return job;
+  } catch { return null; }
+}
+
+function rememberRecognition(state, recognitionId) {
+  try { sessionStorage.setItem(resumeKey, JSON.stringify({ accountId: String(state.accountId || ''), recognitionId, startedAt: Date.now() })); } catch {}
+}
+
+export function clearRecognition(state, recognitionId) {
+  try {
+    if (getPendingRecognition(state)?.recognitionId === recognitionId) sessionStorage.removeItem(resumeKey);
+  } catch {}
+}
+
+export async function requestOrderRecognition(state, image, onProgress = () => {}, signal, customerHint = '', resume = null) {
   const token = state.authToken;
   const deadline = Date.now() + 120000;
   const checkCurrent = () => {
     signal?.throwIfAborted();
     if (token !== state.authToken) throw new DOMException('辨識已取消', 'AbortError');
-    if (Date.now() >= deadline) throw new Error('AI 辨識逾時，請稍後重新上傳。');
+    if (Date.now() >= deadline) throw new Error('AI 辨識逾時，可稍後按「繼續辨識」查詢。');
   };
   const request = async (url, options) => {
     checkCurrent();
@@ -29,9 +49,9 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
     checkCurrent();
     return data;
   };
-  let started;
+  let started = resume;
   try {
-    started = await request('/api/orders/recognize', {
+    if (!started) started = await request('/api/orders/recognize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.authToken || ''}` },
       body: JSON.stringify({ image, glossOptions: state.glossOptions, precision: true, customerHint }),
@@ -45,6 +65,7 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
   const recognitionId = String(job.recognitionId || '');
   if (!job.pending || !recognitionId) throw new Error('伺服器沒有建立 AI 辨識工作，請重新嘗試。');
 
+  rememberRecognition(state, recognitionId);
   let networkFailures = 0;
   for (let attempt = 0; attempt < MAX_POLLS; attempt += 1) {
     onProgress(`AI 正在辨識工單，已等待 ${attempt * 2} 秒…`);
@@ -60,7 +81,7 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
       checkCurrent();
       if (!['TypeError', 'TimeoutError'].includes(error.name)) throw error;
       networkFailures += 1;
-      if (networkFailures >= MAX_NETWORK_FAILURES) throw new Error(`${networkErrorMessage(error)} AI 工作仍可稍後重新上傳。`);
+      if (networkFailures >= MAX_NETWORK_FAILURES) throw new Error(`${networkErrorMessage(error)} 可稍後按「繼續辨識」查詢。`);
       onProgress(`手機網路短暫中斷，正在重新連線（${networkFailures}/${MAX_NETWORK_FAILURES}）…`);
       continue;
     }
@@ -69,5 +90,5 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
     if (data.order) return data.order;
     throw new Error('AI 已結束，但沒有可用的工單資料。');
   }
-  throw new Error('AI 辨識超過 2 分鐘仍未完成，請稍後重新上傳。');
+  throw new Error('AI 辨識超過 2 分鐘仍未完成，可稍後按「繼續辨識」查詢。');
 }

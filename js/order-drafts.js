@@ -65,12 +65,25 @@ export function createOrderDraftVault(state) {
     const identity = token();
     if (!identity.id || !identity.token) { status.textContent = '登入後可使用本裝置的加密草稿。'; render(); return false; }
     status.textContent = '正在準備加密草稿…';
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
     try {
-      const response = await fetch('/api/orders/draft-key', { headers: { Authorization: `Bearer ${identity.token}` }, cache: 'no-store', signal: controller.signal });
-      if (!response.ok) throw new Error('key unavailable');
-      const data = await response.json();
+      let data;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch('/api/orders/draft-key', {
+            headers: { Authorization: `Bearer ${identity.token}` }, cache: 'no-store', signal: controller.signal,
+          });
+          if (!response.ok) throw new Error('key unavailable');
+          data = await response.json();
+          break;
+        } catch (error) {
+          if (attempt || !isCurrent(identity.id, epoch)) throw error;
+          status.textContent = '連線較慢，正在重試準備草稿…';
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
       if (String(data.ownerId) !== identity.id) throw new Error('wrong account');
       const cryptoKey = await crypto.subtle.importKey('raw', unb64(data.key), 'AES-GCM', false, ['encrypt', 'decrypt']);
       const digest = await crypto.subtle.digest('SHA-256', encoder.encode(identity.id));
@@ -82,7 +95,7 @@ export function createOrderDraftVault(state) {
     } catch {
       if (isCurrent(identity.id, epoch)) status.textContent = '此裝置暫時無法保護草稿，仍可正常儲存工單；請勿關閉正在編輯的畫面。';
       return false;
-    } finally { clearTimeout(timeout); }
+    }
   }
   async function encrypt(slot, value, slotKey, slotOwner) {
     const iv = crypto.getRandomValues(new Uint8Array(12));

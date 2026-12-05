@@ -19,12 +19,12 @@ import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203
 import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
 import { loadEntityPage, saveOrderConfirmed, moveOrder, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
-import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
+import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch, coatingTypeCode } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
 import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261203-code-improvements-4';
 import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-4';
-import { requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-4';
+import { clearRecognition, getPendingRecognition, requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-4';
 import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-4';
 import { preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
@@ -142,7 +142,6 @@ function moveOrderByStep(state, orderId, direction) {
 
 function findSmartPriceSuggestion(state, editingId = '') {
   const billingCustomer = $('billingCustomerInput')?.value.trim() || '';
-  const downstream = $('downstreamInput').value.trim();
   const glossType = $('glossType').value || '';
   const sheetCount = Number($('sheetCount').value || 0);
   const unit = $('sizeUnit').value || 'mm';
@@ -159,13 +158,21 @@ function findSmartPriceSuggestion(state, editingId = '') {
   });
   if (formulaQuote) return { ...formulaQuote, estimated: formulaQuote.finalPrice };
 
+  // An estimate from history is only meaningful for a known customer,
+  // coating and similar dimensions in the loaded work orders.
+  if (!billingCustomer || !glossType || !area || sheetCount <= 0) return null;
+  const length = toTaiInch($('sizeLength').value, unit);
+  const width = toTaiInch($('sizeWidth').value, unit);
   const candidates = state.orders.filter((o) => {
     if (editingId && o.id === editingId) return false;
     if (Number(o.totalPrice || 0) <= 0 || Number(o.sheetCount || 0) <= 0) return false;
-    if (glossType && o.glossType !== glossType) return false;
-    if (billingCustomer && (o.billingCustomer || '') !== billingCustomer) return false;
-    if (!billingCustomer && downstream && o.downstream !== downstream) return false;
-    return true;
+    if (o.glossType !== glossType || (o.billingCustomer || '').trim() !== billingCustomer) return false;
+    const previousLength = toTaiInch(o.sizeLength, o.sizeUnit || 'tai-inch');
+    const previousWidth = toTaiInch(o.sizeWidth, o.sizeUnit || 'tai-inch');
+    const matches = (a, b) => Math.abs(a - b) <= 0.15;
+    return previousLength > 0 && previousWidth > 0 &&
+      ((matches(length, previousLength) && matches(width, previousWidth)) ||
+       (matches(length, previousWidth) && matches(width, previousLength)));
   });
 
   if (!candidates.length) return null;
@@ -198,8 +205,16 @@ function updateOrderSmartHint(state) {
   const hint = $('orderSmartHint');
   if (!hint) return;
   const suggestion = findSmartPriceSuggestion(state, $('orderId').value);
+  if (!suggestion || !suggestion.estimated || suggestion.source === 'history') {
+    if (lastAutoPrice && Number($('totalPrice').value) === lastAutoPrice) {
+      $('totalPrice').value = '';
+      lastAutoPrice = 0;
+    }
+  }
   if (!suggestion || !suggestion.estimated) {
-    hint.textContent = '';
+    const glossType = $('glossType').value;
+    hint.textContent = glossType && !coatingTypeCode(glossType)
+      ? '沒有符合客戶、上光種類和尺寸的已載入歷史工單，請人工核價。' : '';
     return;
   }
   if (suggestion.source !== 'history') {
@@ -211,11 +226,10 @@ function updateOrderSmartHint(state) {
     ].filter(Boolean).join('、');
     hint.textContent = `公式報價：${tierLabel}，${source}，計算價 NT$ ${suggestion.calculatedPrice.toLocaleString()}，最終報價 NT$ ${suggestion.finalPrice.toLocaleString()}${adjustments ? `（${adjustments}）` : ''}。`;
   } else {
-    const basis = $('billingCustomerInput')?.value.trim() ? '同一個客人' : '相近工單';
-    hint.textContent = `智能估價：使用 ${suggestion.candidates} 筆${basis}相近尺寸紀錄，預估總價約 NT$ ${suggestion.estimated.toLocaleString()}，平均每張 ${suggestion.avgPerSheet.toLocaleString()}。`;
+    hint.textContent = `歷史估價：根據目前載入的 ${suggestion.candidates} 筆同客戶、同上光及相近尺寸工單，預估總價約 NT$ ${suggestion.estimated.toLocaleString()}。請人工核價並輸入總價。`;
   }
   const currentPrice = Number($('totalPrice').value || 0);
-  if (!$('orderForm').dataset.reviewedFields && (!currentPrice || currentPrice === lastAutoPrice)) {
+  if (suggestion.source !== 'history' && !$('orderId').value && !$('orderForm').dataset.reviewedFields && (!currentPrice || currentPrice === lastAutoPrice)) {
     $('totalPrice').value = String(suggestion.estimated);
     lastAutoPrice = suggestion.estimated;
   }
@@ -534,27 +548,40 @@ async function reportAiCorrection(state) {
 
 let recognitionController;
 
-async function recognizeOrderFromImage(state) {
+function updateRecognitionResume(state) {
+  $('resumeRecognitionBtn')?.classList.toggle('hidden', !getPendingRecognition(state));
+}
+
+async function recognizeOrderFromImage(state, resume = false) {
+  const job = resume ? getPendingRecognition(state) : null;
   const file = $('aiOrderImage')?.files?.[0];
-  if (!file) return alert('請先拍照或選擇工單圖片。');
+  if (resume && !job) { updateRecognitionResume(state); return alert('找不到可繼續的辨識工作，請重新選擇照片。'); }
+  if (!resume && !file) return alert('請先拍照或選擇工單圖片。');
   const button = $('recognizeOrderBtn');
   const status = $('aiOrderStatus');
   const startedAt = performance.now();
   recognitionController?.abort();
   const controller = recognitionController = new AbortController();
   const generation = orderFormGeneration;
+  const fingerprint = orderFormFingerprint();
   const customerHint = $('billingCustomerInput')?.value.trim();
   button.disabled = true;
   status.textContent = '正在提升文字對比並分區辨識，通常需要 15 至 40 秒…';
   clearAiRecognitionReview();
   try {
-    const image = await prepareOrderImage(file);
+    const image = resume ? null : await prepareOrderImage(file);
     controller.signal.throwIfAborted();
     const order = await requestOrderRecognition(state, image, (message) => {
       if (generation === orderFormGeneration) status.textContent = message;
-    }, controller.signal, customerHint);
+    }, controller.signal, customerHint, job ? { pending: true, recognitionId: job.recognitionId } : null);
     if (generation !== orderFormGeneration) return;
+    if (orderFormFingerprint() !== fingerprint) {
+      status.textContent = '表單在辨識期間已修改，請重新辨識並核對，避免覆蓋輸入。';
+      return;
+    }
+    const pendingJob = getPendingRecognition(state);
     const addressFilledLocally = applyRecognizedOrder(state, order || {});
+    if (pendingJob) clearRecognition(state, pendingJob.recognitionId);
     const addressFilledFromCustomer = order?.addressSource === 'customer-system' || addressFilledLocally;
     const confidence = Math.round(Number(order?.confidence || 0) * 100);
     const elapsedSeconds = ((performance.now() - startedAt) / 1000).toFixed(1);
@@ -567,6 +594,7 @@ async function recognizeOrderFromImage(state) {
     alert(`AI 識別工單失敗：${err.message}`);
   } finally {
     button.disabled = false;
+    updateRecognitionResume(state);
   }
 }
 
@@ -582,6 +610,9 @@ export function bindOrderEvents(state, saveState, renderAll) {
   });
   window.addEventListener('app:auth-changed', () => recognitionController?.abort());
   $('recognizeOrderBtn')?.addEventListener('click', () => recognizeOrderFromImage(state));
+  $('resumeRecognitionBtn')?.addEventListener('click', () => recognizeOrderFromImage(state, true));
+  window.addEventListener('app:auth-changed', () => updateRecognitionResume(state));
+  updateRecognitionResume(state);
   $('reportAiCorrectionBtn')?.addEventListener('click', () => reportAiCorrection(state));
   $('aiRecognitionReview')?.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-ai-candidate-field]');

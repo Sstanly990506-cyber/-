@@ -31,6 +31,22 @@ class AuditFixTests(unittest.TestCase):
     def save(self, row):
         return service.upsert_entity_payload('fixture','orders',row['id'],row)
 
+    def test_reject_invalid_order_numbers_and_preserve_unchanged_legacy_values(self):
+        for field in ('sheetCount', 'sizeLength', 'sizeWidth', 'totalPrice', 'unitPrice'):
+            for bad in (-1, 'NaN', 'Infinity', True, '不詳'):
+                with self.subTest(field=field, bad=bad):
+                    order = self.order(record_id='new-' + field, number='WO-' + field, status='未完成', **{field: bad})
+                    with self.assertRaises(service.ApiError) as error:
+                        self.save(order)
+                    self.assertEqual(error.exception.status, 400)
+                    self.assertIsNone(records.get_record('orders', order['id']))
+        legacy = self.order(record_id='old', number='OLD', status='未完成', sizeLength='待確認')
+        records.upsert_record('orders', 'old', legacy)
+        self.save({**records.get_record('orders', 'old'), 'itemName': '新版'})
+        self.assertEqual(records.get_record('orders', 'old')['sizeLength'], '待確認')
+        with self.assertRaises(service.ApiError):
+            self.save({**records.get_record('orders', 'old'), 'sizeLength': -1})
+
     def test_stale_snapshot_cannot_overwrite_price_or_receivable(self):
         self.save(self.order())
         first = records.get_record('orders','o1')

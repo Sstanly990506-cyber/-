@@ -15,10 +15,11 @@ def _build_customer_help_text(customer_name):
 
 
 class CustomerOrderReply(str):
-    def __new__(cls, text, order_numbers=(), status='未完成', page=1, pages=1, order_ids=()):
+    def __new__(cls, text, order_numbers=(), status='未完成', page=1, pages=1, order_ids=(), item_keyword=''):
         result = super().__new__(cls, text)
         result.order_numbers, result.status, result.page, result.pages = tuple(order_numbers), status, page, pages
         result.order_ids = tuple(order_ids)
+        result.item_keyword = item_keyword
         return result
 
 
@@ -29,14 +30,15 @@ def _format_customer_order_status(row, include_item=False):
     return f'您好，工單 {title} 目前狀態是「{row.get("status") or "尚未填寫"}」。'
 
 
-def _customer_order_choices(shown, header, status='未完成', page=1, pages=1, more=False):
+def _customer_order_choices(shown, header, status='未完成', page=1, pages=1, more=False, item_keyword=''):
     lines = [header]
     lines.extend(f'{index}. {_format_customer_order(row)}' for index, row in enumerate(shown, 1))
     if more:
-        lines.append('先顯示最新 8 張，可輸入更完整的品名縮小範圍。')
+        lines.append('可按下一頁，或輸入更完整的品名縮小範圍。' if item_keyword
+                     else '先顯示最新 8 張，可輸入更完整的品名縮小範圍。')
     lines.append('可點工單編號，或引用這則訊息回「第二張」。')
     return CustomerOrderReply('\n'.join(lines), (row['orderNumber'] for row in shown if row.get('orderNumber')),
-                              status, page, pages, (row.get('id') for row in shown))
+                              status, page, pages, (row.get('id') for row in shown), item_keyword)
 
 
 def _format_customer_order(row):

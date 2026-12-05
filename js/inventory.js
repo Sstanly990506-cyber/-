@@ -74,6 +74,85 @@ export function renderInventory(state) {
   }).join('');
 }
 
+const inventoryFields = [
+  ['category', '分類'], ['stock', '庫存'], ['unit', '單位'],
+  ['safetyStock', '安全庫存'], ['note', '備註'],
+];
+
+function prepareInventoryPreview(rows, existing) {
+  const byName = new Map();
+  for (const item of existing) {
+    const name = String(item.material || item.name || '').trim();
+    const matches = byName.get(name) || [];
+    matches.push(item);
+    byName.set(name, matches);
+  }
+  return rows.map(row => {
+    const matches = byName.get(row.material) || [];
+    if (matches.length > 1) throw new Error(`庫存品項「${row.material}」已有重複資料，請先核對清單。`);
+    const previous = matches[0];
+    const changes = inventoryFields.flatMap(([field, label]) => {
+      const before = String(previous?.[field] ?? (field === 'unit' ? 'kg' : ''));
+      const after = String(row[field] ?? '');
+      if (previous && before === after) return [];
+      return [`${label}：${previous ? before || '（空白）' : '（新增）'} → ${after || '（空白）'}`];
+    });
+    return { row, previous, changes };
+  });
+}
+
+function confirmInventoryPreview(preview, current) {
+  return new Promise(resolve => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'order-actions-dialog';
+    dialog.setAttribute('aria-label', '庫存匯入預覽');
+    dialog.style.width = 'min(800px, calc(100% - 32px))';
+    dialog.style.maxWidth = '90vw';
+    dialog.style.maxHeight = '80vh';
+    dialog.style.overflow = 'auto';
+    const heading = document.createElement('h2');
+    heading.textContent = '庫存匯入預覽';
+    const summary = document.createElement('p');
+    const added = preview.filter(item => !item.previous).length;
+    const modified = preview.filter(item => item.previous && item.changes.length).length;
+    summary.textContent = `共 ${preview.length} 筆，新增 ${added} 筆，修改 ${modified} 筆，無欄位變更 ${preview.length - added - modified} 筆。`;
+    const list = document.createElement('ul');
+    for (const item of preview) {
+      const entry = document.createElement('li');
+      const title = document.createElement('strong');
+      title.textContent = `${item.previous ? (item.changes.length ? '修改' : '無變更') : '新增'}：${item.row.material}`;
+      entry.append(title);
+      if (item.changes.length) {
+        const details = document.createElement('ul');
+        for (const change of item.changes) {
+          const line = document.createElement('li');
+          line.textContent = change;
+          details.append(line);
+        }
+        entry.append(details);
+      }
+      list.append(entry);
+    }
+    const accept = document.createElement('button');
+    accept.type = 'button'; accept.className = 'btn primary'; accept.textContent = '確認匯入';
+    const cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.className = 'btn'; cancel.textContent = '取消';
+    accept.addEventListener('click', () => dialog.close('confirm'));
+    cancel.addEventListener('click', () => dialog.close());
+    const onAuth = () => { if (!current()) dialog.close(); };
+    window.addEventListener('app:auth-changed', onAuth);
+    dialog.addEventListener('close', () => {
+      window.removeEventListener('app:auth-changed', onAuth);
+      const confirmed = dialog.returnValue === 'confirm' && current();
+      dialog.remove();
+      resolve(confirmed);
+    }, { once: true });
+    dialog.append(heading, summary, list, accept, cancel);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 export function bindInventoryEvents(state, saveRecord, reloadInventory) {
   const status = $('inventoryOperationStatus');
   const form = $('inventoryForm');
@@ -171,16 +250,20 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
         const rows = parseInventoryCsv(await file.text());
         if (!current()) return;
         if (!rows.length) throw new Error('檔案沒有庫存資料。');
-        const preview = rows.slice(0, 5).map(row => `${row.material}：${row.stock} ${row.unit}`).join('\n');
-        if (!window.confirm(`準備匯入 ${rows.length} 個品項，系統會搜尋所有頁面的同名品項。
-${preview}`)) {
-          status.textContent = '已取消匯入。';
+        const { items } = await request('/api/inventory/export?snapshot=1', token);
+        if (!current()) return;
+        const preview = prepareInventoryPreview(rows, items);
+        if (!await confirmInventoryPreview(preview, current)) {
+          if (current()) status.textContent = '已取消匯入。';
           return;
         }
-        if (new Blob([JSON.stringify({ items: rows })]).size > 4_490_000) {
+        const confirmedRows = preview.map(({ row, previous }) => ({
+          ...row, _previewId: previous?.id || '', _previewVersion: Number(previous?._updatedAt || 0),
+        }));
+        if (new Blob([JSON.stringify({ items: confirmedRows })]).size > 4_490_000) {
           throw new Error('庫存檔案超過網站的上傳上限，請分成較小的檔案。');
         }
-        const data = await request('/api/inventory/import', token, rows);
+        const data = await request('/api/inventory/import', token, confirmedRows);
         if (!current()) return;
         status.textContent = `已匯入 ${data.imported} 筆庫存。`;
         try { await reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || ''); }
