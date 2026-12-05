@@ -1,4 +1,4 @@
-import { calculateOrderQuote, coatingTypeCode } from './pricing.js?v=20261203-code-improvements-4';
+import { calculateOrderQuote, coatingTypeCode, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 import { $ } from './shared.js?v=20261203-code-improvements-4';
 import { saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-4';
 import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
@@ -145,15 +145,24 @@ export function bindOrderPersistence(state, {
 
     const oldCoating = coatingTypeCode(existing?.glossType) || String(existing?.glossType || '').trim();
     const newCoating = coatingTypeCode(payload.glossType) || String(payload.glossType || '').trim();
-    if (existing && oldCoating !== newCoating) {
-      const quote = calculateOrderQuote(state, payload);
+    const quote = calculateOrderQuote(state, payload);
+    const oldCustomer = String(existing?.billingCustomer || existing?.upstream || '').trim();
+    const newCustomer = String(payload.billingCustomer || payload.upstream || '').trim();
+    const sameDimensions = existing && ['sizeLength', 'sizeWidth'].every(field =>
+      Math.abs(toTaiInch(existing[field], existing.sizeUnit || 'tai-inch') -
+        toTaiInch(payload[field], payload.sizeUnit || 'tai-inch')) < 0.000001);
+    const pricingChanged = existing && (oldCoating !== newCoating || oldCustomer !== newCustomer ||
+      (existing.machineType || 'BIG') !== payload.machineType || !sameDimensions ||
+      (quote && existing.unitPrice != null && Number(existing.unitPrice) !== quote.unitPrice));
+    if (pricingChanged) {
       const unit = quote?.pricingMode === 'sheet' ? '元／張' : '元／令';
-      if (quote && window.confirm(`上光種類已更改。建議單價為 ${quote.unitPrice} ${unit}，總價 ${quote.finalPrice} 元。按確定採用建議單價及總價，按取消保留目前資料。`)) {
+      if (quote && window.confirm(`報價條件已變更。建議單價為 ${quote.unitPrice} ${unit}，總價 ${quote.finalPrice} 元。按確定採用建議報價，按取消核對原價。`)) {
         payload.unitPrice = quote.unitPrice;
         payload.pricingMode = quote.pricingMode;
         payload.totalPrice = quote.finalPrice;
       } else {
-        const oldUnit = existing.pricingMode === 'sheet' ? '元／張' : '元／令';
+        const oldUnit = existing.pricingMode === 'sheet' ? '元／張'
+          : existing.pricingMode === 'ream' ? '元／令' : '（單位未記錄）';
         const compatible = !existing.pricingMode || existing.pricingMode === payload.pricingMode;
         if (!compatible) {
           alert('計價單位已變更，請先確認尺寸及上光種類以取得新單價。');

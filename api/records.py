@@ -140,7 +140,7 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
     }
     if reports:
         fields['orders'] += ('billingCustomerId', 'billingCustomer', 'upstream', 'downstream', 'actualCost')
-        fields['receivables'] += ('customer',)
+        fields['receivables'] += ('customer', 'customerId')
         fields['payables'] += ('vendor', 'item')
     if not storage.DATABASE_URL:
         with RECORDS_LOCK:
@@ -843,6 +843,47 @@ def load_line_customer_orders(customer, order_number='', *, item_key='', numeric
     return [row for row in rows
             if line_customer_matches(row, customer, customer_id)
             and (not order_key or ''.join(str(row.get('orderNumber') or '').split()).casefold() == order_key)]
+
+
+def line_customer_search(customer, *, customer_id, item_key='', numeric_key='', statuses=None, page=1):
+    """Return up to nine matches for one page within a customer-ID-bound scope.
+
+    The ninth row lets the caller tell the customer that additional matches
+    exist without transferring every matching order to the application server.
+    Legacy name-only bindings continue to use the existing matching path.
+    """
+    if not storage.DATABASE_URL or not str(customer or '').strip() or not customer_id:
+        raise ValueError('LINE search requires a database and a bound customer ID')
+    if bool(item_key) == bool(numeric_key):
+        raise ValueError('LINE search requires one item or numeric keyword')
+    if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= 100000:
+        raise ValueError('LINE search page is invalid')
+    ensure_record_storage()
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        scope, value = _line_customer_filter(customer, customer_id)
+        name = "lower(regexp_replace(normalize(coalesce(data_json->>'itemName', ''), NFKC), '[[:space:]]+', '', 'g'))"
+        number = "lower(regexp_replace(normalize(coalesce(data_json->>'orderNumber', ''), NFKC), '[[:space:]]+', '', 'g'))"
+        if item_key:
+            keyword_clause = f'strpos({name}, %s) > 0'
+            params = [value, item_key]
+        else:
+            keyword_clause = f'({number} = %s OR {name} = %s)'
+            params = [value, numeric_key, numeric_key]
+        status_clause = ''
+        if statuses is not None:
+            status_clause = " AND btrim(coalesce(data_json->>'status', '')) = ANY(%s)"
+            params.append(sorted(statuses))
+        cur.execute(f'''SELECT record_id AS id, data_json->>'billingCustomer' AS "billingCustomer",
+                   data_json->>'billingCustomerId' AS "billingCustomerId",
+                   data_json->>'orderNumber' AS "orderNumber", data_json->>'itemName' AS "itemName",
+                   data_json->>'status' AS status, data_json->>'createdAt' AS "createdAt"
+            FROM app_records WHERE entity='orders' AND NOT deleted
+              AND {scope} AND {keyword_clause} {status_clause}
+            ORDER BY app_order_created_time(data_json->>'createdAt') DESC NULLS LAST,
+                     data_json->>'orderNumber' COLLATE "C" DESC, record_id
+            LIMIT 9 OFFSET %s''', [*params, (page - 1) * 8])
+        rows = cur.fetchall()
+    return [row for row in rows if line_customer_matches(row, customer, customer_id)]
 
 
 def line_order_page(customer, statuses, page, size, *, customer_id=''):

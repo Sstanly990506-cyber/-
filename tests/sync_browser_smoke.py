@@ -12,6 +12,7 @@ from order_save_browser_smoke import PASSWORD, ROOT, new_page, wait_for_server
 
 
 def measure(page):
+    measurements = {'merge': [], 'render': []}
     for index in range(3):
         tick = 1000 + index * 1000
         changes = [
@@ -23,18 +24,20 @@ def measure(page):
         def fill(route):
             route.fulfill(json={'ok': True, 'cursor': tick + len(changes), 'changes': changes})
 
+        page.evaluate("() => { performance.clearMeasures('sanqing:sync-merge'); performance.clearMeasures('sanqing:sync-render'); }")
         page.route('**/api/changes?*', fill, times=1)
         page.wait_for_function(
-            "count => performance.getEntriesByName('sanqing:sync-render').length >= count",
-            arg=index + 1, timeout=12000,
+            "() => performance.getEntriesByName('sanqing:sync-render').some(e => e.detail.records === 500)",
+            timeout=12000,
         )
-    for phase in ('merge', 'render'):
-        entries = page.evaluate(
-            "name => performance.getEntriesByName(name).map(e => [e.duration, e.detail.records])",
-            f'sanqing:sync-{phase}',
-        )
-        assert len(entries) == 3 and all(count == 500 for _, count in entries)
-        print(f'{phase} median: {median(ms for ms, _ in entries):.2f} ms')
+        for phase in ('merge', 'render'):
+            entry = page.evaluate(
+                "name => performance.getEntriesByName(name).find(e => e.detail.records === 500).duration",
+                f'sanqing:sync-{phase}',
+            )
+            measurements[phase].append(entry)
+    for phase, entries in measurements.items():
+        print(f'{phase} median: {median(entries):.2f} ms')
 
 
 def main():

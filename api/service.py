@@ -106,6 +106,14 @@ def capacity_payload(token):
         failure = unexpected_error_response()
         counts={entity:0 for entity in entities};errors['counts']=f"{failure['error']}（{failure['reference']}）"
     total=sum(counts.values())
+    database_bytes = None
+    if get_storage_mode() == 'postgresql':
+        try:
+            with storage.get_read_connection() as conn, conn.cursor() as cur:
+                cur.execute('SELECT pg_database_size(current_database()) AS bytes')
+                database_bytes = int(cur.fetchone()['bytes'])
+        except Exception:
+            database_bytes = None
     warnings=[]
     if get_storage_mode()!='postgresql':warnings.append('目前不是 PostgreSQL，正式多人使用建議改用 PostgreSQL。')
     if counts.get('orders',0)>=100000:warnings.append('工單已超過 100,000 筆，建議加強搜尋索引與封存舊工單。')
@@ -116,7 +124,7 @@ def capacity_payload(token):
     status='ok'
     if warnings:status='watch'
     if errors:status='error'
-    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'timingsMs':timings,'sourceTimingsMs':source_timings,'warnings':warnings,'errors':errors}
+    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'databaseBytes':database_bytes,'timingsMs':timings,'sourceTimingsMs':source_timings,'warnings':warnings,'errors':errors}
 def bootstrap_payload(token):
     return build_bootstrap_payload(require_account(token))
 
@@ -275,6 +283,13 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         payload={key:value for key,value in payload.items() if key not in {'_updatedAt','_expectedVersion'}}
         guards={(entity,record_id):int((previous or {}).get('_updatedAt') or 0)}
         if entity != 'orders':
+            if entity == 'receivables':
+                name = str(payload.get('customer') or '').strip()
+                matched = customer_ids_by_name([name], include_inactive=True).get(name.lower()) if name else None
+                if matched:
+                    payload['customerId'] = matched
+                else:
+                    payload.pop('customerId', None)
             result=write_record_batch([(entity,record_id,payload)],expected_versions=guards, **({'unique_inventory':True} if entity == 'inventory' else {}))
             return {**result,'id':record_id}
         writes, linked_deletes, guards = prepare_order_write(account, record_id, payload, previous)
@@ -328,6 +343,15 @@ def inventory_import_payload(token, payload):
         if len(matches) > 1:
             raise ApiError(f'庫存品項「{name}」已有重複資料，請先核對清單。', 409, conflict=True)
         previous = matches[0] if matches else {}
+        if '_previewId' in row or '_previewVersion' in row:
+            expected_id = row.get('_previewId')
+            expected_version = row.get('_previewVersion')
+            if (not isinstance(expected_id, str) or type(expected_version) is not int
+                    or expected_version < 0):
+                raise ApiError(f'第 {index} 列預覽資料無效，請重新預覽。', 400)
+            if (expected_id != str(previous.get('id') or '')
+                    or expected_version != int(previous.get('_updatedAt') or 0)):
+                raise ApiError(f'庫存品項「{name}」已更新，整份匯入未寫入，請重新預覽。', 409, conflict=True)
         record_id = previous.get('id') or str(uuid.uuid4())
         guards[('inventory', record_id)] = int(previous.get('_updatedAt') or 0)
         values = {field: str(row.get(field) or '').strip() for field in ('unit', 'category', 'note')}

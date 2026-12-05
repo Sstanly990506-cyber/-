@@ -1,5 +1,6 @@
 """Prepare versioned order, audit and receivable writes for one transaction."""
 import uuid
+import math
 from datetime import datetime, timezone
 
 from api import storage
@@ -15,6 +16,19 @@ def _amount(value):
 
 def prepare_order_write(account, record_id, order, previous, receivables=None, orders=None):
     previous = previous or {}
+    fields = {'sheetCount': '數量', 'sizeLength': '長度', 'sizeWidth': '寬度',
+              'totalPrice': '總價', 'unitPrice': '單價', 'actualCost': '實際成本'}
+    for field, label in fields.items():
+        value = order.get(field)
+        if value is None or value == '':
+            continue
+        try:
+            valid = not isinstance(value, bool) and math.isfinite(float(value)) and float(value) >= 0
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+        # Preserve pre-existing legacy data while allowing other fields to be edited.
+        if not valid and (field not in previous or type(value) is not type(previous[field]) or value != previous[field]):
+            raise ApiError(f'{label}必須是有效的非負數字。', 400)
     names = {
         'billingCustomerId': (order.get('billingCustomer') or order.get('upstream'), previous.get('billingCustomer') or previous.get('upstream')),
         'upstreamCustomerId': (order.get('upstream'), previous.get('upstream')),
@@ -96,6 +110,11 @@ def order_receivable_changes(order, record_id, previous=None, receivables=None, 
         row = {**original, **row}
         if row == original:
             return [], [], guards
+    if row.get('customer') == (order.get('billingCustomer') or order.get('upstream') or '-'):
+        if order.get('billingCustomerId'):
+            row['customerId'] = order['billingCustomerId']
+        else:
+            row.pop('customerId', None)
     return [('receivables',row_id,row)], [], guards
 
 

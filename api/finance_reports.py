@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
 from api.finance_overview import finance_overview, linked_receivables, range_receivables, within_dates
+from api.errors import ApiError
 from api.records import finance_overview_rows, list_records
 
 PAGE_SIZE = 50
@@ -41,7 +42,10 @@ def _cost(value):
 
 def _cashflow(rows, start, end):
     months = defaultdict(lambda: [ZERO, ZERO])
+    duplicates = {row.get('receivableId') for row in linked_receivables(rows) if row.get('needsReview')}
     for item in rows['receivables']:
+        if item.get('id') in duplicates:
+            continue
         if within_dates(item.get('date'), start, end):
             months[_month(item.get('date'))][0] += money_decimal(item.get('received'))
     for item in rows['payables']:
@@ -63,7 +67,8 @@ def concerns(start, end, today, receivable_days, payable_days):
     rows = finance_overview_rows(start, end, reports=True, include_linked=True)
     receivables = range_receivables(rows, start, end)
     _age_receivables(receivables, today)
-    unpaid_receivables = [row for row in receivables if row['remain'] > 0]
+    unpaid_receivables = [row for row in receivables if row['remain'] > 0 and not row.get('needsReview')]
+    review_receivables = [row for row in receivables if row.get('needsReview')]
     payables = [{**row, 'unpaid': money_decimal(row.get('amount')) - money_decimal(row.get('paid'))} for row in rows['payables']]
     unpaid_payables = [row for row in payables if row['unpaid'] > 0]
     due = sorted((row for row in unpaid_receivables if business_day(row['date']) and 0 <= receivable_days - row['age'] <= 7), key=lambda row: row['date'])
@@ -73,10 +78,11 @@ def concerns(start, end, today, receivable_days, payable_days):
     audits = [{key: row.get(key) for key in audit_fields} for row in recent]
     return {
         'summary': finance_overview(start, end, today, receivable_days, payable_days, rows=rows, receivables=receivables),
-        'amount': float(sum((row['amount'] for row in receivables), ZERO)),
-        'received': float(sum((row['received'] for row in receivables), ZERO)),
-        'remaining': float(sum((row['remain'] for row in receivables), ZERO)),
+        'amount': float(sum((row['amount'] for row in receivables if not row.get('needsReview')), ZERO)),
+        'received': float(sum((row['received'] for row in receivables if not row.get('needsReview')), ZERO)),
+        'remaining': float(sum((row['remain'] for row in receivables if not row.get('needsReview')), ZERO)),
         'overdue': list(_amounts(overdue[:50])), 'overdueCount': len(overdue), 'audits': audits, 'dueCount': len(due), 'dueSoon': list(_amounts(due[:50])),
+        'reviewReceivables': list(_amounts(review_receivables)),
         'receivables': list(_amounts(sorted(unpaid_receivables, key=lambda row: row['remain'], reverse=True)[:8])),
         'payables': list(_amounts(sorted(unpaid_payables, key=lambda row: row['unpaid'], reverse=True)[:8])),
         'payablesToday': list(_amounts([row for row in unpaid_payables if business_day(row.get('date')) == today][:50])),
@@ -91,7 +97,7 @@ def concerns(start, end, today, receivable_days, payable_days):
 def reports(start, end, today, close_month, pages, export='', customer='', customer_id=''):
     monthly_only = export in ('month', 'statement')
     if not monthly_only:
-        rows = finance_overview_rows(start, end, reports=True, include_linked=export in ('', 'a'))
+        rows = finance_overview_rows(start, end, reports=True, include_linked=export in ('', 'a', 'c'))
     if export in ('', 'a'):
         report_a = range_receivables(rows, start, end)
         _age_receivables(report_a, today)
@@ -122,7 +128,11 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
     if export == 'statement':
         matches = [row for row in month_receivables if (row['customerId'] == customer_id if row.get('customerId')
                       else customer and customer.casefold() == row['customer'].strip().casefold())]
+        if any(row.get('needsReview') for row in matches):
+            raise ApiError('此客戶有重複關聯的應收資料，請先在財務疑慮待辦核對後，再輸出對帳單。', 409)
         return {'items': list(_amounts(sorted(matches, key=lambda row: row['date'])))}
+    duplicate_count = sum(bool(row.get('needsReview')) for row in month_receivables)
+    month_receivables = [row for row in month_receivables if not row.get('needsReview')]
     month_payables = [{**row, 'amount': money_decimal(row.get('amount')), 'paid': money_decimal(row.get('paid'))} for row in monthly_rows['payables'] if _month(row.get('date')) == close_month]
     for row in month_payables:
         row['unpaid'] = max(ZERO, row['amount'] - row['paid'])
@@ -136,6 +146,7 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
              'payableUnpaid': float(sum(row['unpaid'] for row in month_payables)),
              'receivedExcess': float(sum(max(ZERO, row['received'] - row['amount']) for row in month_receivables)),
              'paidExcess': float(sum(max(ZERO, row['paid'] - row['amount']) for row in month_payables))}
+    month['duplicateReceivables'] = duplicate_count
     if export == 'month':
         return {'summary': month, 'receivables': list(_amounts(month_receivables)), 'payables': list(_amounts(month_payables))}
     return {'a': _page(report_a, pages[0], False), 'b': _page(report_b, pages[1], False),

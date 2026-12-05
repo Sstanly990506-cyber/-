@@ -62,10 +62,13 @@ jobs:
           CHROMIUM_PATH: ""
         run: |
           python tests/order_save_browser_smoke.py
+          python tests/order_quote_browser_smoke.py
           python tests/order_compare_browser_smoke.py
           python tests/backup_browser_smoke.py
           python tests/finance_browser_smoke.py
+          python tests/inventory_import_browser_smoke.py
           python tests/line_browser_smoke.py
+          python tests/sync_browser_smoke.py
           APP_DATA_DIR="$(mktemp -d)" DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret python api_server.py --host 127.0.0.1 --port 4186 &
           fixture_pid=$!
           trap 'kill "$fixture_pid"' EXIT

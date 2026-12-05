@@ -102,6 +102,7 @@
               </div>
               <input id="aiOrderImage" aria-label="拍照或上傳工單" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" />
               <button id="recognizeOrderBtn" class="btn" type="button">辨識工單</button>
+              <button id="resumeRecognitionBtn" class="btn hidden" type="button">繼續辨識</button>
               <button id="reportAiCorrectionBtn" class="btn hidden" type="button">回報修正</button>
               <span id="aiOrderStatus" class="sync-detail"></span>
               <div id="aiRecognitionReview" class="ai-recognition-review hidden" aria-live="polite"></div>
@@ -720,6 +721,7 @@
             </div>
             <article class="card">
               <h4>月結與客戶對帳單</h4>
+              <p class="sub">月結依帳款日期歸入月份，已收和已付為該筆帳款的累計金額。</p>
 
               <div class="filter-row">
                 <input id="financeCloseMonth" type="month" />
@@ -748,6 +750,7 @@
                 <tbody id="reportBTbody"></tbody>
               </table>
             </div>
+            <p class="sub">收支月報按帳款日期歸月，金額為累計已收及已付。分次收付款請另行核對實際日期。</p>
             <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>月份</th><th>收入</th><th>支出</th><th>淨額</th></tr></thead>
@@ -1014,7 +1017,7 @@
           </article>
           <article class="card settings-category-section" data-settings-section="maintenance" hidden>
             <h3>備份與還原</h3>
-            <p class="sub">備份包含營運資料與系統設定。帳號及密碼另行保存。</p>
+            <p class="sub">備份包含營運資料與系統設定。帳號及密碼另行保存。還原前會保留最近三份復原檔；請將下載的備份另存於安全位置。</p>
             <button class="btn" type="button" id="downloadBackupBtn">下載目前備份</button>
             <h4>從備份檔還原</h4>
             <label>選擇備份檔<input id="restoreBackupFile" type="file" accept="application/json,.json" /></label>
