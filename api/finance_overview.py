@@ -35,11 +35,20 @@ def linked_receivables(rows):
     return list(receivables.values())
 
 
+def within_dates(value, start, end):
+    day = business_day(value)
+    return day is None or start <= day <= end
+
+
+def range_receivables(rows, start, end):
+    return [row for row in linked_receivables(rows) if within_dates(row['date'], start, end)]
+
+
 def finance_overview(start, end, today, receivable_days, payable_days, *, rows=None, receivables=None):
     if rows is None:
-        rows = records.finance_overview_rows(start, end)
+        rows = records.finance_overview_rows(start, end, include_linked=True)
     if receivables is None:
-        receivables = linked_receivables(rows)
+        receivables = range_receivables(rows, start, end)
     def age(value):
         date = business_day(value)
         return (today - date).days if date else 0
@@ -55,7 +64,7 @@ def finance_overview(start, end, today, receivable_days, payable_days, *, rows=N
         outstanding += remains
         concerns += remains > 0 and age(row['date']) >= receivable_days
     for row in rows['receivables']:
-        if current_month(row.get('date')):
+        if within_dates(row.get('date'), start, end) and current_month(row.get('date')):
             income += money_decimal(row.get('received'))
     for row in rows['payables']:
         paid = money_decimal(row.get('paid'))

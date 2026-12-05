@@ -209,20 +209,21 @@ function getInvoiceMeta() {
 }
 
 
-function renderEntrySuggestion({ order, suggestions = [] }) {
+function renderEntrySuggestion({ order, receivable, suggestions = [] }, replace = false) {
   const hint = $('financeSmartHint');
   if (!hint) return;
   $('receivableOrderOptions')?.replaceChildren(...suggestions.map(number => new Option(number, number)));
-  hint.textContent = order ? `已找到工單 ${order.orderNumber}，可自動帶入應收款資料。`
+  hint.textContent = receivable ? '已帶入既有應收資料，請核對已收金額後儲存。' : order ? `已找到工單 ${order.orderNumber}，可自動帶入應收款資料。`
     : suggestions.length ? '請選擇完整且唯一的工單編號。' : '';
   const fields = {
-    recvCustomer: order ? invoiceBuyer(order) : '',
-    recvAmount: order ? String(Number(order.totalPrice || 0)) : '',
-    recvDate: order ? order.orderDate || getTodayText() : '',
+    recvCustomer: receivable?.customer ?? (order ? invoiceBuyer(order) : ''),
+    recvAmount: receivable?.amount ?? (order ? Number(order.totalPrice || 0) : ''),
+    recvReceived: String(receivable?.received ?? 0),
+    recvDate: receivable?.date || (order ? order.orderDate || getTodayText() : ''),
   };
   for (const [id, value] of Object.entries(fields)) {
     const input = $(id);
-    if (input && (!input.value || input.value === input.dataset.autofilled)) {
+    if (input && (replace || !input.value || input.value === (input.dataset.autofilled ?? input.defaultValue))) {
       input.value = value;
       input.dataset.autofilled = value;
     }
@@ -353,7 +354,6 @@ export function getLinkedReceivablesData(state) {
 
   state.orders
     .filter((o) => ['已完成', '已送出'].includes(o.status))
-    .filter((o) => inRange(state, o.orderDate))
     .forEach((o) => {
       const number = getOrderReceivableKey(o);
       const key = o.id || number;
@@ -371,7 +371,6 @@ export function getLinkedReceivablesData(state) {
     });
 
   state.receivables
-    .filter((item) => inRange(state, item.date || ''))
     .forEach((item) => {
       const number = (item.orderNumber || '').trim();
       const candidates = idsByNumber.get(number);
@@ -394,7 +393,7 @@ export function getLinkedReceivablesData(state) {
       });
     });
 
-  return [...orderMap.values()].map((item) => {
+  return [...orderMap.values()].filter(item => inRange(state, item.date)).map((item) => {
     const remain = Math.max(0, subtractMoney(item.amount, item.received));
     const age = daysSinceBusinessDate(item.date);
     return { ...item, remain, age };
@@ -756,9 +755,18 @@ export function bindFinanceEvents(state, renderAll) {
   invoiceButton?.addEventListener('click', () => readInvoiceOrders(invoiceButton));
   invoiceMore?.addEventListener('click', () => readInvoiceOrders(invoiceMore, true));
   let entryLookup;
+  let shownReceipt;
+  function showEntry(result) {
+    const receipt = result.receivable;
+    const changed = receipt?.id !== shownReceipt?.id || receipt?._updatedAt !== shownReceipt?._updatedAt;
+    renderEntrySuggestion(result, changed);
+    shownReceipt = receipt;
+    return changed;
+  }
   let suggestionTimer;
   const resetFinanceForms = () => {
     entryLookup?.abort();
+    shownReceipt = null;
     financeConcerns = null;
     clearTimeout(suggestionTimer);
     invoiceRecords = null;
@@ -823,10 +831,14 @@ export function bindFinanceEvents(state, renderAll) {
           alert('請確認工單編號和應收紀錄唯一，再儲存應收資料。');
           return;
         }
-        renderEntrySuggestion({ order, suggestions });
+        if (showEntry({ order, receivable, suggestions })) {
+          alert('帳款資料已更新，請核對畫面金額後再儲存。');
+          return;
+        }
         const customer = $('recvCustomer').value.trim();
         const amount = Number($('recvAmount').value || 0);
-        if (order && (customer !== invoiceBuyer(order) || amount !== Number(order.totalPrice || 0))
+        const changedTerms = !receivable || customer !== receivable.customer || amount !== Number(receivable.amount);
+        if (changedTerms && order && (customer !== invoiceBuyer(order) || amount !== Number(order.totalPrice || 0))
             && !window.confirm('填寫的客戶或金額與工單不同，確定保留手動填寫的資料？')) return;
         const record = {
           ...receivable, id: receivable?.id || (order ? `auto-order-${order.id}` : crypto.randomUUID()), date: $('recvDate').value || getTodayText(),
@@ -835,7 +847,7 @@ export function bindFinanceEvents(state, renderAll) {
         };
         if (!await saveRecordConfirmed('receivables', record, receivable?._updatedAt || 0)) return;
         form.reset();
-        renderEntrySuggestion({});
+        showEntry({});
         renderAll();
       } catch (error) {
         if (state.authToken === token) alert(error.message);
@@ -1069,7 +1081,7 @@ export function bindFinanceEvents(state, renderAll) {
     entryLookup?.abort();
     const token = state.authToken;
     const number = $('recvOrderNumber').value.trim();
-    if (!number) { renderEntrySuggestion({}); return; }
+    if (!number) { showEntry({}); return; }
     const controller = new AbortController();
     entryLookup = controller;
     const current = () => !controller.signal.aborted && token === state.authToken
@@ -1077,7 +1089,7 @@ export function bindFinanceEvents(state, renderAll) {
     suggestionTimer = setTimeout(async () => {
       try {
         const result = await readEntry(number, token, controller.signal);
-        if (current()) renderEntrySuggestion(result);
+        if (current()) showEntry(result);
       } catch (error) {
         if (current()) $('financeSmartHint').textContent = error.message;
       }

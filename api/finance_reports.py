@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
-from api.finance_overview import finance_overview, linked_receivables
+from api.finance_overview import finance_overview, linked_receivables, range_receivables, within_dates
 from api.records import finance_overview_rows, list_records
 
 PAGE_SIZE = 50
@@ -42,7 +42,8 @@ def _cost(value):
 def _cashflow(rows, start, end):
     months = defaultdict(lambda: [ZERO, ZERO])
     for item in rows['receivables']:
-        months[_month(item.get('date'))][0] += money_decimal(item.get('received'))
+        if within_dates(item.get('date'), start, end):
+            months[_month(item.get('date'))][0] += money_decimal(item.get('received'))
     for item in rows['payables']:
         day = business_day(item.get('date'))
         if not day or start <= day <= end:
@@ -59,8 +60,8 @@ def _age_receivables(rows, today):
 
 
 def concerns(start, end, today, receivable_days, payable_days):
-    rows = finance_overview_rows(start, end, reports=True)
-    receivables = linked_receivables(rows)
+    rows = finance_overview_rows(start, end, reports=True, include_linked=True)
+    receivables = range_receivables(rows, start, end)
     _age_receivables(receivables, today)
     unpaid_receivables = [row for row in receivables if row['remain'] > 0]
     payables = [{**row, 'unpaid': money_decimal(row.get('amount')) - money_decimal(row.get('paid'))} for row in rows['payables']]
@@ -90,13 +91,15 @@ def concerns(start, end, today, receivable_days, payable_days):
 def reports(start, end, today, close_month, pages, export='', customer='', customer_id=''):
     monthly_only = export in ('month', 'statement')
     if not monthly_only:
-        rows = finance_overview_rows(start, end, reports=True)
+        rows = finance_overview_rows(start, end, reports=True, include_linked=export in ('', 'a'))
     if export in ('', 'a'):
-        report_a = linked_receivables(rows)
+        report_a = range_receivables(rows, start, end)
         _age_receivables(report_a, today)
     if export in ('', 'b'):
         report_b = []
         for row in rows['orders']:
+            if not within_dates(row.get('orderDate'), start, end):
+                continue
             revenue = money_decimal(row.get('totalPrice'))
             cost = _cost(row.get('actualCost'))
             report_b.append({'orderNumber': row.get('orderNumber') or '', 'customer': row.get('billingCustomer') or

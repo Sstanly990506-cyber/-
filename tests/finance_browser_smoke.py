@@ -26,7 +26,11 @@ def populate(directory):
     }
     customers = {rid: {'data': {'id': rid, 'name': '甲公司', 'taxId': tax_id}, 'updatedAt': 900, 'deleted': False}
                  for rid, tax_id in [('customer-a', '12345678'), ('other-customer', '87654321')]}
-    (directory / 'records.json').write_text(json.dumps({'orders': snapshot, 'customers': customers}), encoding='utf-8')
+    receivable = {'id':'auto-order-a', 'orderId':'a', 'orderNumber':'ABC01', 'customer':'甲公司',
+                  'source':'auto-order', 'date':'2026-11-20', 'amount':90, 'received':40}
+    receivables = {receivable['id']: {'data':receivable, 'updatedAt':1000, 'deleted':False}}
+    (directory / 'records.json').write_text(json.dumps({'orders':snapshot, 'customers':customers,
+                                                       'receivables':receivables}), encoding='utf-8')
 
 
 def verify(page, base):
@@ -54,12 +58,15 @@ def verify(page, base):
     expect(page.locator('#recvAmount')).to_have_value('800')
     number.fill('ABC01')
     expect(page.locator('#recvCustomer')).to_have_value('甲公司')
-    expect(page.locator('#recvAmount')).to_have_value('100')
+    expect(page.locator('#recvAmount')).to_have_value('90')
+    expect(page.locator('#recvReceived')).to_have_value('40')
+    expect(page.locator('#recvDate')).to_have_value('2026-11-20')
     with page.expect_response(lambda response: '/api/data/receivables/' in response.url and response.request.method == 'PUT') as saved:
         page.locator('#receivableForm button[type=submit]').click()
     assert saved.value.ok
     entry = saved.value.request.post_data_json
-    assert (entry['orderNumber'], entry['customer'], entry['amount']) == ('ABC01', '甲公司', 100)
+    assert (entry['orderNumber'], entry['customer'], entry['amount']) == ('ABC01', '甲公司', 90)
+    assert entry['received'] == 40 and entry['date'] == '2026-11-20'
     assert detail_reads == []
 
     with page.expect_response(lambda response: '/api/finance/reports?' in response.url) as reports:

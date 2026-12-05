@@ -80,6 +80,22 @@ def order_receivable_changes(order, record_id, previous=None, receivables=None, 
         'orderNumber':key,'amount':_amount(order.get('totalPrice')),
         'received':_amount((existing or {}).get('received')),
     }
+    if existing:
+        previous = previous or {}
+        prior_values = {
+            'date': previous.get('orderDate'),
+            'customer': previous.get('billingCustomer') or previous.get('upstream') or '-',
+            'amount': _amount(previous.get('totalPrice')),
+        }
+        for field, prior in prior_values.items():
+            # Finance may agree a different amount, customer or accounting date.
+            # Only values that still track the old order should follow an edit.
+            if existing.get(field) is not None and existing[field] != prior:
+                row[field] = existing[field]
+        original = {k: v for k, v in existing.items() if k != '_updatedAt'}
+        row = {**original, **row}
+        if row == original:
+            return [], [], guards
     return [('receivables',row_id,row)], [], guards
 
 
