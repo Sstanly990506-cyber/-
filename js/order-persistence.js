@@ -142,6 +142,11 @@ export function bindOrderPersistence(state, {
       updatedAt: new Date().toISOString(),
     };
 
+    const priorMode = existing?.pricingMode || $('originalPricingMode')?.value;
+    if (priorMode && priorMode !== payload.pricingMode) {
+      const unit = payload.pricingMode === 'sheet' ? '元／張' : '元／令';
+      if (!window.confirm(`計價方式已變更。單價：${payload.unitPrice ?? '待確認'} ${unit}，總價：${payload.totalPrice} 元。確認儲存？`)) return;
+    }
     const duplicated = payload.orderNumber && state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
     if (duplicated) return alert(`工單編號已存在：${payload.orderNumber}`);
     $('orderId').value = id;

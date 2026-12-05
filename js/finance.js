@@ -417,7 +417,7 @@ function currentMonthText() {
 
 function renderMonthClose(data) {
   if ($('financeMonthSummary')) {
-    $('financeMonthSummary').textContent = `${data.month} 月結：已收 ${money(data.receivedTotal)}，已付 ${money(data.paidTotal)}，現金淨額 ${money(data.cashNet)}，未收 ${money(data.receivableUnpaid)}，未付 ${money(data.payableUnpaid)}`;
+    $('financeMonthSummary').textContent = `${data.month} 月結：已收 ${money(data.receivedTotal)}，已付 ${money(data.paidTotal)}，現金淨額 ${money(data.cashNet)}，未收 ${money(data.receivableUnpaid)}，未付 ${money(data.payableUnpaid)}，溢收 ${money(data.receivedExcess)}，溢付 ${money(data.paidExcess)}`;
   }
   if ($('financeMonthCloseTbody')) {
     $('financeMonthCloseTbody').innerHTML = `
@@ -435,8 +435,8 @@ function renderMonthClose(data) {
 
 function exportMonthClose(data, receivables, payables) {
   const rows = [
-    ['月份', '應收', '已收', '未收', '應付', '已付', '未付', '現金淨額'],
-    [data.month, data.receivableTotal, data.receivedTotal, data.receivableUnpaid, data.payableTotal, data.paidTotal, data.payableUnpaid, data.cashNet],
+    ['月份', '應收', '已收', '未收', '應付', '已付', '未付', '現金淨額', '溢收', '溢付'],
+    [data.month, data.receivableTotal, data.receivedTotal, data.receivableUnpaid, data.payableTotal, data.paidTotal, data.payableUnpaid, data.cashNet, data.receivedExcess, data.paidExcess],
     [],
     ['應收客戶', '工單', '日期', '應收', '已收', '未收'],
     ...receivables.filter((r) => r.remain > 0).map((r) => [r.customer, r.orderNumber, r.date, r.amount, r.received, r.remain]),

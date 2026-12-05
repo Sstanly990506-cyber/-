@@ -33,7 +33,7 @@ def report_payload(start, end, month, pages, export, customer):
     today = datetime.now(TAIPEI).date()
     start_date, end_date = _date_range(start, end, today)
     month = month or today.isoformat()[:7]
-    if not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or export not in ('', 'a', 'b', 'c', 'month', 'statement'):
+    if month.startswith('0000-') or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or export not in ('', 'a', 'b', 'c', 'month', 'statement'):
         raise ApiError('報表月份或匯出類型無效。', 400)
     try:
         parsed_pages = tuple(int(page) for page in pages)
