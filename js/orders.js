@@ -145,7 +145,8 @@ function findSmartPriceSuggestion(state, editingId = '') {
   const downstream = $('downstreamInput').value.trim();
   const glossType = $('glossType').value || '';
   const sheetCount = Number($('sheetCount').value || 0);
-  const area = Number($('sizeLength').value || 0) * Number($('sizeWidth').value || 0);
+  const unit = $('sizeUnit').value || 'mm';
+  const area = toTaiInch($('sizeLength').value, unit) * toTaiInch($('sizeWidth').value, unit);
 
   const formulaQuote = calculateOrderQuote(state, {
     billingCustomer,
@@ -171,7 +172,11 @@ function findSmartPriceSuggestion(state, editingId = '') {
 
   const avgPerSheet = candidates.reduce((sum, o) => sum + Number(o.totalPrice || 0) / Number(o.sheetCount || 1), 0) / candidates.length;
   const estBySheet = sheetCount > 0 ? Math.round(avgPerSheet * sheetCount) : null;
-  const avgArea = candidates.reduce((sum, o) => sum + Number(o.sizeLength || 0) * Number(o.sizeWidth || 0), 0) / candidates.length;
+  const areas = candidates.map(order => {
+    const unit = order.sizeUnit || 'tai-inch';
+    return toTaiInch(order.sizeLength, unit) * toTaiInch(order.sizeWidth, unit);
+  }).filter(value => value > 0);
+  const avgArea = areas.length ? areas.reduce((sum, value) => sum + value, 0) / areas.length : 0;
   const areaFactor = avgArea > 0 && area > 0 ? area / avgArea : 1;
   const estimated = estBySheet ? Math.max(0, Math.round(estBySheet * areaFactor)) : null;
 

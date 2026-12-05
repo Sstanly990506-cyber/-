@@ -79,6 +79,20 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(caught.exception.status,409)
         self.assertEqual(len(records.all_records('receivables')),1)
 
+    def test_editing_order_preserves_reviewed_receivable_fields(self):
+        self.save(self.order(orderDate='2026-11-15', billingCustomer='甲公司'))
+        receipt = records.get_record('receivables', 'auto-order-o1')
+        records.upsert_record('receivables', receipt['id'], {**receipt, 'date':'2026-12-04',
+                              'amount':900, 'customer':'乙公司', 'received':300})
+        before = records.get_record('receivables', receipt['id'])
+        self.save({**records.get_record('orders','o1'), 'itemName':'新版海報'})
+        self.assertEqual(records.get_record('receivables', receipt['id']), before)
+        self.save({**records.get_record('orders','o1'), 'orderNumber':'WO-2'})
+        updated = records.get_record('receivables', receipt['id'])
+        self.assertEqual(updated['orderNumber'], 'WO-2')
+        for field in ('date', 'amount', 'customer', 'received'):
+            self.assertEqual(updated[field], before[field])
+
     def test_legacy_receivable_keeps_paid_money_when_number_changes(self):
         records.upsert_record('orders','o1',self.order())
         records.upsert_record('receivables','legacy',{'id':'legacy','source':'auto-order','orderNumber':'WO-1','amount':1000,'received':300})

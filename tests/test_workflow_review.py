@@ -24,6 +24,6 @@ class WorkflowReviewTests(TestCase):
         with mock.patch.object(finance_reports, 'finance_overview_rows', return_value=rows), mock.patch.object(finance_reports, 'list_records', return_value={'items': []}):
             result = finance_reports.reports(today, today, today, '2026-10', [], 'statement', '青禾', 'id')
             self.assertEqual([r['key'] for r in result['items']], ['a'])
-            result = finance_reports.concerns(today, today, today, 30, 30)
+            result = finance_reports.concerns(date(2026, 10, 1), today, today, 30, 30)
             self.assertEqual([r['key'] for r in result['dueSoon']], ['b'])
             self.assertEqual(result['overdueCount'], 2)

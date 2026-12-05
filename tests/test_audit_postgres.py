@@ -57,6 +57,22 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(len(reports(*args, 'statement', '', 'a')['items']), 1)
         self.assertEqual(reports(today, today, today, '2026-10', [], 'month')['summary']['receivableTotal'], 0)
 
+    def test_aging_filters_by_receipt_date_after_linking(self):
+        from api.finance_reports import reports
+        records.write_record_batch([
+            ('orders', 'o', dict(orderNumber='O-1', orderDate='2026-11-15', status='已完成', totalPrice=1000)),
+            ('receivables', 'r', dict(orderId='o', orderNumber='O-1', date='2026-12-04', amount=900, received=300)),
+        ])
+        for month, day, balance in [('2026-11', 30, 0), ('2026-12', 31, 600)]:
+            start = date.fromisoformat(month + '-01')
+            args = (start, start.replace(day=day), date(2026,12,5), month, [1,1,1])
+            report = reports(*args)
+            self.assertEqual(report['a']['items'], reports(*args, 'a')['items'])
+            self.assertEqual(sum(r['remain'] for r in report['a']['items']), balance)
+            self.assertEqual(report['summary']['receivableUnpaid'], balance)
+            self.assertEqual(report['b']['total'], int(month == '2026-11'))
+            self.assertEqual(report['c']['total'], int(month == '2026-12'))
+
     def test_capacity_counts_selected_active_records_in_one_grouped_query(self):
         records.write_record_batch([
             ('orders', 'live', {}), ('orders', 'deleted', {}), ('customers', 'customer', {}),
