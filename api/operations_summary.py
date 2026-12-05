@@ -18,7 +18,7 @@ def summarize_operations(today, warning_days, local_rows):
     completed = 0
     rows = local_rows()
     for row in rows:
-        if row.get('status') == '已完成' and business_day(row.get('completedAt')) == today:
+        if row.get('status') in ('已完成', '已送出') and business_day(row.get('completedAt')) == today:
             completed += 1
         if row.get('status') in FINISHED:
             continue
@@ -49,7 +49,7 @@ def _postgres_summary(today, cutoff):
                        COALESCE(data_json->>'status', '') <> ALL(%s) AS pending,
                        app_business_day(data_json->>'orderDate') <= %s AS overdue,
                        (COALESCE(data_json->>'address', '')='' OR {price} <= 0) AS missing,
-                       app_business_day(data_json->>'completedAt')=%s AND data_json->>'status'='已完成' AS done_today,
+                       app_business_day(data_json->>'completedAt')=%s AND data_json->>'status' IN ('已完成','已送出') AS done_today,
                        {price} AS price
                   FROM app_records WHERE entity='orders' AND NOT deleted
             ), totals AS (

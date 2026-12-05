@@ -73,6 +73,17 @@ class PostgresAuditTests(unittest.TestCase):
             self.assertEqual(report['b']['total'], int(month == '2026-11'))
             self.assertEqual(report['c']['total'], int(month == '2026-12'))
 
+    def test_completed_order_remains_in_today_count_after_dispatch(self):
+        from datetime import datetime
+        from api.operations_summary import summarize_operations
+        from api.business_dates import TAIPEI
+        today = datetime.now(TAIPEI).date()
+        self.save('o', 'T-1', status='未完成')
+        self.save('o', 'T-1', status='已完成', _expectedVersion=records.get_record('orders','o')['_updatedAt'])
+        self.assertEqual(summarize_operations(today, 3, lambda: [])['completedToday'], 1)
+        self.save('o', 'T-1', status='已送出', _expectedVersion=records.get_record('orders','o')['_updatedAt'])
+        self.assertEqual(summarize_operations(today, 3, lambda: [])['completedToday'], 1)
+
     def test_capacity_counts_selected_active_records_in_one_grouped_query(self):
         records.write_record_batch([
             ('orders', 'live', {}), ('orders', 'deleted', {}), ('customers', 'customer', {}),
