@@ -519,6 +519,13 @@ function renderFinanceQuickActions(data) {
   const receivableWrap = $('financeReceivableActions');
   const payableWrap = $('financePayableActions');
   if (receivableWrap) {
+    const choices = new Map();
+    for (const select of receivableWrap.querySelectorAll('select[data-receipt-id]')) {
+      const option = select.selectedOptions[0];
+      if (option?.value) choices.set(select.dataset.receiptId, {
+        receiptVersion: select.dataset.version, orderId: option.value, orderVersion: option.dataset.version,
+      });
+    }
     const rows = [...(data.reviewReceivables || []), ...data.receivables];
     receivableWrap.innerHTML = rows.length ? rows.map((r) => `
       <tr>
@@ -526,9 +533,12 @@ function renderFinanceQuickActions(data) {
         <td>${escapeHtml(r.orderNumber || '-')}${r.needsReview ? '（重複關聯，請核對）' : ''}</td>
         <td>${money(r.remain)}</td>
         <td class="table-actions">
-          ${r.candidateOrders?.length ? `<select aria-label="選擇要關聯的工單"><option value="">請選擇工單</option>${r.candidateOrders.map(order =>
-            `<option value="${escapeHtml(order.id)}">${escapeHtml([order.orderNumber, order.date, order.customer, order.itemName, order.status, money(order.amount), order.id].filter(Boolean).join('｜'))}</option>`
-          ).join('')}</select><button type="button" class="btn small" data-finance-receivable-link="${escapeHtml(r.key)}">確認關聯</button>` : ''}
+          ${r.candidateOrders?.length ? `<select aria-label="選擇要關聯的工單" data-receipt-id="${escapeHtml(r.receivableId)}" data-version="${escapeHtml(r._updatedAt)}"><option value="">請選擇工單</option>${r.candidateOrders.map(order => {
+            const choice = choices.get(r.receivableId);
+            const selected = choice?.orderId === order.id && choice.receiptVersion === String(r._updatedAt)
+              && choice.orderVersion === String(order._updatedAt);
+            return `<option value="${escapeHtml(order.id)}" data-version="${escapeHtml(order._updatedAt)}"${selected ? ' selected' : ''}>${escapeHtml([order.orderNumber, order.date, order.customer, order.itemName, order.status, money(order.amount), order.id].filter(Boolean).join('｜'))}</option>`;
+          }).join('')}</select><button type="button" class="btn small" data-finance-receivable-link="${escapeHtml(r.key)}">確認關聯</button>` : ''}
           <button class="btn small" type="button" data-finance-receivable-done="${escapeHtml(r.key)}" ${r.needsReview ? 'disabled' : ''}>收款</button>
           <button class="btn small ghost" type="button" data-finance-receivable-delete="${escapeHtml(r.key)}" ${r.receivableId ? '' : 'disabled'}>刪除</button>
         </td>
@@ -779,6 +789,8 @@ export function bindFinanceEvents(state, renderAll) {
     entryLookup?.abort();
     resetEntry();
     financeConcerns = null;
+    $('financeReceivableActions')?.replaceChildren();
+    $('financePayableActions')?.replaceChildren();
     clearTimeout(suggestionTimer);
     invoiceRecords = null;
     invoiceRevision = null;
@@ -1072,7 +1084,7 @@ ${differences}
     $(list)?.addEventListener('click', event => {
       const done = event.target.closest(`[data-finance-${recordKey}-done]`);
       const remove = event.target.closest(`[data-finance-${recordKey}-delete]`);
-      const link = entity === 'receivables' && event.target.closest('[data-finance-receivable-link]');
+      const link = entity === 'receivables' ? event.target.closest('[data-finance-receivable-link]') : null;
       const button = done || remove || link;
       const action = done ? 'complete' : link ? 'link' : 'delete';
       const token = state.authToken;

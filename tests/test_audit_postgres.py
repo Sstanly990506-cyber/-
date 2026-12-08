@@ -248,6 +248,90 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(page['summary']['payableUnpaid'], 35)
         self.assertEqual(page['summary']['receivedTotal'], 20)
 
+    def test_adjusted_unpaid_receipt_survives_reopen_and_second_completion(self):
+        self.save('o', orderDate='2026-12-01', billingCustomer='甲廠')
+        receipt = records.get_record('receivables', 'auto-order-o')
+        adjustment = dict(amount=800, customer='乙廠', date='2026-12-02', note='約定金額')
+        service.save_entity_record({}, 'receivables', receipt['id'], {**receipt, **adjustment})
+        for status, price in [('未完成', 800), ('已完成', 1200)]:
+            self.save('o', status=status, totalPrice=price, _expectedVersion=records.get_record('orders', 'o')['_updatedAt'])
+            rows = records.all_records('receivables')
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['id'], receipt['id'])
+            self.assertEqual({key: rows[0][key] for key in adjustment}, adjustment)
+            self.assertEqual(rows[0]['received'], 0)
+        with self.assertRaises(service.ApiError) as conflict:
+            service.delete_entity_payload('fixture', 'orders', 'o', records.get_record('orders', 'o')['_updatedAt'], True)
+        self.assertEqual(conflict.exception.status, 409)
+
+    def test_receipt_entered_before_completion_remains_authoritative(self):
+        self.save('o', status='未完成')
+        service.save_entity_record({}, 'receivables', 'manual', dict(orderId='o', orderNumber='WO-1',
+                                   source='manual', customer='甲廠', amount=800, received=250, note='訂金'))
+        before = records.get_record('receivables', 'manual')
+        self.save('o', _expectedVersion=records.get_record('orders', 'o')['_updatedAt'])
+        self.assertEqual(records.all_records('receivables'), [before])
+
+    def test_ambiguous_cross_month_receipt_excluded_until_staff_selects_order(self):
+        from api.finance_service import action_payload, report_payload
+        from api.finance_overview import finance_overview
+        records.write_record_batch([
+            ('orders', 'nov', dict(orderNumber='AbC', orderDate='2026-11-01', status='已完成', totalPrice=100)),
+            ('orders', 'dec', dict(orderNumber='ABC', orderDate='2026-12-02', status='已完成', totalPrice=100)),
+            ('receivables', 'legacy', dict(orderNumber='abc', date='2026-12-01', amount=100, received=60, note='已收訂金')),
+        ])
+        nov = date(2026, 11, 1), date(2026, 11, 30)
+        dec = date(2026, 12, 1), date(2026, 12, 31)
+        for start, end in (nov, dec):
+            self.assertEqual(finance_overview(start, end, end, 30, 14)['receivable'], 0)
+        table = report_payload('2026-12-01', '2026-12-31', '2026-12', [1,1,1], 'a', '')['items']
+        orphan = next(row for row in table if row.get('receivableId') == 'legacy')
+        self.assertTrue(orphan['needsReview'])
+        self.assertEqual({row['id'] for row in orphan['candidateOrders']}, {'dec', 'nov'})
+        selected = next(row for row in orphan['candidateOrders'] if row['id'] == 'dec')
+        action = dict(entity='receivables', action='link', id='legacy', expectedVersion=orphan['_updatedAt'],
+                      orderId='dec', expectedOrderVersion=selected['_updatedAt'])
+        with self.assertRaises(service.ApiError) as stale:
+            action_payload({**action, 'expectedOrderVersion': 0})
+        self.assertEqual(stale.exception.status, 409)
+        action_payload(action)
+        self.assertEqual(records.get_record('receivables', 'legacy')['note'], '已收訂金')
+        self.assertEqual(finance_overview(*dec, dec[1], 30, 14)['receivable'], 40)
+        self.assertEqual(finance_overview(*nov, nov[1], 30, 14)['receivable'], 100)
+
+    def test_manual_receipt_racing_completion_or_deletion_cannot_be_lost(self):
+        self.save('o', status='未完成')
+        save_batch = service.write_record_batch
+        for operation in ('delete', 'complete'):
+            with self.subTest(operation=operation):
+                entered = threading.Event()
+                ready = threading.Event()
+                def delay_order(*args, **kwargs):
+                    entered.set()
+                    if not ready.wait(5):
+                        raise AssertionError('competing receipt was not committed')
+                    return save_batch(*args, **kwargs)
+                version = records.get_record('orders', 'o')['_updatedAt']
+                def change_order():
+                    if operation == 'delete':
+                        return service.delete_entity_payload('fixture', 'orders', 'o', version, True)
+                    return self.save('o', _expectedVersion=version)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with patch.object(service, 'write_record_batch', side_effect=delay_order):
+                        pending = pool.submit(change_order)
+                        self.assertTrue(entered.wait(5))
+                    try:
+                        service.save_entity_record({}, 'receivables', 'manual', dict(orderId='o', orderNumber='WO-1',
+                                                   amount=700, received=200))
+                    finally:
+                        ready.set()
+                    with self.assertRaises(service.ApiError) as conflict:
+                        pending.result(timeout=5)
+                self.assertEqual(conflict.exception.status, 409)
+                self.assertEqual(records.get_record('orders', 'o')['status'], '未完成')
+                self.assertEqual([r['id'] for r in records.all_records('receivables')], ['manual'])
+                records.delete_record('receivables', 'manual')
+
     def test_finance_invoice_continuation_keeps_remaining_orders_after_removal(self):
         rows = [('orders', f'o{i:02}', {'orderNumber': f'WO-{i}', 'status': '已完成', 'totalPrice': 10})
                 for i in range(51)]

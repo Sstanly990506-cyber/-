@@ -179,6 +179,9 @@ def verify(page, base):
     finance.locator('[data-finance-screen="concerns"]').first.click()
     review = page.locator('#financeReceivableActions tr').filter(has=page.locator('select'))
     review.locator('select').select_option('first')
+    finance.locator('[data-finance-screen="billing"]').first.click()
+    finance.locator('[data-finance-screen="concerns"]').first.click()
+    expect(review.locator('select')).to_have_value('first')
     with page.expect_response(lambda r: r.url.endswith('/api/finance/action')) as resolved:
         review.locator('[data-finance-receivable-link]').click()
     assert resolved.value.ok, resolved.value.text()
