@@ -8,10 +8,11 @@ from api import backup_service, finance_service, storage
 from api.errors import ApiError
 from api._common import unexpected_error_response
 from api.business_dates import TAIPEI
-from api.finance_amounts import outstanding_balance
+from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
 from api.operations_summary import summarize_operations
 from api.records import customer_ids_by_name, snapshot_entity
 from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
+from api.order_service import adjusted_receivable_terms, keep_receivable
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_document_layout, normalize_recognized_order, recognize_order_image, relevant_order_corrections
 from api.storage import DEFAULT_APP_STATE, VALID_ROLES, authenticate_user, change_finance_module_password, create_session_token, ensure_storage, get_storage_mode, normalize_allowed_views, read_state, read_users, register_user, sanitize_account_public, verify_finance_module_password, verify_session_token, write_state, write_users
 from api.storage import AccountConflict, account_for_permissions, update_user_permissions
@@ -261,7 +262,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             raise ApiError('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。',409,conflict=True)
     if require_version and entity == 'orders' and previous and 'sortOrder' in payload and payload['sortOrder'] != previous.get('sortOrder'):
         raise ApiError('排序必須整批儲存，請重新整理網站後再拖移排序。',409,conflict=True)
-    if entity == 'orders' and previous:
+    if (entity == 'orders' or entity in FINANCE_FIELDS) and previous:
         payload={**previous,**payload}
     if entity == 'orders':
         # Existing legacy orders may have no trustworthy creation date. Never
@@ -283,21 +284,32 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         payload={key:value for key,value in payload.items() if key not in {'_updatedAt','_expectedVersion'}}
         guards={(entity,record_id):int((previous or {}).get('_updatedAt') or 0)}
         if entity != 'orders':
+            if entity in FINANCE_FIELDS:
+                validate_finance_amounts(entity, payload, previous)
             if entity == 'receivables':
+                linked_id = payload.get('orderId')
+                if linked_id and linked_id != (previous or {}).get('orderId'):
+                    linked_order = get_record('orders', linked_id)
+                    if not linked_order:
+                        raise ApiError('找不到要關聯的工單，請重新核對應收款。', 409, conflict=True)
+                    guards[('orders', linked_id)] = linked_order['_updatedAt']
                 name = str(payload.get('customer') or '').strip()
                 matched = customer_ids_by_name([name], include_inactive=True).get(name.lower()) if name else None
                 if matched:
                     payload['customerId'] = matched
                 else:
                     payload.pop('customerId', None)
-            result=write_record_batch([(entity,record_id,payload)],expected_versions=guards, **({'unique_inventory':True} if entity == 'inventory' else {}))
+                if payload.get('source') == 'auto-order':
+                    payload['financeReviewed'] = True
+            result=write_record_batch([(entity,record_id,payload)],expected_versions=guards,
+                **({'unique_inventory':True} if entity == 'inventory' else {'unique_receivable_links':True} if entity == 'receivables' else {}))
             return {**result,'id':record_id}
         writes, linked_deletes, guards = prepare_order_write(account, record_id, payload, previous)
         options = {}
         if not previous and not payload.get('orderNumber'):
             day = datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d')
             options['auto_order_prefix'] = f'WO-{day}-'
-        result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True,**options)
+        result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True,unique_receivable_links=True,**options)
         timestamps = {key: payload[key] for key in ('createdAt', 'completedAt') if key in payload}
         relations = {key: payload.get(key) for key in ('billingCustomerId', 'upstreamCustomerId', 'downstreamCustomerId')}
         return {**result, 'id': record_id, **timestamps, 'customerRelations': relations}
@@ -418,19 +430,23 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
             except (ValueError,TypeError):raise ApiError('invalid record version',400)
             if expected_version != int((order or {}).get('_updatedAt') or 0):
                 raise ApiError('這張工單已被其他人更新，已取消刪除，請先核對最新資料。',409,conflict=True)
-        order_number=str((order or {}).get('orderNumber') or '').strip()
+        order_number = str((order or {}).get('orderNumber') or '').strip().lower()
         candidates = _related_receivables([record_id], {order_number})
-        has_legacy_match = order_number and any(not row.get('orderId') and str(row.get('orderNumber') or '').strip() == order_number
-                                                for row in candidates)
-        ambiguous = has_legacy_match and any(row.get('id') != record_id and str(row.get('orderNumber') or '').strip() == order_number
-                                             for row in _orders_by_number({order_number}))
-        linked=[row for row in candidates if row.get('source')=='auto-order' and
-                (row.get('orderId')==record_id or (not row.get('orderId') and order_number and not ambiguous and str(row.get('orderNumber') or '').strip()==order_number))]
-        if any(_number(row.get('received')) != 0 for row in linked):
-            raise ApiError('這張工單已有收款紀錄，請先請財務人員核對帳款。', 409, conflict=True)
+        exact = [row for row in candidates if row.get('orderId') == record_id]
+        legacy = [row for row in candidates if order_number and not row.get('orderId')
+                  and str(row.get('orderNumber') or '').strip().lower() == order_number]
+        ambiguous = legacy and any(row.get('id') != record_id and
+                                   str(row.get('orderNumber') or '').strip().lower() == order_number
+                                   for row in _orders_by_number({order_number}))
+        if ambiguous:
+            raise ApiError('有舊應收款可能屬於此工單，請先核對關聯再刪除。', 409, conflict=True)
+        linked = exact + legacy
+        if len(linked) > 1 or any(keep_receivable(row, adjusted_receivable_terms(row, order or {})) for row in linked):
+            raise ApiError('這張工單已有財務紀錄，請先請財務人員核對帳款。', 409, conflict=True)
         guards={('orders',record_id):int((order or {}).get('_updatedAt') or 0)}
         guards.update({('receivables',row['id']):int(row.get('_updatedAt') or 0) for row in linked})
-        try:result=write_record_batch([], [('orders',record_id),*(('receivables',row['id']) for row in linked)], expected_versions=guards)
+        try:result=write_record_batch([], [('orders',record_id),*(('receivables',row['id']) for row in linked)],
+                                      expected_versions=guards, deleting_order_link=(record_id, order_number))
         except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
         return {**result,'id':record_id,'deletedLinkedReceivables':len(linked)}
     return delete_record(entity,record_id)
@@ -506,12 +522,17 @@ def _fill_recognized_customer_address(recognized):
         if candidates:
             recognized['customerCandidates'] = {'downstream': candidates}
             recognized['reviewFields'] = list(dict.fromkeys([*(recognized.get('reviewFields') or []), 'downstream']))
-    if customer and str(customer.get('address') or '').strip():
-        recognized['downstream']=customer.get('name') or downstream
-        recognized['address']=str(customer['address']).strip()
-        recognized['addressSource']='customer-system'
-    elif str(recognized.get('address') or '').strip():
-        recognized['addressSource']='image-downstream-destination'
+    image_address = str(recognized.get('address') or '').strip()
+    master_address = str((customer or {}).get('address') or '').strip()
+    if image_address:
+        recognized['addressSource'] = 'image-downstream-destination'
+        if master_address and master_address != image_address:
+            recognized['customerAddress'] = master_address
+            recognized['reviewFields'] = list(dict.fromkeys([*(recognized.get('reviewFields') or []), 'address']))
+    elif master_address:
+        recognized['downstream'] = customer.get('name') or downstream
+        recognized['address'] = master_address
+        recognized['addressSource'] = 'customer-system'
     return recognized
 def _customer_names_for_ai():
     rows=list_records('customers',1,200).get('items') or []
@@ -830,7 +851,7 @@ def execute_trip_payload(token,payload):
     numbers = {str(row.get('orderNumber') or '').strip() or f"ORDER-{row['id']}" for row in orders}
     receivables = _related_receivables(order_ids, numbers)
     legacy_numbers = {str(row.get('orderNumber') or '').strip() for row in receivables if not row.get('orderId')}
-    possible_duplicates = _orders_by_number(legacy_numbers & numbers) if legacy_numbers & numbers else []
+    possible_duplicates = _orders_by_number(legacy_numbers) if legacy_numbers else []
     changed_at = datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds')
     writes, deletes, guards, updated_orders, missing = [], [], {}, [], []
     already_sent = 0
@@ -858,7 +879,7 @@ def execute_trip_payload(token,payload):
 
     if writes:
         try:
-            saved = write_record_batch(writes, deletes, expected_versions=guards, unique_orders=True)
+            saved = write_record_batch(writes, deletes, expected_versions=guards, unique_orders=True, unique_receivable_links=True)
         except RecordConflict as err:
             raise ApiError('工單或帳款已變更，整趟未更新。請重新核對路線。', 409, conflict=True) from err
         updated_orders = [{**order, '_updatedAt': saved['updatedAt']} for order in updated_orders]

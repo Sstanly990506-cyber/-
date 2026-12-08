@@ -10,6 +10,7 @@ from threading import Lock
 
 from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
+from api.finance_amounts import nonnegative_number
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -139,7 +140,7 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
         'payables': ('date', 'amount', 'paid'),
     }
     if reports:
-        fields['orders'] += ('billingCustomerId', 'billingCustomer', 'upstream', 'downstream', 'actualCost')
+        fields['orders'] += ('billingCustomerId', 'billingCustomer', 'upstream', 'downstream', 'actualCost', 'itemName')
         fields['receivables'] += ('customer', 'customerId')
         fields['payables'] += ('vendor', 'item')
     if not storage.DATABASE_URL:
@@ -151,24 +152,28 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
                 for rid, record in source.get(entity, {}).items():
                     data = record['data']
                     day = business_day(data.get(field))
-                    if not record.get('deleted') and day and start <= day <= end:
+                    if not record.get('deleted') and (day is None or start <= day <= end):
                         linked_ids.add(rid if entity == 'orders' else data.get('orderId'))
-                        linked_numbers.add(str(data.get('orderNumber') or '').strip())
+                        linked_numbers.add(str(data.get('orderNumber') or '').strip().lower())
             linked_ids.discard(None)
             linked_ids.discard('')
             linked_numbers.discard('')
+            order_numbers = {rid: str(row['data'].get('orderNumber') or '').strip().lower()
+                             for rid, row in source.get('orders', {}).items() if not row.get('deleted')}
+            linked_numbers.update(order_numbers[rid] for rid in linked_ids if order_numbers.get(rid))
+            linked_ids.update(rid for rid, number in order_numbers.items() if number in linked_numbers)
         result = {}
         for entity, keys in fields.items():
             rows = sorted(source.get(entity, {}).items(), key=lambda item: (-int(item[1].get('updatedAt') or 0), item[0]))
             result[entity] = []
             for rid, value in rows:
                 data = value['data']
-                if value.get('deleted') or (not reports and entity == 'orders' and data.get('status') not in ('已完成', '已送出')):
+                if value.get('deleted') or (not reports and not include_linked and entity == 'orders' and data.get('status') not in ('已完成', '已送出')):
                     continue
                 day = business_day(data.get('orderDate' if entity == 'orders' else 'date'))
                 if entity != 'payables' and day and not start <= day <= end:
                     order_id = rid if entity == 'orders' else data.get('orderId')
-                    if order_id not in linked_ids and str(data.get('orderNumber') or '').strip() not in linked_numbers:
+                    if order_id not in linked_ids and str(data.get('orderNumber') or '').strip().lower() not in linked_numbers:
                         continue
                 result[entity].append({**{key: data.get(key) for key in keys}, 'id': rid, '_updatedAt': int(value.get('updatedAt') or 0)})
         return result
@@ -180,17 +185,25 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
     orders, receivables, payables = projections
     links_cte = ''
     links_filter = ''
-    params = [list(fields), reports]
+    params = [list(fields), reports or include_linked]
     if include_linked:
         links_cte = ''', monthly_links AS MATERIALIZED (
             SELECT CASE entity WHEN 'orders' THEN record_id ELSE data_json->>'orderId' END AS oid,
-                   nullif(btrim(data_json->>'orderNumber'), '') AS number
-            FROM candidates JOIN business_days USING (raw_day)
-            WHERE entity IN ('orders','receivables') AND day BETWEEN %s::date AND %s::date
+                   nullif(lower(btrim(data_json->>'orderNumber')), '') AS number
+            FROM candidates LEFT JOIN business_days USING (raw_day)
+            WHERE entity IN ('orders','receivables') AND COALESCE(day BETWEEN %s::date AND %s::date, TRUE)
+        ), linked_numbers AS MATERIALIZED (
+            SELECT number FROM monthly_links WHERE number IS NOT NULL
+            UNION SELECT nullif(lower(btrim(data_json->>'orderNumber')), '') FROM candidates
+                  WHERE entity='orders' AND record_id IN (SELECT oid FROM monthly_links)
+        ), linked_ids AS MATERIALIZED (
+            SELECT oid FROM monthly_links WHERE oid IS NOT NULL
+            UNION SELECT record_id FROM candidates WHERE entity='orders'
+                  AND lower(btrim(data_json->>'orderNumber')) IN (SELECT number FROM linked_numbers)
         )'''
         links_filter = ''' OR (CASE entity WHEN 'orders' THEN record_id ELSE nullif(data_json->>'orderId','') END)
-                              IN (SELECT oid FROM monthly_links)
-                           OR btrim(data_json->>'orderNumber') IN (SELECT number FROM monthly_links)'''
+                              IN (SELECT oid FROM linked_ids)
+                           OR lower(btrim(data_json->>'orderNumber')) IN (SELECT number FROM linked_numbers)'''
         params.extend((start, end))
     params.extend((start, end))
     with storage.get_read_connection() as conn, conn.cursor() as cur:
@@ -932,28 +945,61 @@ def customer_ids_by_name(names, *, include_inactive=False):
     return {name: ids[0] for name, ids in matched.items() if len(ids) == 1}
 
 
-def list_statement_orders(customer, month, statuses, customer_id=''):
-    ensure_record_storage()
-    if storage.DATABASE_URL:
-        with storage.get_read_connection() as conn, conn.cursor() as cur:
-            cur.execute("""
-                SELECT record_id, data_json FROM app_records
-                WHERE entity = 'orders' AND NOT deleted
-                  AND ((%s <> '' AND data_json->>'billingCustomerId' = %s)
-                    OR (coalesce(data_json->>'billingCustomerId', '') = '' AND
-                        lower(btrim(coalesce(nullif(data_json->>'billingCustomer', ''), data_json->>'upstream'))) = lower(%s)))
-                  AND to_char(app_business_day(data_json->>'orderDate'), 'YYYY-MM') = %s
-                  AND data_json->>'status' = ANY(%s)
-            """, (customer_id, customer_id, customer, month, statuses))
-            return [{**row['data_json'], 'id': row['record_id']} for row in cur.fetchall()]
-    with RECORDS_LOCK:
-        rows = _load_local().get('orders', {})
-    return [{**row['data'], 'id': rid} for rid, row in rows.items()
+def _statement_orders(customer, month, statuses, customer_id, *, cur=None, local=None):
+    if cur is not None:
+        cur.execute("""
+            SELECT record_id, data_json FROM app_records
+            WHERE entity = 'orders' AND NOT deleted
+              AND ((%s <> '' AND data_json->>'billingCustomerId' = %s)
+                OR (coalesce(data_json->>'billingCustomerId', '') = '' AND
+                    lower(btrim(coalesce(nullif(data_json->>'billingCustomer', ''), data_json->>'upstream'))) = lower(%s)))
+              AND to_char(app_business_day(data_json->>'orderDate'), 'YYYY-MM') = %s
+              AND data_json->>'status' = ANY(%s)
+        """, (customer_id, customer_id, customer, month, statuses))
+        return [{**row['data_json'], 'id': row['record_id']} for row in cur.fetchall()]
+    return [{**row['data'], 'id': rid} for rid, row in local.get('orders', {}).items()
             if not row.get('deleted')
             and (row['data']['billingCustomerId'] == customer_id if row['data'].get('billingCustomerId') else
                  str(row['data'].get('billingCustomer') or row['data'].get('upstream') or '').strip().lower() == customer.lower())
             and str(business_day(row['data'].get('orderDate')))[:7] == month
             and row['data'].get('status') in statuses]
+
+
+def list_statement_orders(customer, month, statuses, customer_id=''):
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            return _statement_orders(customer, month, statuses, customer_id, cur=cur)
+    with RECORDS_LOCK:
+        local = _load_local()
+    return _statement_orders(customer, month, statuses, customer_id, local=local)
+
+
+def statement_records(customer_id, month, statuses):
+    """Read the customer, potential namesakes and invoice lines at the same instant."""
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_read_connection() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+            cur.execute("""SELECT c.record_id, c.data_json FROM app_records c JOIN app_records selected
+                ON lower(btrim(c.data_json->>'name'))=lower(btrim(selected.data_json->>'name'))
+                WHERE selected.entity='customers' AND selected.record_id=%s AND NOT selected.deleted
+                  AND c.entity='customers' AND NOT c.deleted
+                ORDER BY (c.record_id = selected.record_id) DESC LIMIT 2""", (customer_id,))
+            matches = [{**r['data_json'], 'id': r['record_id']} for r in cur.fetchall()]
+            if len(matches) != 1:
+                return matches, []
+            return matches, _statement_orders(matches[0]['name'].strip(), month, statuses, customer_id, cur=cur)
+    with RECORDS_LOCK:
+        local = _load_local()
+    table = local.get('customers', {})
+    selected = table.get(customer_id)
+    if not selected or selected.get('deleted'):
+        return [], []
+    name = str(selected['data'].get('name') or '').strip()
+    matches = [{**row['data'], 'id': rid} for rid, row in table.items()
+               if not row.get('deleted') and str(row['data'].get('name') or '').strip().lower() == name.lower()]
+    return matches, _statement_orders(name, month, statuses, customer_id, local=local) if len(matches) == 1 else []
 
 
 def get_records_by_ids(entity, ids):
@@ -975,10 +1021,10 @@ def related_receivables(order_ids, order_numbers):
     ensure_record_storage()
     with storage.get_read_connection() as conn, conn.cursor() as cur:
         cur.execute("""SELECT record_id, data_json, updated_at FROM app_records
-            WHERE entity='receivables' AND NOT deleted AND data_json->>'source'='auto-order'
+            WHERE entity='receivables' AND NOT deleted
               AND (data_json->>'orderId'=ANY(%s)
-                OR (COALESCE(data_json->>'orderId', '')='' AND btrim(data_json->>'orderNumber')=ANY(%s)))
-            ORDER BY updated_at DESC, record_id""", (list(order_ids), sorted(set(order_numbers) - {''})))
+                OR (COALESCE(data_json->>'orderId', '')='' AND lower(btrim(data_json->>'orderNumber'))=ANY(%s)))
+            ORDER BY updated_at DESC, record_id""", (list(order_ids), sorted({n.strip().lower() for n in order_numbers if n.strip()})))
         return [{**row['data_json'], 'id': row['record_id'], '_updatedAt': row['updated_at']} for row in cur.fetchall()]
 
 
@@ -987,7 +1033,7 @@ def orders_by_number(order_numbers):
     with storage.get_read_connection() as conn, conn.cursor() as cur:
         cur.execute("""SELECT record_id, data_json->>'orderNumber' AS number
             FROM app_records WHERE entity='orders' AND NOT deleted
-                AND btrim(data_json->>'orderNumber')=ANY(%s)""", (sorted(set(order_numbers)),))
+                AND lower(btrim(data_json->>'orderNumber'))=ANY(%s)""", (sorted({n.strip().lower() for n in order_numbers if n.strip()}),))
         return [{'id': row['record_id'], 'orderNumber': row['number']} for row in cur.fetchall()]
 
 
@@ -1034,7 +1080,8 @@ def local_record_tick(records):
 
 
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
-                       unique_inventory=False, auto_order_prefix=None):
+                       unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
+                       deleting_order_link=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1044,19 +1091,24 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
         prepared.append((entity, record_id, {**data, 'id': record_id}))
     deletes = tuple(deletes)
     customer_writes = {rid: data for entity, rid, data in prepared if entity == 'customers'}
+    receipt_writes = {rid: row for entity, rid, row in prepared
+                      if entity == 'receivables' and unique_receivable_links}
+    def receipt_link(row):
+        return (row.get('orderId') or '', str(row.get('orderNumber') or '').strip().lower())
     expected_versions = expected_versions or {}
     tick = _now()
     assigned_number = None
 
     def assign_number(numbers):
         nonlocal assigned_number
-        occupied = {str(number or '').strip() for number in numbers}
-        previous = (number.removeprefix(auto_order_prefix).lstrip('0') for number in occupied
-                    if number.startswith(auto_order_prefix))
+        occupied = {str(number or '').strip().lower() for number in numbers}
+        prefix = auto_order_prefix.lower()
+        previous = (number.removeprefix(prefix).lstrip('0') for number in occupied
+                    if number.startswith(prefix))
         greatest = max((int(suffix) for suffix in previous
                         if suffix.isascii() and suffix.isdigit() and len(suffix) <= 12), default=0)
         suffix = greatest + 1
-        while f'{auto_order_prefix}{suffix:03d}' in occupied:
+        while f'{prefix}{suffix:03d}' in occupied:
             suffix += 1
         assigned_number = f'{auto_order_prefix}{suffix:03d}'
         for entity, _, row in prepared:
@@ -1071,15 +1123,48 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             if actual != expected:
                 raise RecordConflict('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。')
             tick = max(tick, actual + 1)
+        if deleting_order_link:
+            oid, number = deleting_order_link
+            for (entity, rid), entry in current.items():
+                if entity != 'receivables' or entry.get('deleted') or (entity, rid) in expected_versions:
+                    continue
+                linked_oid, linked_number = receipt_link(entry['data'])
+                if linked_oid == oid or (not linked_oid and number and number == linked_number):
+                    raise RecordConflict('工單已有新的應收紀錄，請先核對帳款再刪除。')
+        active_receipts = {rid: row['data'] for (entity, rid), row in current.items()
+                           if entity == 'receivables' and not row.get('deleted')} if receipt_writes else {}
+        for rid, receipt in receipt_writes.items():
+            old = current.get(('receivables', rid)) or {}
+            old_data = old.get('data', {}) if not old.get('deleted') else {}
+            oid, number = receipt_link(receipt)
+            old_oid, old_number = receipt_link(old_data)
+            if old_data and ((oid and oid == old_oid) or (oid, number) == (old_oid, old_number)):
+                continue
+            resolving = bool(oid and not old_oid and old_number and old_number == number)
+            for other_id, other in active_receipts.items():
+                if other_id == rid:
+                    continue
+                other_oid, other_number = receipt_link(other)
+                if ((oid and oid == other_oid) or (number and number == other_number
+                        and (not oid or (not other_oid and not resolving)))):
+                    raise RecordConflict('這張工單已有應收紀錄，請重新核對款項。')
+            active_receipts[rid] = receipt
         if unique_orders:
+            batch_numbers = {}
             for entity, record_id, data in prepared:
                 if entity == 'orders' and (current.get((entity, record_id)) or {}).get('deleted'):
                     raise RecordConflict('這張工單已刪除，請保留草稿並核對工單。')
                 number = str(data.get('orderNumber') or '').strip()
                 if entity != 'orders' or not number:
                     continue
-                if any(e == 'orders' and rid != record_id and not row.get('deleted')
-                       and str(row['data'].get('orderNumber') or '').strip() == number
+                existing = current.get((entity, record_id))
+                if existing and str(existing['data'].get('orderNumber') or '').strip() == number:
+                    # An unrelated edit to a legacy namesake creates no new collision.
+                    continue
+                key = number.lower()
+                if batch_numbers.setdefault(key, record_id) != record_id or any(
+                       e == 'orders' and rid != record_id and not row.get('deleted')
+                       and str(row['data'].get('orderNumber') or '').strip().lower() == key
                        for (e, rid), row in current.items()):
                     raise DuplicateOrderNumber(f'工單編號已存在：{number}，請使用其他編號。')
 
@@ -1114,8 +1199,14 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 with conn.cursor() as cur:
                     entities = {entity for entity, _, _ in prepared}
                     entities.update(entity for entity, _ in (*deletes, *expected_versions))
+                    if deleting_order_link:
+                        entities.add('receivables')
                     lock_record_entities(cur, entities)
                     current = {}
+                    if auto_order_prefix:
+                        cur.execute("SELECT data_json->>'orderNumber' AS number FROM app_records WHERE entity='orders' AND lower(btrim(data_json->>'orderNumber')) LIKE %s",
+                                    (auto_order_prefix.lower() + '%',))
+                        assign_number(row['number'] for row in cur.fetchall())
                     for entity, record_id in expected_versions:
                         cur.execute('SELECT data_json, updated_at, deleted FROM app_records WHERE entity=%s AND record_id=%s', (entity, record_id))
                         row = cur.fetchone()
@@ -1129,19 +1220,26 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                         for entity, record_id, data in prepared:
                             if entity != 'orders' or not data.get('orderNumber'):
                                 continue
-                            cur.execute("SELECT record_id, data_json, updated_at FROM app_records WHERE entity='orders' AND deleted=FALSE AND btrim(data_json->>'orderNumber')=%s", (str(data['orderNumber']).strip(),))
+                            cur.execute("SELECT record_id, data_json, updated_at FROM app_records WHERE entity='orders' AND NOT deleted AND lower(btrim(data_json->>'orderNumber'))=%s", (str(data['orderNumber']).strip().lower(),))
                             for row in cur.fetchall():
                                 current[('orders', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
+                    if receipt_writes or deleting_order_link:
+                        links = [receipt_link(row) for row in receipt_writes.values()]
+                        if deleting_order_link:
+                            links.append(deleting_order_link)
+                        cur.execute("""SELECT record_id, data_json, updated_at FROM app_records
+                            WHERE entity='receivables' AND NOT deleted AND (data_json->>'orderId'=ANY(%s)
+                            OR lower(btrim(data_json->>'orderNumber'))=ANY(%s))""",
+                                    ([oid for oid, _ in links if oid], [number for _, number in links if number]))
+                        for row in cur.fetchall():
+                            current[('receivables', row['record_id'])] = {
+                                'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
                     if unique_inventory:
                         materials = [str(data.get('material') or data.get('name') or '').strip() for entity, _, data in prepared if entity == 'inventory']
                         cur.execute("SELECT record_id, data_json, updated_at FROM app_records WHERE entity='inventory' AND deleted=FALSE AND COALESCE(NULLIF(btrim(data_json->>'material'), ''), btrim(data_json->>'name'))=ANY(%s)", (materials,))
                         for row in cur.fetchall():
                             current[('inventory', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
                     validate(current)
-                    if auto_order_prefix:
-                        cur.execute("SELECT data_json->>'orderNumber' AS number FROM app_records WHERE entity='orders' AND btrim(data_json->>'orderNumber') LIKE %s",
-                                    (auto_order_prefix + '%',))
-                        assign_number(row['number'] for row in cur.fetchall())
                     tick = allocate_record_tick(cur)
                     versions = []
                     for entity, record_id, data in prepared:
@@ -1159,9 +1257,9 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
         with RECORDS_LOCK:
             records = _load_local()
             tick = local_record_tick(records)
-            validate({(entity, rid): row for entity, rows in records.items() for rid, row in rows.items()})
             if auto_order_prefix:
                 assign_number(entry['data'].get('orderNumber') for entry in records.get('orders', {}).values())
+            validate({(entity, rid): row for entity, rows in records.items() for rid, row in rows.items()})
             for entity, record_id, data in prepared:
                 if (unique_inventory or customer_writes) and len(prepared) > 1:
                     tick += 1
@@ -1370,12 +1468,8 @@ def validate_backup_fields(entity, row):
         value = row.get(field)
         if value is None or value == '':
             continue
-        try:
-            valid = not isinstance(value, bool) and math.isfinite(float(value))
-        except (ValueError, TypeError, OverflowError):
-            valid = False
-        if not valid:
-            errors.append((field, f'{field} 須為有效數字'))
+        if not nonnegative_number(value):
+            errors.append((field, f'{field} 須為有效的非負數字'))
     if entity == 'orders' and row.get('status') not in (
         None, '', '未完成', '進行中', '完成', '已完成', '送出', '已出貨', '已送出', '取消', '已取消',
     ):
@@ -1407,9 +1501,10 @@ def validate_backup_records(records_by_entity, *, adjustments=None):
             seen.add(record_id)
             number = str(row.get('orderNumber') or '').strip()
             if entity == 'orders' and number:
-                if number in order_numbers:
-                    raise ValueError(f'備份內工單編號「{number}」重複，第 {order_numbers[number]} 筆與第 {index + 1} 筆。')
-                order_numbers[number] = index + 1
+                number_key = number.lower()
+                if number_key in order_numbers:
+                    raise ValueError(f'備份內工單編號「{number}」重複，第 {order_numbers[number_key]} 筆與第 {index + 1} 筆。')
+                order_numbers[number_key] = index + 1
             payload = {key: value for key, value in row.items() if key != '_updatedAt'}
             errors = validate_backup_fields(entity, payload)
             for field, message in errors:
@@ -1423,7 +1518,8 @@ def validate_backup_records(records_by_entity, *, adjustments=None):
                 if adjustments is not None:
                     adjustments[status] = adjustments.get(status, 0) + 1
             # Validate serialization before touching either records or settings.
-            json.dumps(payload, allow_nan=False)
+            if not errors:
+                json.dumps(payload, allow_nan=False)
             prepared.append((entity, record_id, {**payload, 'id': record_id}))
     if invalid:
         raise BackupFieldError(list(invalid.values()))

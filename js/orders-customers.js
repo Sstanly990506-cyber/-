@@ -94,8 +94,13 @@ function selectCompanySuggestion(input, list, button) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
   if (input.id === 'downstreamInput' && button.dataset.customerAddress) {
-    $('orderAddress').value = button.dataset.customerAddress;
-    $('orderAddress').dispatchEvent(new Event('input', { bubbles: true }));
+    const address = $('orderAddress');
+    const master = button.dataset.customerAddress;
+    if (!address.value.trim() || address.value === master ||
+        window.confirm(`目前送貨地址為「${address.value}」。要改用「${button.dataset.customerName}」的主檔地址「${master}」嗎？`)) {
+      address.value = master;
+    }
+    address.dispatchEvent(new Event('input', { bubbles: true }));
   }
   hideCompanySuggestions(input, list);
   input.focus({ preventScroll: true });

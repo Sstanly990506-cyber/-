@@ -29,7 +29,10 @@ async function harness(fetch) {
   }, { context });
   const http = new vm.SourceTextModule(fs.readFileSync(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
   const mod = new vm.SourceTextModule(source, { context });
-  await mod.link(path => path.startsWith('./api-read.js') ? http : shared);
+  const deps = new Map([['api-read', http], ...['busy-action', 'log-pages'].map(name => [
+    name, new vm.SourceTextModule(fs.readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8'), { context }),
+  ])]);
+  await mod.link(path => deps.get(path.slice(2).split('.js')[0]) || shared);
   await mod.evaluate();
   mod.namespace.bindNotificationEvents(state, () => {}, () => {});
   const run = async () => { while(timers.size) { const fns = [...timers.values()]; timers.clear(); fns.forEach(fn => fn()); await settle(); } await settle(); };

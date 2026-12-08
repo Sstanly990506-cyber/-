@@ -213,6 +213,17 @@ class AiOrderTests(unittest.TestCase):
         result = ai_orders.normalize_recognized_order({'orderDate': '115-07-31（五）'})
         self.assertEqual(result['orderDate'], '2026-07-31')
 
+    def test_invalid_calendar_dates_preserve_the_photo_text_across_both_normalization_steps(self):
+        for raw in ['115/02/31', '2026-02-29', '看不清楚']:
+            with self.subTest(raw=raw):
+                result = ai_orders.normalize_recognized_order({'orderDate': raw})
+                result = ai_orders.normalize_recognized_order(result)
+                self.assertEqual(result['orderDate'], '')
+                self.assertEqual(result['unrecognizedOrderDate'], raw)
+                self.assertIn('orderDate', result['reviewFields'])
+        for raw in ['113/02/29', '2024-02-29', '2024/2/29（四）']:
+            self.assertEqual(ai_orders.normalize_recognized_order({'orderDate': raw})['orderDate'], '2024-02-29')
+
     def test_recognition_status_exposes_rules_version(self):
         status = ai_orders.get_order_recognition_status()
         self.assertEqual(status['rulesVersion'], '20260715-process-anchor-1')

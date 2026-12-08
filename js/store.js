@@ -46,7 +46,6 @@ const VIEW_KEYS = {
 const PAGER_ANCHORS = {
   customers: 'customersTbody',
   orders: 'ordersTbody',
-  audits: 'auditTbody',
   inventoryItems: 'inventoryTbody',
 };
 
@@ -79,7 +78,7 @@ export const state = {
   dashboardSummary: null,
   reportRange: { start: '', end: '' },
   financeScreen: 'main',
-  auditFilter: { start: '', end: '', keyword: '', user: '', field: '', anomalyOnly: false },
+  logRevisions: { audits: 0, events: 0 },
   orderStatusFilter: '全部',
   orderScreen: 'list',
   authToken: null,
@@ -227,8 +226,6 @@ function normalizeStateData() {
   state.priceRules = unique(state.priceRules).map(normalizePriceRule);
 
   state.inventoryItems = unique(state.inventoryItems);
-  state.audits = (state.audits || []).slice(0, 500);
-  state.systemEvents = (state.systemEvents || []).slice(0, 500);
   state.settings = mergeSettings(state.settings || {});
 }
 
@@ -265,6 +262,7 @@ export function setAuthToken(token, accountId = null) {
     state.financeRevision = 0;
     state.financeInvoiceRevision = 0;
     state.lineTaskRevision = 0;
+    state.logRevisions = { audits: 0, events: 0 };
   }
   state.authToken = nextToken;
   state.accountId = nextAccountId;
@@ -1131,6 +1129,7 @@ async function pullServerChanges() {
     if (data.changes?.length) {
       timing?.measure?.('sanqing:sync-merge', { start: mergeStart, end: timing.now(), detail: { records: data.changes.length } });
       const entities = new Set(data.changes.map(change => change.entity));
+      for (const entity of ['audits', 'events']) if (entities.has(entity)) state.logRevisions[entity]++;
       if (data.changes.some(change => change.entity === 'events' && (change.deleted || change.data?.kind === 'line_task'))) {
         state.lineTaskRevision++;
       }
@@ -1213,7 +1212,6 @@ export function appendSystemEvent(message, level = 'info', meta = {}) {
     message,
     meta,
   });
-  if (state.systemEvents.length > 500) state.systemEvents.length = 500;
 }
 
 export function getIntegrityReport() {

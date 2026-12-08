@@ -7,57 +7,71 @@ from api.finance_amounts import ZERO, money_decimal
 
 
 def linked_receivables(rows):
-    receivables = {}
-    ids_by_number = defaultdict(list)
+    orders_by_number = defaultdict(list)
+    orders = {}
     for order in rows['orders']:
-        if order.get('status') not in ('已完成', '已送出'):
-            continue
         number = str(order.get('orderNumber') or '').strip() or f"ORDER-{order['id']}"
-        ids_by_number[number].append(order['id'])
-        receivables[order['id']] = {
-            'customerId': order.get('billingCustomerId'), 'key': order['id'], 'orderId': order['id'], '_updatedAt': order.get('_updatedAt', 0),
-            'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
-            'orderNumber': number, 'date': order.get('orderDate') or '',
-            'amount': money_decimal(order.get('totalPrice')), 'received': ZERO,
-        }
-    orders_by_id = dict(receivables)
-    receipt_keys = []
-    counts = defaultdict(int)
+        orders_by_number[number.lower()].append(order)
+        if order.get('status') in ('已完成', '已送出'):
+            orders[order['id']] = {
+                'customerId': order.get('billingCustomerId'), 'key': order['id'], 'orderId': order['id'],
+                '_updatedAt': order.get('_updatedAt', 0),
+                'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
+                'orderNumber': number, 'date': order.get('orderDate') or '',
+                'amount': money_decimal(order.get('totalPrice')), 'received': ZERO,
+            }
+
+    groups = defaultdict(list)
+    uncertain_ids = set()
     for receipt in rows['receivables']:
-        number = str(receipt.get('orderNumber') or '').strip()
-        candidates = ids_by_number[number]
-        key = receipt.get('orderId') or (candidates[0] if len(candidates) == 1 else ('legacy:' + number if number else receipt['id']))
-        receipt_keys.append((receipt, key, len(candidates) > 1 and not receipt.get('orderId')))
-        counts[key] += 1
-    for receipt, key, ambiguous_order in receipt_keys:
-        order = orders_by_id.get(key)
-        duplicate = counts[key] > 1 or ambiguous_order
-        if duplicate:
-            # Keep each source record visible without silently selecting one.
-            linked = dict(order or {'orderId': receipt.get('orderId'), 'orderNumber': receipt.get('orderNumber') or '(未命名工單)',
-                                    'date': '', 'customer': '-', 'amount': ZERO})
-            linked['key'] = 'receivable:' + str(receipt['id'])
-            linked['needsReview'] = True
-        else:
-            linked = receivables.setdefault(key, {'key': key, 'orderId': receipt.get('orderId'), 'orderNumber': receipt.get('orderNumber') or '(未命名工單)',
-                                                 'date': '', 'customer': '-', 'amount': ZERO})
-        # A legacy receipt's name can match multiple customer records. Its
-        # customer identity must never be inferred from its linked order.
-        if receipt.get('customerId'):
-            linked['customerId'] = receipt['customerId']
-        elif receipt.get('customer'):
-            linked['customerId'] = None
-        linked['receivableId'] = receipt['id']
-        linked['_updatedAt'] = receipt.get('_updatedAt', 0)
-        if receipt.get('amount') is not None:
-            linked['amount'] = money_decimal(receipt['amount'])
-        linked['date'] = receipt.get('date') or linked['date']
-        linked['customer'] = receipt.get('customer') or linked['customer']
-        linked['received'] = money_decimal(receipt.get('received'))
-        if duplicate:
-            receivables.pop(key, None)
-            receivables[linked['key']] = linked
-    return list(receivables.values())
+        order_id = receipt.get('orderId')
+        number = str(receipt.get('orderNumber') or '').strip().lower()
+        candidates = orders_by_number[number] if number and not order_id else []
+        if len(candidates) == 1:
+            order_id = candidates[0]['id']
+        elif candidates:
+            uncertain_ids.update(order['id'] for order in candidates)
+        key = ('order', order_id) if order_id else (('number', number) if number else ('receipt', receipt['id']))
+        groups[key].append(receipt)
+
+    # Any candidate could own the orphan receipt, even one with another receipt on file.
+    for order_id in uncertain_ids.intersection(orders):
+        orders[order_id]['needsReview'] = True
+    items = dict(orders)
+    for (kind, identity), receipts in groups.items():
+        order = orders.get(identity) if kind == 'order' else None
+        if order is not None:
+            items.pop(identity, None)
+        candidates = orders_by_number[identity] if kind == 'number' else []
+        needs_review = len(receipts) > 1 or len(candidates) > 1 or (kind == 'order' and identity in uncertain_ids)
+        for receipt in receipts:
+            linked = dict(order or {
+                'orderId': identity if kind == 'order' else None,
+                'orderNumber': receipt.get('orderNumber') or '(未命名工單)',
+                'date': '', 'customer': '-', 'amount': ZERO,
+            })
+            key = (identity if kind == 'order' else
+                   ('legacy:' + identity if kind == 'number' else receipt['id']))
+            if needs_review:
+                key = 'receivable:' + str(receipt['id'])
+                linked['needsReview'] = True
+            if candidates:
+                linked['candidateOrders'] = [{
+                    'id': row['id'], 'orderNumber': row.get('orderNumber'), 'date': row.get('orderDate'),
+                    'customer': row.get('billingCustomer') or row.get('downstream') or row.get('upstream'),
+                    'amount': float(money_decimal(row.get('totalPrice'))), 'itemName': row.get('itemName'),
+                    'status': row.get('status'), '_updatedAt': row.get('_updatedAt', 0),
+                } for row in candidates if ('order', row['id']) not in groups]
+            # A legacy receipt's customer name can refer to more than one company.
+            if receipt.get('customerId') or receipt.get('customer'):
+                linked['customerId'] = receipt.get('customerId') or None
+            if receipt.get('amount') is not None:
+                linked['amount'] = money_decimal(receipt['amount'])
+            linked.update(key=key, receivableId=receipt['id'], _updatedAt=receipt.get('_updatedAt', 0),
+                          date=receipt.get('date') or linked['date'], customer=receipt.get('customer') or linked['customer'],
+                          received=money_decimal(receipt.get('received')))
+            items[('receipt', receipt['id'])] = linked
+    return list(items.values())
 
 
 def within_dates(value, start, end):

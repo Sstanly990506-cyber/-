@@ -4,6 +4,7 @@ The webhook verifies LINE signatures, stores explicitly bound chat
 destinations, and answers small read-only queries against the system records.
 """
 import uuid
+import unicodedata
 import base64
 import hashlib
 import hmac
@@ -42,7 +43,8 @@ from api.line_order_messages import (
 )
 from api import storage
 from api.finance_amounts import money_decimal
-from api.records import count_records_by_entity, load_line_reply_context, snapshot_entity
+from api.finance_overview import linked_receivables
+from api.records import count_records_by_entity, load_line_reply_context, snapshot_entities, snapshot_entity
 from api.records import line_order_page, line_customer_search, RecordConflict, get_record, line_customer_matches, list_records, load_line_customer_orders, load_line_destination, load_line_internal_order_codes, write_record_batch
 
 def all_records(entity, query=""):
@@ -62,7 +64,7 @@ LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply'
 LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push'
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 LINE_DESTINATION_ENTITY = 'lineDestinations'
-LINE_ASSISTANT_VERSION = '20261204-db-roundtrips-1'
+LINE_ASSISTANT_VERSION = '20261206-reconciled-queries'
 _GREETINGS = {'嗨', '哈囉', '哈啰', '你好', '您好', '早安', '午安', '晚安', 'hi', 'hello', 'hey'}
 _ACKNOWLEDGEMENTS = {'謝謝', '謝謝你', '感謝', '收到', '了解', '好的'}
 logger = logging.getLogger(__name__)
@@ -284,7 +286,7 @@ def _handle_event(event):
     if event_type != 'message' or (event.get('message') or {}).get('type') != 'text':
         return
 
-    text = str((event.get('message') or {}).get('text') or '').strip()
+    text = str((event.get('message') or {}).get('text') or '')
     message = event.get('message') or {}
     shared = destination_type in {'group', 'room'}
     quoted_id = str(message.get('quotedMessageId') or '')
@@ -292,9 +294,10 @@ def _handle_event(event):
     if shared:
         if not _is_line_user_allowed(source):
             return
-        mentioned = _should_reply_in_shared_chat(text, message)
+        addressed_text = _shared_chat_query(text, message)
+        mentioned = addressed_text is not None
         if mentioned:
-            text = _strip_shared_chat_mention(text, message)
+            text = addressed_text
         if quoted_id and 1 <= len(quoted_id) <= 128 and _choice_number(text) is not None:
             try:
                 selection = line_order_choices.lookup(destination_id, destination_type, quoted_id)
@@ -562,9 +565,19 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
         return _build_customer_help_text(customer_name)
     if normalized.rstrip('！!。') in _ACKNOWLEDGEMENTS:
         return '不客氣，有需要再 @三青 查工單。'
-    if _has_any(normalized, ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')):
-        return '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
     request = parse_customer_order_query(text, customer_name)
+    restricted = ('應收', '應付', '欠款', '金額', '價格', '報價', '庫存', '其他客戶', '廠商', '系統狀態', '提醒')
+    restriction_message = '這是客戶查詢窗口，只能查看貴公司的工單編號、品名與狀態。財務、價格、庫存、廠商及其他客戶資料不會顯示。'
+    restricted_term = _has_any(normalized, restricted)
+    if restricted_term:
+        # A product name may itself contain a finance word. Only allow an
+        # item lookup in the bound company's orders, never a finance lookup.
+        item_request = request.action == 'item_page' or (
+            request.action == 'interpret' and request.term
+            and (_is_order_question(normalized) or _has_any(normalized, ('品名', '產品名稱', '狀態')))
+        )
+        if not item_request or _has_any(_item_key(text).replace(request.term, '', 1), restricted):
+            return restriction_message
     if request.action == 'item_page':
         try:
             rows = _read_customer_orders(
@@ -619,6 +632,8 @@ def _build_customer_portal_reply(text, customer_name, destination_id='', destina
         match = _reply_customer_item(customer_name, item_keyword, status_filter, rows=rows, customer_id=customer_id)
         if match:
             return match
+        if restricted_term:
+            return restriction_message
     if _is_order_question(normalized) or status or _has_any(normalized, ('品名', '產品名稱', '處理到哪', '進行到哪', '弄完了嗎', '做好了沒', '好了沒', '完工了嗎', '什麼時候會好', '幾時會好', '何時會好')):
         reply = _reply_customer_orders(customer_name, status=status or '未完成', rows=None if storage.DATABASE_URL else rows, customer_id=customer_id)
         if item_keyword and '讀取未完成' not in reply:
@@ -958,6 +973,7 @@ def _reply_grounded_website_question(question, plan):
     prompt = (
         '你是三青工廠網站的唯讀查詢助理。只能根據下方「網站查詢結果」回答，不得使用常識補值、猜測或捏造。'
         '若資料不足，直接說網站目前查不到，並指出還需要哪個欄位。'
+        '應收總額只包含已核對資料，待核對筆數由系統附在訊息末尾。'
         'truncated=true 的模組僅有摘要，不可用摘要加總或推論全體排名；只能引用提供的完整 aggregate。'
         '回答使用繁體中文、適合 LINE 閱讀、先給結論，再列必要明細；不可輸出 JSON 或 Markdown 表格。'
         '不得聲稱已修改、刪除或新增任何資料。金額、日期、工單狀態與公司名稱必須逐字依據資料。\n\n'
@@ -984,6 +1000,9 @@ def _reply_grounded_website_question(question, plan):
         with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode('utf-8'))
         answer = _response_output_text(result).strip()
+        review_count = (context.get('receivables', {}).get('aggregate') or {}).get('needsReview', 0)
+        if answer and review_count:
+            answer += '\n' + _receivable_review_note(review_count)
         if answer and any(value.get('truncated') for value in context.values()):
             answer += '\n（本次 AI 明細為摘要，不能據此判定完整排名或跨模組總額。）'
         return _trim_text(answer) if answer else ''
@@ -1002,8 +1021,12 @@ def _collect_website_context(entities, keyword='', date_scope='', status=''):
                 'glossOptions': _sanitize_line_value(state.get('glossOptions') or []),
             }
             continue
+        review_count = 0
         try:
-            if entity not in {'receivables', 'payables'} and not (keyword or date_scope or status):
+            if entity == 'receivables':
+                rows, review_count = _reconciled_receivables(keyword)
+                result = {'items': rows, 'total': len(rows)}
+            elif entity != 'payables' and not (keyword or date_scope or status):
                 # The model sees only a small sample for these broad questions.
                 # Fetch one bounded page while retaining the server's full count.
                 result = list_records(entity, 1, row_limit)
@@ -1015,7 +1038,7 @@ def _collect_website_context(entities, keyword='', date_scope='', status=''):
             context[entity] = {'error': '資料讀取未完成，無法提供統計', 'complete': False}
             continue
         rows = list(result.get('items') or [])
-        if keyword:
+        if keyword and entity != 'receivables':
             rows = [row for row in rows if _matches_record(row, keyword)]
         if entity == 'orders':
             rows = _filter_orders_by_date(rows, date_scope)
@@ -1037,6 +1060,8 @@ def _collect_website_context(entities, keyword='', date_scope='', status=''):
                 if entity in {'receivables', 'payables'} else {},
             'records': compact_rows,
         }
+        if review_count:
+            context[entity]['aggregate']['needsReview'] = review_count
     return context
 
 
@@ -1155,16 +1180,51 @@ def _reply_customers(keyword=''):
     return '\n'.join(lines)
 
 
+def _read_finance_snapshot(entities):
+    try:
+        return snapshot_entities(entities)
+    except Exception as exc:
+        raise LineBotError('帳款資料讀取未完成，請稍後重試。', 503) from exc
+
+
+def _reconciled_receivables(keyword='', snapshot=None):
+    # Resolve all links in one snapshot before filtering by customer. Another
+    # customer's receipt can be one of the conflicting records for this order.
+    if snapshot is None:
+        snapshot = _read_finance_snapshot(('orders', 'receivables'))
+    source_receipts = {row['id']: row for row in snapshot['receivables']}
+    confirmed = []
+    review_count = 0
+    for row in linked_receivables(snapshot):
+        source = source_receipts.get(row.get('receivableId'), {})
+        for field in ('note', 'dueDate'):
+            if field in source:
+                row[field] = source[field]
+        if keyword and not _matches_record(_compact_line_record('receivables', row), keyword):
+            continue
+        if row.get('needsReview'):
+            review_count += 1
+        else:
+            confirmed.append(row)
+    return confirmed, review_count
+
+
+def _receivable_review_note(count):
+    return f'另有 {count} 筆應收資料待財務核對，尚未計入。'
+
+
 def _reply_receivables(keyword=''):
-    rows = _search_records('receivables', keyword, None)
-    unpaid = [row for row in rows if money_decimal(row.get('amount')) > money_decimal(row.get('received'))]
-    if not unpaid:
+    rows, review_count = _reconciled_receivables(keyword)
+    unpaid = [row for row in rows if row['amount'] > row['received']]
+    if not unpaid and not review_count:
         return f'查不到應收未收資料：{keyword or "全部"}'
     total = sum(money_decimal(row.get('amount')) - money_decimal(row.get('received')) for row in unpaid)
     lines = [f'【應收未收】共 {len(unpaid)} 筆，合計 NT$ {_format_money(total)}']
     for row in unpaid[:8]:
         remain = money_decimal(row.get('amount')) - money_decimal(row.get('received'))
         lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / 未收 NT$ {_format_money(remain)}')
+    if review_count:
+        lines.append(_receivable_review_note(review_count))
     return '\n'.join(lines)
 
 
@@ -1196,16 +1256,14 @@ def _reply_inventory(keyword=''):
 def _reply_smart_summary(keyword):
     orders = _search_records('orders', keyword, 5)
     customers = _search_records('customers', keyword, 3)
-    receivables = [
-        row for row in _search_records('receivables', keyword, None)
-        if money_decimal(row.get('amount')) > money_decimal(row.get('received'))
-    ]
+    confirmed, review_count = _reconciled_receivables(keyword)
+    receivables = [row for row in confirmed if row['amount'] > row['received']]
     payables = [
         row for row in _search_records('payables', keyword, None)
         if money_decimal(row.get('amount')) > money_decimal(row.get('paid'))
     ]
     inventory = _search_records('inventory', keyword, 3)
-    if not any((orders, customers, receivables, payables, inventory)):
+    if not any((orders, customers, receivables, review_count, payables, inventory)):
         return _build_not_found_hint(keyword)
 
     lines = [f'【智能查詢：{keyword}】']
@@ -1225,6 +1283,8 @@ def _reply_smart_summary(keyword):
         for row in receivables[:3]:
             remain = money_decimal(row.get('amount')) - money_decimal(row.get('received'))
             lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / NT$ {_format_money(remain)}')
+    if review_count:
+        lines.append(_receivable_review_note(review_count))
     if payables:
         total = sum(money_decimal(row.get('amount')) - money_decimal(row.get('paid')) for row in payables)
         lines.append(f'應付未付：{len(payables)} 筆 / NT$ {_format_money(total)}')
@@ -1442,51 +1502,49 @@ def _build_not_found_hint(keyword):
     )
 
 
-def _find_bot_mention(text, message):
-    bot_user_id = os.environ.get('LINE_BOT_USER_ID', '').strip()
-    mention = (message or {}).get('mention') or {}
-    for item in mention.get('mentionees') or []:
-        if item.get('isSelf') is True:
-            return item
-        if bot_user_id and str(item.get('userId') or '') == bot_user_id:
-            return item
-        segment = _mention_segment(text, item)
-        if segment and re.search(rf'^@\s*({_bot_alias_pattern()})\s*$', _remove_invisible_chars(segment).strip(), re.IGNORECASE):
-            return item
+def _mention_parts(text, mentionee):
+    # LINE indexes into the original message in UTF-16 code units.
+    try:
+        index = int(mentionee['index'])
+        length = int(mentionee['length'])
+        encoded = text.encode('utf-16-le')
+        start, end = index * 2, (index + length) * 2
+        if index < 0 or length <= 0 or end > len(encoded):
+            return None
+        return tuple(part.decode('utf-16-le') for part in (encoded[:start], encoded[start:end], encoded[end:]))
+    except (KeyError, TypeError, ValueError, UnicodeError):
+        return None
+
+
+def _shared_chat_query(text, message=None):
+    bot_id = os.environ.get('LINE_BOT_USER_ID', '').strip()
+    mentionees = ((message or {}).get('mention') or {}).get('mentionees') or []
+    for item in mentionees:
+        parts = _mention_parts(text, item)
+        if not parts:
+            continue
+        before, name, after = parts
+        if 'isSelf' in item:
+            addressed = item['isSelf'] is True
+        elif bot_id and item.get('userId'):
+            addressed = item['userId'] == bot_id
+        else:
+            addressed = re.fullmatch(rf'@\s*({_bot_alias_pattern()})', _remove_invisible_chars(name).strip(), re.IGNORECASE)
+        if not addressed:
+            continue
+        # A greeting emoji before the mention isn't part of the product name.
+        if all(c.isspace() or unicodedata.category(c) in {'So', 'Sk', 'Mn', 'Cf'} for c in before):
+            before = ''
+        return (before + ' ' + after).strip(' \t\r\n,，:：')
+    if not mentionees:  # Quick reply buttons send a plain-text @三青 prefix.
+        stripped = _strip_bot_mention(text)
+        if stripped != _remove_invisible_chars(text).strip():
+            return stripped
     return None
 
 
-def _mention_segment(text, mentionee):
-    try:
-        index = int(mentionee.get('index'))
-        length = int(mentionee.get('length'))
-    except (TypeError, ValueError):
-        return ''
-    if index < 0 or length <= 0:
-        return ''
-    return str(text or '')[index:index + length]
-
-
-def _strip_shared_chat_mention(text, message=None):
-    value = str(text or '').strip()
-    stripped = _strip_bot_mention(value)
-    if stripped != _remove_invisible_chars(value).strip():
-        return stripped
-    mentionee = _find_bot_mention(value, message)
-    if not mentionee:
-        return value
-    segment = _mention_segment(value, mentionee)
-    if not segment:
-        return value
-    return value.replace(segment, '', 1).strip(' \t\r\n,，:：')
-
-
 def _should_reply_in_shared_chat(text, message=None):
-    value = str(text or '').strip()
-    mentioned_text = _strip_shared_chat_mention(value, message)
-    if mentioned_text != _remove_invisible_chars(value).strip():
-        return True
-    return False
+    return _shared_chat_query(text, message) is not None
 
 
 def _build_help_text():
@@ -1521,10 +1579,10 @@ def _build_status_summary():
 
 
 def _build_system_reminder():
-    orders = all_records('orders')
-    receivables = all_records('receivables')
-    payables = all_records('payables')
-    pending = [row for row in orders if _is_pending_order(row)]
+    snapshot = _read_finance_snapshot(('orders', 'receivables', 'payables'))
+    receivables, review_count = _reconciled_receivables(snapshot=snapshot)
+    payables = snapshot['payables']
+    pending = [row for row in snapshot['orders'] if _is_pending_order(row)]
     unpaid_receivables = [
         row for row in receivables
         if money_decimal(row.get('amount')) > money_decimal(row.get('received'))
@@ -1542,12 +1600,14 @@ def _build_system_reminder():
     for row in unpaid_receivables[:5]:
         remain = money_decimal(row.get('amount')) - money_decimal(row.get('received'))
         lines.append(f'- {row.get("customer") or "-"} / {row.get("orderNumber") or "-"} / 未收 NT$ {_format_money(remain)}')
+    if review_count:
+        lines.append(_receivable_review_note(review_count))
     lines.append('')
     lines.append(f'應付未付：{len(unpaid_payables)} 筆')
     for row in unpaid_payables[:5]:
         remain = money_decimal(row.get('amount')) - money_decimal(row.get('paid'))
         lines.append(f'- {row.get("vendor") or "-"} / {row.get("item") or "-"} / 未付 NT$ {_format_money(remain)}')
-    if not pending and not unpaid_receivables and not unpaid_payables:
+    if not pending and not unpaid_receivables and not unpaid_payables and not review_count:
         lines.append('目前沒有明顯待處理事項。')
     return '\n'.join(lines)
 

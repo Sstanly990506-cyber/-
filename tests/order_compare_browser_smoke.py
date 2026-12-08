@@ -104,7 +104,11 @@ def run(browser, base, data):
         return canvas.toDataURL('image/png').split(',')[1];
     }""")
     bob.route('**/api/orders/recognize', lambda route: route.fulfill(json={
-        'ok': True, 'order': {'orderNumber': 'PHOTO-001', 'itemName': '測試品名'},
+        'ok': True, 'order': {
+            'orderNumber': 'PHOTO-001', 'itemName': '測試品名', 'address': '照片指定倉庫',
+            'customerAddress': '客戶主檔辦公室', 'unrecognizedOrderDate': '115/02/31',
+            'reviewFields': ['address', 'orderDate'],
+        },
     }))
     bob.locator('#aiOrderImage').set_input_files({'name': 'order-fixture.png', 'mimeType': 'image/png', 'buffer': base64.b64decode(photo)})
     with bob.expect_request('**/api/orders/recognize') as uploaded:
@@ -115,6 +119,21 @@ def run(browser, base, data):
     assert bob.evaluate('async source => { const img = new Image(); img.src = source; await img.decode(); return [img.width, img.height]; }', image) == [1600, 1200]
     bob.wait_for_function("document.getElementById('orderItemName').value === '測試品名'")
     assert bob.locator('#orderNumber').input_value() == 'PHOTO-001'
+    assert bob.locator('#orderDate').input_value() == ''
+    assert '115/02/31' in bob.locator('#photoDateWarning').inner_text()
+    assert bob.locator('#orderAddress').input_value() == '照片指定倉庫'
+    assert '照片指定倉庫' in bob.locator('#usePhotoAddress').inner_text()
+    assert '客戶主檔辦公室' in bob.locator('#useMasterAddress').inner_text()
+    previous_requests = len(bob.evaluate('window.__saveGate.requests'))
+    bob.locator('#saveOrderBtn').click()
+    assert len(bob.evaluate('window.__saveGate.requests')) == previous_requests
+    bob.locator('#keepReviewedDate').click()
+    assert not bob.locator('#orderForm').evaluate('(form) => form.checkValidity()')
+    bob.locator('#useMasterAddress').click()
+    save(bob)
+    rows = json.loads((data / 'records.json').read_text())['orders']
+    uploaded = next(row['data'] for row in rows.values() if row['data']['orderNumber'] == 'PHOTO-001')
+    assert (uploaded['address'], uploaded['orderDate']) == ('客戶主檔辦公室', '')
     print('Mobile 12 MP photo is resized and uploaded as JPEG, and recognition fills both fields: OK')
 
 

@@ -23,7 +23,7 @@ import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch, coatingTypeCo
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
 import { openOrderExportWindow as openOrderExportWindowFromModule } from './orders-export.js?v=20261203-code-improvements-4';
-import { AI_RECOGNITION_FIELDS, clearAiRecognitionReview, prepareOrderImage, renderAiRecognitionReview } from './orders-ai.js?v=20261203-code-improvements-4';
+import { AI_RECOGNITION_FIELDS, bindPhotoFieldReview, clearAiRecognitionReview, prepareOrderImage, refreshPhotoFieldReview, renderAiRecognitionReview, resetPhotoFieldReview } from './orders-ai.js?v=20261203-code-improvements-4';
 import { clearRecognition, getPendingRecognition, requestOrderRecognition } from './orders-ai-request.js?v=20261203-code-improvements-4';
 import { bindMissingCustomerEvents, hideMissingCustomerPrompt } from './orders-customers.js?v=20261203-code-improvements-4';
 import { preserveReviewedFields } from './order-review.js?v=20261126-workflow-1';
@@ -102,10 +102,10 @@ function findCustomerByName(state, keyword) {
   const matches = state.customers.filter(c => c.active !== false && (c.name || '').trim().toLowerCase() === key);
   return matches.length === 1 ? matches[0] : null;
 }
-function syncAddressFromDownstream(state, onlyWhenEmpty = false) {
+function syncAddressFromDownstream(state) {
   const downstream = $('downstreamInput')?.value || '';
   const customer = findCustomerByName(state, downstream);
-  if (!customer?.address || (onlyWhenEmpty && $('orderAddress')?.value.trim())) return false;
+  if (!customer?.address || $('orderAddress')?.value.trim()) return false;
   $('downstreamInput').value = customer.name || downstream;
   $('orderAddress').value = customer.address;
   return true;
@@ -407,6 +407,7 @@ export function renderOrders(state, renderCustomerOptions) {
 export function clearOrderForm() {
   if (!canLeaveOrderForm()) return false;
   openOrderFormVersion();
+  resetPhotoFieldReview();
   $('orderForm').reset();
   $('orderId').value = '';
   $('orderUnitPrice').value = '';
@@ -433,6 +434,10 @@ export function openOrderForEdit(state, orderId) {
   if (!order) return false;
   if (!canLeaveOrderForm()) return false;
   openOrderFormVersion(Number(order._updatedAt) || 0);
+  resetPhotoFieldReview();
+  clearAiRecognitionReview();
+  lastRecognizedOrder = null;
+  $('reportAiCorrectionBtn')?.classList.add('hidden');
   updateOrderSaveStatus();
   fillOrderForm(order);
   state.orderScreen = 'form';
@@ -493,10 +498,23 @@ function applyRecognizedOrder(state, order) {
     renderGlossOptions(state);
     $('glossType').value = order.glossType;
   }
+  resetPhotoFieldReview();
+  const data = $('orderForm').dataset;
+  const imageAddress = String(order.address || '').trim();
+  const masterAddress = String(order.customerAddress || '').trim();
+  if (imageAddress && masterAddress && imageAddress !== masterAddress) {
+    data.photoAddress = imageAddress;
+    data.masterAddress = masterAddress;
+  }
+  if (order.unrecognizedOrderDate) {
+    data.invalidPhotoDate = order.unrecognizedOrderDate;
+    if (!$('orderId').value && $('orderDate').value === getTodayText()) $('orderDate').value = '';
+  }
+  refreshPhotoFieldReview();
   const addressFilledFromCustomer = syncAddressFromDownstream(state);
   updateTaiInchPreview();
   updateOrderSmartHint(state);
-  lastRecognizedOrder = { ...order, address: $('orderAddress')?.value.trim() || '' };
+  lastRecognizedOrder = { ...order, orderDate: order.unrecognizedOrderDate || order.orderDate, address: $('orderAddress')?.value.trim() || '' };
   $('reportAiCorrectionBtn')?.classList.remove('hidden');
   document.querySelectorAll('.ai-review-required').forEach((input) => input.classList.remove('ai-review-required'));
   const fieldConfidence = order.fieldConfidence && typeof order.fieldConfidence === 'object' ? order.fieldConfidence : {};
@@ -608,6 +626,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     refreshForm() { updateTaiInchPreview(); updateOrderSmartHint(state); },
     resetPrice() { lastAutoPrice = 0; },
   });
+  bindPhotoFieldReview();
   window.addEventListener('app:auth-changed', () => recognitionController?.abort());
   $('recognizeOrderBtn')?.addEventListener('click', () => recognizeOrderFromImage(state));
   $('resumeRecognitionBtn')?.addEventListener('click', () => recognizeOrderFromImage(state, true));
@@ -631,7 +650,14 @@ export function bindOrderEvents(state, saveState, renderAll) {
     try {
       const customers = await readCustomerDirectory(state, selected);
       if (orderFormGeneration !== generation || input.value !== selected || $('orderAddress').value !== address) return;
-      if (syncAddressFromDownstream({ customers })) {
+      const masterAddress = findCustomerByName({ customers }, selected)?.address;
+      if (masterAddress && address && address !== masterAddress && address === lastRecognizedOrder?.address) {
+        const data = $('orderForm').dataset;
+        data.photoAddress = address;
+        data.masterAddress = masterAddress;
+        refreshPhotoFieldReview();
+        notifyOrderDraftChange();
+      } else if (syncAddressFromDownstream({ customers })) {
         updateOrderSmartHint(state);
         notifyOrderDraftChange();
       }
@@ -707,10 +733,10 @@ export function bindOrderEvents(state, saveState, renderAll) {
   });
   updateTaiInchPreview();
 
-  $('downstreamInput')?.addEventListener('change', () => { syncAddressFromDownstream(state, true); updateOrderSmartHint(state); });
+  $('downstreamInput')?.addEventListener('change', () => { syncAddressFromDownstream(state); updateOrderSmartHint(state); });
   $('downstreamInput')?.addEventListener('blur', () => {
     const before = orderFormFingerprint();
-    if (syncAddressFromDownstream(state, true)) updateOrderSmartHint(state);
+    if (syncAddressFromDownstream(state)) updateOrderSmartHint(state);
     if (orderFormFingerprint() !== before) notifyOrderDraftChange();
   });
   $('downstreamInput')?.addEventListener('input', () => updateOrderSmartHint(state));
@@ -721,6 +747,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
   $('sheetCount')?.addEventListener('input', () => updateOrderSmartHint(state));
   $('glossType')?.addEventListener('change', () => updateOrderSmartHint(state));
   $('exportOrderBtn')?.addEventListener('click', () => {
+    if (!$('orderAddress').reportValidity() || !$('orderDate').reportValidity()) return;
     openOrderExportWindowFromModule(buildOrderFromForm(state));
   });
 

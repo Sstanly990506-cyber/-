@@ -48,7 +48,7 @@ export function buildMonthlyStatement(state, { customerId, month, taxRate = 5, i
       : key(order.billingCustomer || order.upstream) === key(customer.name))
     .filter(order => businessDateText(order.orderDate).slice(0, 7) === month)
     .filter(order => ['已完成', '已送出', ...(includePending ? ['未完成', '進行中'] : [])].includes(order.status))
-    .sort((a, b) => businessDateText(a.orderDate).localeCompare(businessDateText(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)))
+    .sort((a, b) => businessDateText(a.orderDate).localeCompare(businessDateText(b.orderDate)) || String(a.orderNumber).localeCompare(String(b.orderNumber)) || String(a.id).localeCompare(String(b.id)))
     .map(order => ({
       id: order.id, date: businessDateText(order.orderDate), orderNumber: order.orderNumber || '',
       itemName: order.itemName || '', processing: order.glossType || '',

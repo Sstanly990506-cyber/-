@@ -505,9 +505,8 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     }
   };
 
-  // General settings are versioned as one document. Serialize requests and
-  // remember which form revision each one contains, so edits made while a
-  // request is pending remain on screen and are saved with the new version.
+  // Serialize saves while keeping the draft and its field versions paired
+  // with what the editor actually displayed.
   let editRevision = 0;
   let autosaveTimer = null;
   let settingsInFlight = null;
@@ -590,7 +589,8 @@ export function bindSettingsEvents(state, saveState, renderAll) {
         let update = { action: 'update_settings', settings: next, expectedVersion: version };
         if (fieldVersions && kind !== 'reset') {
           const baseline = kind === 'access' ? state.settings : settingsEditBaseline || state.settings;
-          const changes = settingsChanges(next, baseline);
+          const changes = settingsChanges(next, baseline)
+            .filter(([key]) => kind === 'access' || key !== 'openAccess');
           if (!changes.length) {
             if (kind === 'general' && revision === editRevision) { settingsDirty = false; status('已儲存'); }
             return true;
@@ -616,7 +616,9 @@ export function bindSettingsEvents(state, saveState, renderAll) {
               .map(key => [key, result.settingsFieldVersions[key]]));
             settingsEditVersions = { ...(settingsEditVersions || fieldVersions), ...savedVersions };
           }
-          if (revision === editRevision) { settingsDirty = false; settingsDraft = state.settings; status('已儲存'); }
+          // renderSettings replaces the draft and its baseline together once
+          // the form is idle. While focused, its controls still show this draft.
+          if (revision === editRevision) { settingsDirty = false; settingsDraft = next; status('已儲存'); }
           else status('已儲存先前修改，新的修改等待儲存…');
         } else if (kind === 'access') {
           if (accessDraft === requestedAccess) accessDirty = false;

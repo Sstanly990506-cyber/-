@@ -4,7 +4,7 @@ import math
 from datetime import datetime, timezone
 
 from api import storage
-from api.business_dates import TAIPEI
+from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal
 from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entity
@@ -65,57 +65,95 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
     return writes, linked_deletes, guards
 
 
+def adjusted_receivable_terms(receipt, previous):
+    prior_date = previous.get('orderDate') or business_day(previous.get('completedAt'))
+    prior_values = {
+        'date': str(prior_date) if prior_date else None,
+        'customer': previous.get('billingCustomer') or previous.get('upstream') or '-',
+        'amount': money_decimal(previous.get('totalPrice')),
+    }
+    adjusted = {}
+    for field, prior in prior_values.items():
+        value = receipt.get(field)
+        if value is not None and (field in (receipt.get('financeAdjustedFields') or [])
+                                  or (money_decimal(value) if field == 'amount' else value) != prior):
+            adjusted[field] = value
+    return adjusted
+
+
+def keep_receivable(receipt, adjusted):
+    return bool(receipt.get('source') != 'auto-order' or money_decimal(receipt.get('received'))
+                or adjusted or receipt.get('financeReviewed') or receipt.get('note') or receipt.get('dueDate'))
+
+
 def order_receivable_changes(order, record_id, previous=None, receivables=None, orders=None):
-    key=str(order.get('orderNumber') or '').strip() or f'ORDER-{record_id}'
-    old_key=str((previous or {}).get('orderNumber') or '').strip() or key
+    previous = previous or {}
+    key = str(order.get('orderNumber') or '').strip() or f'ORDER-{record_id}'
+    old_key = str(previous.get('orderNumber') or '').strip() or key
+    numbers = {key.lower(), old_key.lower()}
     if receivables is None:
-        receivables = find_related_receivables([record_id], {key, old_key})
-    rows=[row for row in receivables if row.get('source')=='auto-order']
-    existing=next((row for row in rows if row.get('orderId')==record_id),None)
-    if not existing:
-        legacy=[row for row in rows if not row.get('orderId') and str(row.get('orderNumber') or '').strip() in {key,old_key}]
-        if legacy:
-            candidates = orders if orders is not None else find_orders_by_number({key, old_key})
-            others=[row for row in candidates if row.get('id')!=record_id and str(row.get('orderNumber') or '').strip() in {key,old_key}]
-            if len(legacy)>1 or others:
-                raise ApiError('舊帳款存在重複工號，請先在財務資料核對工單關聯，避免覆蓋收款。',409,conflict=True)
-            existing=legacy[0]
-    row_id=(existing or {}).get('id') or f'auto-order-{record_id}'
-    guards = {('receivables', row_id): int((existing or {}).get('_updatedAt') or 0)}
-    if order.get('status') not in {'已完成','已送出'} or _amount(order.get('totalPrice')) <= 0:
-        # Reopening an order does not cancel payments or the related balance.
-        if existing and _amount(existing.get('received')) != 0:
+        receivables = find_related_receivables([record_id], numbers)
+    def number(row):
+        return str(row.get('orderNumber') or '').strip().lower()
+    linked = [row for row in receivables if row.get('orderId') == record_id]
+    legacy = [row for row in receivables if not row.get('orderId') and number(row) in numbers]
+    if legacy:
+        candidates = orders if orders is not None else find_orders_by_number(numbers)
+        if len(legacy) > 1 or linked or any(row['id'] != record_id and number(row) in numbers for row in candidates):
+            if previous and all(order.get(f) == previous.get(f) for f in
+                                ('status', 'orderNumber', 'totalPrice', 'billingCustomer', 'upstream', 'orderDate')):
+                return [], [], {}
+            raise ApiError('舊帳款存在重複工號，請先在財務資料核對工單關聯，避免覆蓋收款。', 409, conflict=True)
+    matches = linked or legacy
+    guards = {('receivables', row['id']): int(row.get('_updatedAt') or 0) for row in matches}
+    if len(matches) > 1:
+        # Preserve every source row until finance reconciles the duplicates.
+        return [], [], guards
+    existing = matches[0] if matches else None
+    row_id = existing['id'] if existing else f'auto-order-{record_id}'
+    guards.setdefault(('receivables', row_id), 0)
+    if existing and existing.get('source') != 'auto-order':
+        if existing.get('orderId') == record_id and existing.get('orderNumber') == key:
+            return [], [], guards
+        row = {k: v for k, v in existing.items() if k != '_updatedAt'}
+        row.update(orderId=record_id, orderNumber=key)
+        return [('receivables', row_id, row)], [], guards
+
+    original = {k: v for k, v in (existing or {}).items() if k != '_updatedAt'}
+    adjusted = adjusted_receivable_terms(original, previous)
+    if order.get('status') not in {'已完成', '已送出'} or _amount(order.get('totalPrice')) <= 0:
+        if existing and keep_receivable(existing, adjusted):
+            # Remember overrides across reopening even if the interim order happens
+            # to equal the adjusted amount, date or customer on the next edit.
+            row = {**original, 'orderId': record_id, 'orderNumber': key}
+            if adjusted:
+                row['financeAdjustedFields'] = sorted(adjusted)
+            if row != original:
+                return [('receivables', row_id, row)], [], guards
             return [], [], guards
         return [], [('receivables', row_id)] if existing else [], guards
-    row={
-        'id':row_id,'source':'auto-order','orderId':record_id,
-        'date':order.get('orderDate') or datetime.now(TAIPEI).date().isoformat(),
-        'customer':order.get('billingCustomer') or order.get('upstream') or '-',
-        'orderNumber':key,'amount':_amount(order.get('totalPrice')),
-        'received':_amount((existing or {}).get('received')),
+
+    customer = order.get('billingCustomer') or order.get('upstream') or '-'
+    row = {
+        **original, 'id': row_id, 'source': 'auto-order', 'orderId': record_id,
+        'date': order.get('orderDate') or (existing or {}).get('date') or datetime.now(TAIPEI).date().isoformat(),
+        'customer': customer, 'orderNumber': key, 'amount': _amount(order.get('totalPrice')),
+        'received': _amount((existing or {}).get('received')), **adjusted,
     }
-    if existing:
-        previous = previous or {}
-        prior_values = {
-            'date': previous.get('orderDate'),
-            'customer': previous.get('billingCustomer') or previous.get('upstream') or '-',
-            'amount': _amount(previous.get('totalPrice')),
-        }
-        for field, prior in prior_values.items():
-            # Finance may agree a different amount, customer or accounting date.
-            # Only values that still track the old order should follow an edit.
-            if existing.get(field) is not None and existing[field] != prior:
-                row[field] = existing[field]
-        original = {k: v for k, v in existing.items() if k != '_updatedAt'}
-        row = {**original, **row}
-        if row == original:
-            return [], [], guards
-    if row.get('customer') == (order.get('billingCustomer') or order.get('upstream') or '-'):
+    # If the order catches up to an independent adjustment, comparing the
+    # values on the next edit would no longer detect that override.
+    next_terms = {'customer': customer, 'date': order.get('orderDate'), 'amount': money_decimal(order.get('totalPrice'))}
+    if any((money_decimal(value) if field == 'amount' else value) == next_terms[field]
+           for field, value in adjusted.items()):
+        row['financeAdjustedFields'] = sorted(adjusted)
+    if row['customer'] == customer:
         if order.get('billingCustomerId'):
             row['customerId'] = order['billingCustomerId']
         else:
             row.pop('customerId', None)
-    return [('receivables',row_id,row)], [], guards
+    if row == original:
+        return [], [], guards
+    return [('receivables', row_id, row)], [], guards
 
 
 def find_related_receivables(ids, numbers):

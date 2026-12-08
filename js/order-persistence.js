@@ -153,6 +153,7 @@ export function bindOrderPersistence(state, {
         toTaiInch(payload[field], payload.sizeUnit || 'tai-inch')) < 0.000001);
     const pricingChanged = existing && (oldCoating !== newCoating || oldCustomer !== newCustomer ||
       (existing.machineType || 'BIG') !== payload.machineType || !sameDimensions ||
+      Number(existing.sheetCount || 0) !== Number(payload.sheetCount || 0) ||
       (quote && existing.unitPrice != null && Number(existing.unitPrice) !== quote.unitPrice));
     if (pricingChanged) {
       const unit = quote?.pricingMode === 'sheet' ? '元／張' : '元／令';
@@ -177,7 +178,10 @@ export function bindOrderPersistence(state, {
       const unit = payload.pricingMode === 'sheet' ? '元／張' : '元／令';
       if (!window.confirm(`計價方式已變更。單價：${payload.unitPrice ?? '待確認'} ${unit}，總價：${payload.totalPrice} 元。確認儲存？`)) return;
     }
-    const duplicated = payload.orderNumber && state.orders.find((o) => o.id !== id && (o.orderNumber || '').trim() === payload.orderNumber.trim());
+    const number = String(payload.orderNumber || '').trim();
+    const numberKey = number.toLowerCase();
+    const numberChanged = String(existing?.orderNumber || '').trim() !== number;
+    const duplicated = numberChanged && numberKey && state.orders.some(o => o.id !== id && String(o.orderNumber || '').trim().toLowerCase() === numberKey);
     if (duplicated) return alert(`工單編號已存在：${payload.orderNumber}`);
     $('orderId').value = id;
     $('orderNumber').value = payload.orderNumber;

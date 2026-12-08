@@ -16,9 +16,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sq-inventory-preview-') as directory:
         item = {'id': 'paper', 'material': '紙', 'category': '原料', 'stock': 100,
                 'unit': 'kg', 'safetyStock': 20, 'note': '舊備註'}
-        Path(directory, 'records.json').write_text(json.dumps({'inventory': {
-            'paper': {'data': item, 'updatedAt': 1000, 'deleted': False}
-        }}), encoding='utf-8')
+        inventory = {'paper': {'data': item, 'updatedAt': 1000, 'deleted': False}}
+        for index in range(100):
+            material_id = f'box-{index:03d}'
+            box = {**item, 'id': material_id, 'material': f'紙箱 {index}', 'stock': 0 if index == 0 else 100}
+            inventory[material_id] = {'data': box, 'updatedAt': 10 + index, 'deleted': False}
+        Path(directory, 'records.json').write_text(json.dumps({'inventory': inventory}), encoding='utf-8')
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -37,6 +40,15 @@ def main():
                     page.locator('#password').fill(PASSWORD)
                     page.locator('#loginForm button[type=submit]').click()
                     page.locator('[data-target="inventoryView"]').click()
+                    expect(page.locator('#inventoryTbody tr')).to_have_count(100)
+                    expect(page.get_by_text('符合條件的品項總數', exact=True).locator('..')).to_contain_text('101')
+                    expect(page.get_by_text('其中低庫存品項', exact=True).locator('..')).to_contain_text('1')
+                    page.locator('#inventorySort').select_option('low-stock')
+                    expect(page.locator('#inventoryItemsCount')).to_have_text('1')
+                    expect(page.locator('#inventoryTbody tr')).to_have_count(1)
+                    expect(page.locator('#inventoryTbody')).to_contain_text('紙箱 0')
+                    page.locator('#inventorySort').select_option('updatedAt-desc')
+                    expect(page.locator('#inventoryItemsCount')).to_have_text('101')
                     csv = '品項,分類,庫存,單位,安全庫存,備註\n紙,原料,80,kg,20,新備註\n油,耗材,2,桶,1,新\n'
                     file = {'name':'inventory.csv', 'mimeType':'text/csv', 'buffer':csv.encode()}
                     page.locator('#inventoryImportFile').set_input_files(file)
@@ -63,7 +75,7 @@ def main():
                     expect(page.locator('#inventoryOperationStatus')).to_contain_text('已匯入 2 筆')
                     saved = json.loads(Path(directory, 'records.json').read_text())['inventory']
                     assert saved['paper']['data']['stock'] == 80
-                    assert len(saved) == 2
+                    assert len(saved) == len(inventory) + 1
                     browser.close()
             finally:
                 server.terminate()

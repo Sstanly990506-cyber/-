@@ -17,6 +17,62 @@ export const AI_RECOGNITION_FIELDS = {
   glossType: { input: 'glossType', label: '上光種類' },
 };
 
+export function refreshPhotoFieldReview() {
+  const { photoAddress, masterAddress, invalidPhotoDate } = $('orderForm').dataset;
+  const addressConflict = !!photoAddress;
+  $('orderAddress').setCustomValidity(addressConflict ? '請先核對這次的送貨地址。' : '');
+  $('photoAddressReview').classList.toggle('hidden', !addressConflict);
+  $('photoAddressPrompt').textContent = masterAddress
+    ? '照片和客戶主檔的送貨地址不同。請選擇本次送貨地址，或直接編輯地址欄位。'
+    : '下游客戶已變更。請核對照片上的送貨地址，或直接編輯地址欄位。';
+  $('usePhotoAddress').textContent = addressConflict ? `照片地址：${photoAddress}` : '';
+  $('useMasterAddress').hidden = !masterAddress;
+  $('useMasterAddress').textContent = masterAddress ? `客戶主檔：${masterAddress}` : '';
+  const date = $('orderDate');
+  date.setCustomValidity(invalidPhotoDate ? '請核對交貨日期，或確認目前欄位。' : '');
+  $('keepReviewedDate').classList.toggle('hidden', !invalidPhotoDate);
+  $('keepReviewedDate').textContent = invalidPhotoDate ? (date.value ? `確認交貨日期為 ${date.value}` : '交貨日期待確認，先留空') : '';
+  $('photoDateWarning').textContent = invalidPhotoDate ? `照片日期「${invalidPhotoDate}」無法辨識為有效日期，請核對交貨日期。` : '';
+}
+
+export function resetPhotoFieldReview() {
+  const data = $('orderForm').dataset;
+  delete data.photoAddress;
+  delete data.masterAddress;
+  delete data.invalidPhotoDate;
+  refreshPhotoFieldReview();
+}
+
+export function bindPhotoFieldReview() {
+  const data = $('orderForm').dataset;
+  const input = $('orderAddress');
+  $('downstreamInput').addEventListener('input', () => {
+    if (!data.photoAddress) return;
+    delete data.masterAddress;
+    refreshPhotoFieldReview();
+  });
+  for (const [id, key] of [['usePhotoAddress', 'photoAddress'], ['useMasterAddress', 'masterAddress']]) {
+    $(id).addEventListener('click', () => {
+      input.value = data[key];
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  input.addEventListener('input', () => {
+    delete data.photoAddress;
+    delete data.masterAddress;
+    input.classList.remove('ai-review-required');
+    refreshPhotoFieldReview();
+  });
+  $('keepReviewedDate').addEventListener('click', () => {
+    $('orderDate').dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  $('orderDate').addEventListener('input', () => {
+    delete data.invalidPhotoDate;
+    refreshPhotoFieldReview();
+  });
+  $('orderForm').addEventListener('order:draft-restored', refreshPhotoFieldReview);
+}
+
 export function clearAiRecognitionReview() {
   const container = $('aiRecognitionReview');
   if (!container) return;

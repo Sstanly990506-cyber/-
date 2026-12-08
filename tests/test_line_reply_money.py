@@ -9,11 +9,12 @@ from api import line_bot
 class LineReplyMoneyTests(unittest.TestCase):
     def test_money_in_lists_and_search_preserves_fraction(self):
         rows = {
-            'receivables': [{'customer': '甲', 'orderNumber': '001', 'amount': '100.75', 'received': '0.10'}],
+            'receivables': [{'id': 'r', 'customer': '甲', 'orderNumber': '001', 'amount': '100.75', 'received': '0.10'}],
             'payables': [{'vendor': '乙', 'item': '紙', 'amount': '500.55', 'paid': '0.05'}],
-            'orders': [{'totalPrice': '99.99'}],
+            'orders': [{'id': 'o1', 'totalPrice': '99.99'}],
         }
-        with patch.object(line_bot, '_search_records', side_effect=lambda entity, *args: rows.get(entity, [])):
+        with patch.object(line_bot, 'snapshot_entities', return_value=rows), \
+                patch.object(line_bot, '_search_records', side_effect=lambda entity, *args: rows.get(entity, [])):
             self.assertIn('100.65', line_bot._reply_receivables())
             self.assertIn('500.5', line_bot._reply_payables())
             summary = line_bot._reply_smart_summary('甲')
@@ -23,28 +24,61 @@ class LineReplyMoneyTests(unittest.TestCase):
 
     def test_reminder_excludes_dispatched_and_cancelled_and_formats_taipei_time(self):
         rows = {
-            'orders': [{'status': '未完成'}, {'status': '已送出'}, {'status': '已取消'}],
-            'receivables': [{'amount': 100.75, 'received': 0}],
+            'orders': [{'id': 'o1', 'status': '未完成'}, {'id': 'o2', 'status': '已送出'}, {'id': 'o3', 'status': '已取消'}],
+            'receivables': [{'id': 'r', 'amount': 100.75, 'received': 0}],
             'payables': [{'amount': 20.5, 'paid': 0}],
         }
         class Clock(datetime):
             @classmethod
             def now(cls, tz=None):
                 return datetime(2026, 12, 5, 7, 42, tzinfo=timezone.utc).astimezone(tz)
-        with patch.object(line_bot, 'all_records', side_effect=lambda entity: rows[entity]), patch.object(line_bot, 'datetime', Clock):
+        with patch.object(line_bot, 'snapshot_entities', return_value=rows), patch.object(line_bot, 'datetime', Clock):
             reply = line_bot._build_system_reminder()
         self.assertIn('時間：2026-12-05 15:42:00', reply)
         self.assertIn('未完成工單：1 筆', reply)
         self.assertIn('100.75', reply)
         self.assertIn('20.5', reply)
 
+    def test_duplicate_receipts_excluded_and_flagged_across_staff_answers(self):
+        snapshot = {
+            'orders': [
+                {'id': 'o', 'orderNumber': 'WO-1', 'status': '已完成', 'totalPrice': 100, 'billingCustomer': '甲'},
+                {'id': 'b', 'orderNumber': 'WO-2', 'status': '已送出', 'totalPrice': '17.25', 'billingCustomer': '甲'},
+            ],
+            'receivables': [
+                {'id': 'r1', 'orderId': 'o', 'customer': '甲', 'amount': 100, 'received': 20},
+                {'id': 'r2', 'orderId': 'o', 'customer': '乙', 'amount': 100, 'received': 30},
+            ],
+            'payables': [],
+        }
+        with patch.object(line_bot, 'snapshot_entities', return_value=snapshot), patch.object(line_bot, '_search_records', return_value=[]):
+            for reply in (line_bot._reply_receivables('甲'), line_bot._reply_smart_summary('甲')):
+                self.assertIn('NT$ 17.25', reply)
+                self.assertIn('1 筆應收資料待財務核對', reply)
+                self.assertNotIn('NT$ 80', reply)
+            reminder = line_bot._build_system_reminder()
+            self.assertIn('2 筆應收資料待財務核對', reminder)
+            self.assertIn('未收 NT$ 17.25', reminder)
+            self.assertNotIn('未收 NT$ 70', reminder)
+            context = line_bot._collect_website_context(['receivables'])['receivables']
+        self.assertEqual(context['aggregate'], {'outstanding': 17.25, 'needsReview': 2})
+        self.assertEqual([row['orderNumber'] for row in context['records']], ['WO-2'])
+
     def test_cancelled_order_is_not_a_delivery(self):
         self.assertFalse(line_bot._is_delivery_order({'status': '已取消', 'orderNumber': 'A'}))
 
     def test_empty_reminder_explicitly_says_no_pending(self):
-        with patch.object(line_bot, 'all_records', return_value=[]):
+        with patch.object(line_bot, 'snapshot_entities', return_value={'orders': [], 'receivables': [], 'payables': []}):
             reply = line_bot._build_system_reminder()
         self.assertIn('目前沒有明顯待處理事項。', reply)
+
+    def test_reminder_read_failure_returns_a_retry_message_without_totals(self):
+        destination = {'accessMode': 'internal', 'active': True}
+        with patch.object(line_bot, 'snapshot_entities', side_effect=RuntimeError('fixture error')) as read:
+            response = line_bot._build_reply_text('提醒', 'internal-chat', destination=destination)
+        read.assert_called_once_with(('orders', 'receivables', 'payables'))
+        self.assertIn('讀取未完成', response)
+        self.assertNotIn('NT$', response)
 
 class LineContextPageTests(unittest.TestCase):
     def test_broad_nonfinancial_questions_only_load_sample_and_mark_truncated(self):
@@ -58,8 +92,8 @@ class LineContextPageTests(unittest.TestCase):
         self.assertTrue(result['orders']['truncated'])
 
     def test_filtered_and_financial_questions_keep_full_data_for_correct_totals(self):
-        rows = [{'amount': '100', 'received': '25'}]
-        with patch.object(line_bot, 'all_records', return_value=rows) as read_all:
+        rows = {'orders': [], 'receivables': [{'id': 'r', 'amount': '100', 'received': '25'}]}
+        with patch.object(line_bot, 'snapshot_entities', return_value=rows) as read_all:
             result = line_bot._collect_website_context(['receivables'])
         read_all.assert_called_once()
         self.assertEqual(result['receivables']['aggregate']['outstanding'], 75)

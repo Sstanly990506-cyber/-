@@ -133,7 +133,9 @@ class CompleteDataTests(unittest.TestCase):
 
     def test_report_reader_and_line_totals_read_later_pages(self):
         with patch('api.service.list_records',side_effect=self.pages):self.assertEqual(len(service._all_records('orders')),603)
-        with patch('api.line_bot.list_records',side_effect=self.pages):
+        financial_rows = self.pages('receivables', page_size=603)['items']
+        with patch('api.line_bot.list_records',side_effect=self.pages), \
+                patch('api.line_bot.snapshot_entities', return_value={'orders': [], 'receivables': financial_rows}):
             self.assertIn('603 筆',line_bot._reply_pending_orders())
             self.assertIn('NT$ 6,030',line_bot._reply_receivables())
             context=line_bot._collect_website_context(['receivables'])['receivables']

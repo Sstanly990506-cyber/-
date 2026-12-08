@@ -1,6 +1,6 @@
 import unittest
 
-from api.pricing import calculate_quote
+from api.pricing import calculate_customer_quote, calculate_quote
 
 
 class PricingTests(unittest.TestCase):
@@ -8,6 +8,15 @@ class PricingTests(unittest.TestCase):
         quote = calculate_quote({'width': 26, 'height': 18, 'quantity': 1125,
                                  'coatingType': 'PVA', 'machineType': 'BIG'})
         self.assertEqual(quote['finalPrice'], 1013)
+
+    def test_historical_customer_dimensions_use_original_units_and_allow_rotation(self):
+        payload = {'width': 200 / 30.3, 'height': 100 / 30.3, 'quantity': 1000, 'coatingType': 'PVA'}
+        any_size = {'customer': '甲', 'unitPrice': 1}
+        for unit, length, width in [('mm', 200, 100), (None, 200, 100), ('cm', 20, 10),
+                                    ('in', 200 / 25.4, 100 / 25.4), ('台吋', 200 / 30.3, 100 / 30.3)]:
+            with self.subTest(unit=unit):
+                rule = {'customer': '甲', 'unitPrice': 3, 'sizeLength': length, 'sizeWidth': width, 'sizeUnit': unit}
+                self.assertEqual(calculate_customer_quote(payload, {}, '甲', [any_size, rule])['finalPrice'], 3000)
 
     def test_example_formula(self):
         result = calculate_quote({

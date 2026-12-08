@@ -5,6 +5,7 @@ import os
 import re
 import unicodedata
 from collections import Counter
+from datetime import date
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -55,7 +56,7 @@ REFERENCE_CASES = (
 
 CUSTOMER_CODE_PATTERN = re.compile(r'^[A-Z]{1,5}[-_ ]*\d{2,}$', re.IGNORECASE)
 RESPONSE_ID_PATTERN = re.compile(r'^resp_[A-Za-z0-9_-]{8,200}$')
-ROC_DATE_PATTERN = re.compile(r'(?<!\d)(\d{2,3})[./-](\d{1,2})[./-](\d{1,2})(?!\d)')
+DELIVERY_DATE_PATTERN = re.compile(r'(?<!\d)(\d{3,4})[./-](\d{1,2})[./-](\d{1,2})(?!\d)')
 REVIEWABLE_FIELDS = (
     'orderNumber', 'itemName', 'orderDate', 'billingCustomer', 'upstream', 'downstream', 'address',
     'sheetCountText', 'sheetCount', 'sizeLength', 'sizeWidth', 'sizeUnit', 'glossType',
@@ -150,18 +151,15 @@ def _looks_like_customer_code(value):
 
 def _normalize_delivery_date(value):
     text = str(value or '').strip()
-    match = ROC_DATE_PATTERN.search(text)
-    if not match:
-        return text
-    year, month, day = (int(part) for part in match.groups())
-    if year < 100:
-        return text
-    if year < 1000:
-        year += 1911
+    matches = DELIVERY_DATE_PATTERN.findall(text)
+    if len(matches) != 1:
+        return ''
+    year_text, month_text, day_text = matches[0]
+    year = int(year_text) + (1911 if len(year_text) == 3 else 0)
     try:
-        return f'{year:04d}-{month:02d}-{day:02d}' if 1 <= month <= 12 and 1 <= day <= 31 else text
+        return date(year, int(month_text), int(day_text)).isoformat()
     except ValueError:
-        return text
+        return ''
 
 
 def normalize_recognized_order(recognized):
@@ -180,7 +178,11 @@ def normalize_recognized_order(recognized):
             cleared.append(label)
         else:
             recognized[key] = value
-    recognized['orderDate'] = _normalize_delivery_date(recognized.get('orderDate'))
+    raw_date = str(recognized.get('orderDate') or '').strip()
+    recognized['orderDate'] = _normalize_delivery_date(raw_date)
+    if raw_date and not recognized['orderDate']:
+        recognized['unrecognizedOrderDate'] = raw_date
+        _mark_review_fields(recognized, ['orderDate'])
     recognized['documentLayout'] = normalize_document_layout(recognized.get('documentLayout'))
     if cleared:
         notes = recognized.get('notes')

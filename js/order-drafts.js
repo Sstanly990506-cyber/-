@@ -6,7 +6,7 @@ export function createOrderDraftVault(state) {
   const prefix = 'sanqing-order-draft-v1:';
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  const metadata = ['expectedVersion', 'saveBlocked', 'pendingPayload', 'pendingVersion', 'reviewedFields'];
+  const metadata = ['expectedVersion', 'saveBlocked', 'pendingPayload', 'pendingVersion', 'reviewedFields', 'photoAddress', 'masterAddress', 'invalidPhotoDate'];
   let active = null, authEpoch = 0, owner = null, key = null, ownerPrefix = null;
   let authPromise = Promise.resolve(false), renderSequence = 0;
   const slots = new Map();
