@@ -5,7 +5,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -29,12 +31,89 @@ def populate(directory):
     receivable = {'id':'auto-order-a', 'orderId':'a', 'orderNumber':'ABC01', 'customer':'甲公司',
                   'source':'auto-order', 'date':'2026-11-20', 'amount':90, 'received':40}
     receivables = {receivable['id']: {'data':receivable, 'updatedAt':1000, 'deleted':False}}
+    customers['customer-b'] = {'data': {'id': 'customer-b', 'name': '乙公司'}, 'updatedAt': 900, 'deleted': False}
+    day = datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()
+    for rid, number in [('first', 'Old-1'), ('second', 'OLD-1')]:
+        snapshot[rid] = {'data': dict(id=rid, orderNumber=number, status='已完成', orderDate=day,
+                                      itemName=rid, billingCustomer='丙公司', totalPrice=100),
+                         'updatedAt': 1000, 'deleted': False}
+    receivables['orphan'] = {'data': dict(id='orphan', orderNumber='old-1', customer='丙公司',
+                                         date=day, received=60, amount=100),
+                             'updatedAt': 1000, 'deleted': False}
     (directory / 'records.json').write_text(json.dumps({'orders':snapshot, 'customers':customers,
                                                        'receivables':receivables}), encoding='utf-8')
 
 
+def verify_monthly_output(page, base, headers):
+    page.locator('#monthlyCustomer').select_option('customer-b')
+    page.locator('#monthlyMonth').fill('2026-11')
+    page.locator('#monthlyGenerateBtn').click()
+    preview = page.locator('#monthlyPreview tr').last
+    expect(preview.locator('td').nth(6)).to_have_text('800')
+    order_url = base + '/api/data/orders/b'
+    updated = page.request.put(order_url, headers=headers, data={'_expectedVersion': 1000, 'totalPrice': 999})
+    assert updated.ok, updated.text()
+    downloads = []
+    page.on('download', lambda download: downloads.append(download))
+    page.locator('#monthlyExportBtn').click()
+    expect(preview.locator('td').nth(6)).to_have_text('999')
+    expect(page.locator('#monthlySummary')).to_contain_text('核對最新預覽')
+    assert not downloads
+    with page.expect_download() as csv:
+        page.locator('#monthlyExportBtn').click()
+    assert '999' in csv.value.path().read_text(encoding='utf-8-sig')
+
+    changed = page.request.put(base + '/api/data/customers/customer-b', headers=headers,
+                               data={'_expectedVersion': 900, 'name': '乙公司', 'address': '月底新地址'})
+    assert changed.ok, changed.text()
+    page.locator('#monthlyPrintBtn').click()
+    expect(page.locator('#monthlyCustomerDetails')).to_contain_text('月底新地址')
+    expect(page.locator('#monthlySummary')).to_contain_text('核對最新預覽')
+    with page.expect_popup() as printed:
+        page.locator('#monthlyPrintBtn').click()
+    expect(printed.value.locator('body')).to_contain_text('月底新地址')
+    expect(printed.value.locator('body')).to_contain_text('999')
+    printed.value.close()
+
+
+def verify_receipt_draft(page, base, headers, dialogs):
+    held = []
+    entry_url = base + '/api/finance/entry?number=ABC01'
+    page.route(entry_url, lambda route: held.append(route), times=1)
+    with page.expect_request(entry_url):
+        page.locator('#recvOrderNumber').fill('ABC01')
+    field = page.locator('#recvReceived')
+    field.fill('72')
+    assert held
+    held.pop().continue_()
+    expect(page.locator('#financeSmartHint')).to_contain_text('系統「40」')
+    expect(field).to_have_value('72')
+    receipt = page.request.get(entry_url, headers=headers).json()['receivable']
+    updated = page.request.put(base + '/api/data/receivables/auto-order-a', headers=headers,
+                               data={**receipt, '_expectedVersion': receipt['_updatedAt'], 'received': 58})
+    assert updated.ok, updated.text()
+    save = page.locator('#receivableForm button[type=submit]')
+    save.click()
+    expect(page.locator('#financeSmartHint')).to_contain_text('系統「58」')
+    expect(field).to_have_value('72')
+    assert page.request.get(entry_url, headers=headers).json()['receivable']['received'] == 58
+    with page.expect_response(lambda r: r.request.method == 'PUT' and r.url.endswith('/receivables/auto-order-a')) as saved:
+        save.click()
+    assert saved.value.ok
+    assert any('系統「58」' in message and '表單「72」' in message for message in dialogs)
+    assert page.request.get(entry_url, headers=headers).json()['receivable']['received'] == 72
+
+
 def verify(page, base):
-    page.on('dialog', lambda dialog: dialog.accept(PASSWORD) if dialog.type == 'prompt' else dialog.accept())
+    dialogs = []
+    def handle_dialog(dialog):
+        dialogs.append(dialog.message)
+        dialog.accept(PASSWORD) if dialog.type == 'prompt' else dialog.accept()
+    page.on('dialog', handle_dialog)
+    other_login = page.request.post(base + '/api/users', data={'action': 'login', 'username': 'admin', 'password': PASSWORD})
+    other_finance = page.request.post(base + '/api/users', headers={'Authorization': 'Bearer ' + other_login.json()['token']},
+                                      data={'action': 'verify_finance_password', 'password': PASSWORD})
+    headers = {'Authorization': 'Bearer ' + other_finance.json()['token']}
     page.goto(base)
     page.locator('#username').fill('admin')
     page.locator('#password').fill(PASSWORD)
@@ -67,6 +146,7 @@ def verify(page, base):
     entry = saved.value.request.post_data_json
     assert (entry['orderNumber'], entry['customer'], entry['amount']) == ('ABC01', '甲公司', 90)
     assert entry['received'] == 40 and entry['date'] == '2026-11-20'
+    verify_receipt_draft(page, base, headers, dialogs)
     assert detail_reads == []
 
     with page.expect_response(lambda response: '/api/finance/reports?' in response.url) as reports:
@@ -93,7 +173,20 @@ def verify(page, base):
     expect(popup.value.locator('body')).not_to_contain_text('ABC04')
     popup.value.close()
 
+    finance.locator('[data-finance-screen="main"]:visible').first.click()
+    finance.locator('[data-finance-screen="billing"]').first.click()
+    verify_monthly_output(page, base, headers)
     finance.locator('[data-finance-screen="concerns"]').first.click()
+    review = page.locator('#financeReceivableActions tr').filter(has=page.locator('select'))
+    review.locator('select').select_option('first')
+    finance.locator('[data-finance-screen="billing"]').first.click()
+    finance.locator('[data-finance-screen="concerns"]').first.click()
+    expect(review.locator('select')).to_have_value('first')
+    with page.expect_response(lambda r: r.url.endswith('/api/finance/action')) as resolved:
+        review.locator('[data-finance-receivable-link]').click()
+    assert resolved.value.ok, resolved.value.text()
+    assert resolved.value.request.post_data_json['id'] == 'orphan'
+    expect(review).to_have_count(0)
     requests = []
     def intercept(route):
         requests.append(route.request.post_data_json)

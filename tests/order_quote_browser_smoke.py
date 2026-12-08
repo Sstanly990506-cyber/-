@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-from order_save_browser_smoke import PASSWORD, ROOT, new_page, wait_for_server
+from order_save_browser_smoke import PASSWORD, ROOT, new_page, open_saved_order, wait_for_server
 
 
 def main():
@@ -29,22 +29,24 @@ def main():
         try:
             wait_for_server(base, server)
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+                browser = playwright.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                 context, page, dialogs = new_page(browser, base)
-                page.evaluate("""async () => {
-                  const urls = performance.getEntriesByType('resource').map(entry => entry.name);
-                  const {state} = await import(urls.find(url => url.includes('/js/store.js?')));
-                  const {openOrderForEdit} = await import(urls.find(url => url.includes('/js/orders.js?')));
-                  if (!openOrderForEdit(state, 'o')) throw new Error('could not open fixture');
-                }""")
-                page.locator('#ordersFormScreen:not(.hidden)').wait_for()
+                open_saved_order(page, 'T001')
+                page.locator('#sheetCount').fill('2000')
+                with page.expect_response(lambda response: '/api/data/orders/o' in response.url and response.request.method == 'PUT') as saved:
+                    page.locator('#saveOrderBtn').click()
+                assert saved.value.ok and saved.value.request.post_data_json['totalPrice'] == 4615
+                assert any('報價條件已變更' in text for text in dialogs)
+                dialogs.clear()
+                page.locator('#ordersListScreen:visible').wait_for()
+                open_saved_order(page, 'T001')
                 page.locator('#billingCustomerInput').fill('乙公司')
-                assert page.locator('#totalPrice').input_value() == '2308'
+                assert page.locator('#totalPrice').input_value() == '4615'
                 with page.expect_response(lambda response: '/api/data/orders/o' in response.url and response.request.method == 'PUT') as saved:
                     page.locator('#saveOrderBtn').click()
                 assert saved.value.ok
                 payload = saved.value.request.post_data_json
-                assert payload['unitPrice'] == 500 and payload['totalPrice'] != 2308, payload
+                assert payload['unitPrice'] == 500 and payload['totalPrice'] != 4615, payload
                 assert any('報價條件已變更' in text for text in dialogs)
                 page.locator('#ordersListScreen:not(.hidden)').wait_for()
                 page.close()
@@ -63,13 +65,8 @@ def main():
                 page.locator('#dashboardView:not(.hidden)').wait_for(timeout=15000)
                 page.locator('[data-target="ordersView"]').click()
                 page.locator('#ordersListScreen:not(.hidden)').wait_for()
-                page.evaluate("""async () => {
-                  const urls = performance.getEntriesByType('resource').map(entry => entry.name);
-                  const {state} = await import(urls.find(url => url.includes('/js/store.js?')));
-                  const {openOrderForEdit} = await import(urls.find(url => url.includes('/js/orders.js?')));
-                  if (!openOrderForEdit(state, 'o')) throw new Error('could not reopen fixture');
-                }""")
-                page.locator('#billingCustomerInput').fill('甲公司')
+                open_saved_order(page, 'T001')
+                page.locator('#sheetCount').fill('3000')
                 with page.expect_response(lambda response: '/api/data/orders/o' in response.url and response.request.method == 'PUT') as saved:
                     page.locator('#saveOrderBtn').click()
                 kept = saved.value.request.post_data_json
@@ -78,7 +75,7 @@ def main():
                 browser.close()
         finally:
             server.terminate(); server.wait()
-    print('Changing customer asks for and saves the selected customer price: OK')
+    print('Quantity and customer changes recalculate the quote on confirmation and preserve the agreed price on request: OK')
 
 
 if __name__ == '__main__':

@@ -23,6 +23,7 @@ def patch_line_reads(list_records):
 
     with (
         patch('api.line_bot.list_records', side_effect=list_records),
+        patch('api.line_bot.snapshot_entities', side_effect=lambda entities: {entity: list_records(entity)['items'] for entity in entities}),
         patch('api.line_bot.load_line_destination', side_effect=destination),
         patch('api.line_bot.load_line_customer_orders', side_effect=customer_orders),
     ):
@@ -508,16 +509,16 @@ class ServiceTests(unittest.TestCase):
 
         def fake_list_records(entity, page=1, page_size=100, query=''):
             if entity == 'orders':
-                return {'total': 1, 'items': [{'orderNumber': 'WO-1', 'billingCustomer': '富盛', 'status': '未完成', 'password': 'hidden'}]}
+                return {'total': 1, 'items': [{'id': 'ord', 'orderNumber': 'WO-1', 'billingCustomer': '富盛', 'status': '未完成', 'password': 'hidden'}]}
             if entity == 'receivables':
-                return {'total': 1, 'items': [{'customer': '富盛', 'orderNumber': 'WO-1', 'amount': 3000, 'received': 1000}]}
+                return {'total': 1, 'items': [{'id': 'receipt', 'customer': '富盛', 'orderNumber': 'WO-1', 'amount': 3000, 'received': 1000}]}
             return {'total': 0, 'items': []}
 
         state = {
             'settings': {'pricing': {'divisor': 4680}, 'financePassword': 'hidden', 'nested': {'apiKey': 'hidden'}},
             'glossOptions': ['PVA光'],
         }
-        with patch('api.line_bot.list_records', side_effect=fake_list_records), patch('api.line_bot.read_state', return_value=state):
+        with patch_line_reads(fake_list_records), patch('api.line_bot.read_state', return_value=state):
             context = line_bot._collect_website_context(['orders', 'receivables', 'settings'])
         serialized = json.dumps(context, ensure_ascii=False)
         self.assertIn('WO-1', serialized)
@@ -739,7 +740,7 @@ class ServiceTests(unittest.TestCase):
             'orders': [{'id': 'o-1', 'orderNumber': 'WO-1'}],
             'receivables': [
                 {'id': 'r-1', 'source': 'auto-order', 'orderNumber': 'WO-1'},
-                {'id': 'r-2', 'source': 'manual', 'orderNumber': 'WO-1'},
+                {'id': 'r-2', 'source': 'manual', 'orderId': 'o-2', 'orderNumber': 'WO-1'},
             ],
         }
         with patch('api.service.verify_session_token', return_value={'role': 'ops'}), \
@@ -925,13 +926,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result['customerCandidates']['downstream'], ['華德甲', '華德乙'])
         self.assertIn('downstream', result['reviewFields'])
 
-    def test_customer_system_downstream_address_overrides_header_address(self):
-        recognized = {'downstream': '成峰', 'address': '廣告設計有限公司表頭地址'}
+    def test_differing_photo_and_master_addresses_require_a_choice(self):
+        recognized = {'downstream': '成峰', 'address': '本次指定送貨地址'}
         customers = {'items': [{'name': '成峰', 'address': '成峰送貨地址'}]}
         with patch('api.service.list_records', return_value=customers):
             result = _fill_recognized_customer_address(recognized)
-        self.assertEqual(result['address'], '成峰送貨地址')
-        self.assertEqual(result['addressSource'], 'customer-system')
+        self.assertEqual(result['address'], '本次指定送貨地址')
+        self.assertEqual(result['customerAddress'], '成峰送貨地址')
+        self.assertEqual(result['addressSource'], 'image-downstream-destination')
+        self.assertIn('address', result['reviewFields'])
 
     def test_visible_downstream_destination_is_fallback_when_customer_has_no_address(self):
         recognized = {'downstream': '成峰', 'address': '圖片明確標示的成峰送貨地址'}

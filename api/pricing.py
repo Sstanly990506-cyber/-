@@ -221,6 +221,19 @@ def calculate_quote(payload, rules=None, customer_unit_price=None, *, legacy_pri
     }
 
 
+def _rule_size_tai(rule, field):
+    # Historical rules store the original unit, while newer rules cache 台吋.
+    cached = _positive_number(rule.get(field + 'Tai'), 0)
+    if cached:
+        return cached
+    value = _positive_number(rule.get(field), 0)
+    unit = str(rule.get('sizeUnit') or 'mm').strip().lower()
+    if unit in ('tai-inch', 'tai-cun', '台吋', '台寸'):
+        return value
+    millimeters = value * (10 if unit == 'cm' else 25.4 if unit in ('inch', 'in', '英吋') else 1)
+    return millimeters / 30.3
+
+
 def calculate_customer_quote(payload, settings, customer, price_rules):
     quote_payload=dict(payload)
     selected = None
@@ -242,8 +255,8 @@ def calculate_customer_quote(payload, settings, customer, price_rules):
             rule_tier = rule.get('machineType')
             if rule_tier not in (None, '', 'ANY') and normalize_pricing_tier(rule_tier) != tier:
                 continue
-            rule_width = float(rule.get('sizeWidthTai') or rule.get('sizeWidth') or 0)
-            rule_height = float(rule.get('sizeLengthTai') or rule.get('sizeLength') or 0)
+            rule_width = _rule_size_tai(rule, 'sizeWidth')
+            rule_height = _rule_size_tai(rule, 'sizeLength')
             if not rule_width and not rule_height and selected is None:
                 selected = rule
             elif (abs(rule_width-width) <= 0.15 and abs(rule_height-height) <= 0.15

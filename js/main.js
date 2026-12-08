@@ -47,7 +47,7 @@ const lazyViews = {
   },
   notificationsView: async () => {
     const notifications = await import('./notifications.js?v=20261203-code-improvements-4');
-    notifications.bindNotificationEvents(state, saveState, renderAll);
+    notifications.bindNotificationEvents(state);
     viewEntries.set('notificationsView', notifications.refreshLineStatus);
     return notifications.renderNotifications;
   },
@@ -61,7 +61,7 @@ const lazyViews = {
   },
   auditView: async () => {
     const audit = await import('./audit.js?v=20261003-system-audit-1');
-    audit.bindAuditEvents(state, saveState, renderAll);
+    audit.bindAuditEvents(state);
     return audit.renderAudits;
   },
   opsCenterView: async () => {

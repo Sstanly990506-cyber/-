@@ -4,10 +4,10 @@ from datetime import date, datetime
 
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
-from api.finance_amounts import money_decimal
+from api.finance_amounts import money_decimal, validate_finance_amounts
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
-from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, list_statement_orders, snapshot_entities, write_record_batch
+from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
 from api.storage import read_state
 
 
@@ -66,7 +66,7 @@ def action_payload(payload):
     if not isinstance(payload, dict):
         raise ApiError('缺少款項資料。', 400)
     entity, operation = payload.get('entity'), payload.get('action')
-    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete'):
+    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link') or (operation == 'link' and entity != 'receivables'):
         raise ApiError('款項操作無效。', 400)
     rid = str(payload.get('id') or '')
     try:
@@ -93,16 +93,30 @@ def action_payload(payload):
         version = 0
     elif not item:
         raise ApiError('找不到這筆款項。', 404)
+    if operation == 'link':
+        oid = str(payload.get('orderId') or '')
+        order = get_record('orders', oid) if oid else None
+        number = str(item.get('orderNumber') or '').strip().lower()
+        if (item.get('orderId') or not number or not order
+                or order.get('_updatedAt') != payload.get('expectedOrderVersion')
+                or str(order.get('orderNumber') or '').strip().lower() != number):
+            raise ApiError('工單或款項已變更，請重新核對應收關聯。', 409, conflict=True)
+        guards[('orders', oid)] = order['_updatedAt']
+        item = {**item, 'orderId': oid, 'orderNumber': order['orderNumber'], 'financeReviewed': True}
     guards[(entity, rid)] = version
     try:
         if operation == 'delete':
             return write_record_batch([], [(entity, rid)], expected_versions=guards)
-        field = 'received' if entity == 'receivables' else 'paid'
-        item = {**item, field: item.get('amount') or 0}
+        if operation == 'complete':
+            field = 'received' if entity == 'receivables' else 'paid'
+            item = {**item, field: item.get('amount') or 0}
+        validate_finance_amounts(entity, item)
         item.pop('_updatedAt', None)
-        return write_record_batch([(entity, rid, item)], expected_versions=guards)
+        return write_record_batch([(entity, rid, item)], expected_versions=guards, unique_receivable_links=entity == 'receivables')
     except RecordConflict as err:
         raise ApiError(str(err), 409, conflict=True) from err
+    except ValueError as err:
+        raise ApiError(str(err), 400) from err
 
 
 def details_payload():
@@ -129,9 +143,6 @@ def entry_payload(number):
     exact = [row for row in orders if str(row.get('orderNumber') or '').strip().lower() == number.lower()]
     order = exact[0] if len(exact) == 1 else None
     if order:
-        linked = [row for row in receivables if row.get('orderId') == order['id']]
-        if linked:
-            receivables = linked
         order = {key: order.get(key) for key in ('id', 'orderNumber', 'billingCustomer', 'upstream', 'downstream', 'orderDate', 'totalPrice')}
     return {'ok': True, 'order': order, 'suggestions': list(dict.fromkeys(str(row['orderNumber']).strip() for row in orders)),
             'receivable': receivables[0] if len(receivables) == 1 else None, 'ambiguousReceivable': len(receivables) > 1}
@@ -140,11 +151,13 @@ def entry_payload(number):
 def statement_payload(customer_id, month, include_pending):
     if not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
         raise ApiError('請選擇正確的帳單月份。', 400)
-    customer = get_record('customers', customer_id)
-    name = str((customer or {}).get('name') or '').strip()
-    if not name:
-        raise ApiError('找不到帳單客戶。', 404)
     statuses = ['已完成', '已送出']
     if include_pending == '1':
         statuses.extend(['未完成', '進行中'])
-    return {'ok': True, 'items': list_statement_orders(name, month, statuses, customer_id)}
+    matches, orders = statement_records(customer_id, month, statuses)
+    if not matches or not str(matches[0].get('name') or '').strip():
+        raise ApiError('找不到帳單客戶。', 404)
+    if len(matches) > 1:
+        raise ApiError('有同名客戶，請先整理客戶名稱，避免混入其他公司的帳單。', 409)
+    customer = {key: matches[0].get(key) for key in ('id', 'name', 'phone', 'fax', 'address', 'taxId')}
+    return {'ok': True, 'items': orders, 'customer': customer}

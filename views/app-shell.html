@@ -116,7 +116,8 @@
               <fieldset class="order-form-section">
                 <legend>基本資料</legend>
                 <label>工單編號<input id="orderNumber" autocomplete="off" /></label>
-                <label>交貨日期<input id="orderDate" type="date" /></label>
+                <label>交貨日期<input id="orderDate" type="date" /><small id="photoDateWarning" role="status"></small></label>
+                <button id="keepReviewedDate" class="btn hidden" type="button"></button>
               </fieldset>
               <fieldset class="order-form-section">
                 <legend>客戶與送貨</legend>
@@ -145,6 +146,11 @@
                   </div>
                 </div>
                 <label class="order-field-wide">送貨地址（下游）<input id="orderAddress" placeholder="送貨地址" /></label>
+                <div id="photoAddressReview" class="order-field-wide hidden" aria-live="polite">
+                  <p id="photoAddressPrompt"></p>
+                  <button id="usePhotoAddress" class="btn" type="button"></button>
+                  <button id="useMasterAddress" class="btn" type="button"></button>
+                </div>
 
               </fieldset>
               <fieldset class="order-form-section">
@@ -466,10 +472,10 @@
             </div>
             <p id="inventoryOperationStatus" class="sub" role="status"></p>
             <div class="kpi-grid kpi-grid-2">
-              <div class="kpi"><span>本頁品項</span><strong id="inventoryItemsCount">0</strong></div>
-              <div class="kpi"><span>本頁低庫存</span><strong id="inventoryLowCount">0</strong></div>
+              <div class="kpi"><span>符合條件的品項總數</span><strong id="inventoryItemsCount">—</strong></div>
+              <div class="kpi"><span>其中低庫存品項</span><strong id="inventoryLowCount">—</strong></div>
             </div>
-            <p id="inventoryStockValue" class="sub">合計 0</p>
+            <p id="inventoryStockValue" class="sub">—</p>
             <div tabindex="0" class="table-wrap">
               <table>
                 <thead><tr><th>品項</th><th>分類</th><th>庫存</th><th>安全量</th><th>狀態</th><th>備註</th><th>更新時間</th><th></th></tr></thead>
@@ -545,10 +551,16 @@
             <input id="noticeDateFrom" aria-label="通知開始日期" type="date" />
             <input id="noticeDateTo" aria-label="通知結束日期" type="date" />
             <input id="noticeKeyword" placeholder="搜尋關鍵字" />
-            <button class="btn" type="button" id="markNoticeReadBtn">標記已讀</button>
+            <button class="btn" type="button" id="markNoticeReadBtn">將符合篩選的通知標記已讀</button>
             <button class="btn" type="button" id="exportNoticeBtn">匯出日誌 CSV</button>
           </div>
           <ul id="notificationsList" class="list"></ul>
+          <div class="filter-row">
+            <button type="button" class="btn" id="noticePrevious" disabled>上一頁</button>
+            <span id="noticePage" aria-live="polite"></span>
+            <button type="button" class="btn" id="noticeNext" disabled>下一頁</button>
+            <button type="button" class="btn" id="noticeRetry">重新整理</button>
+          </div>
         </article>
       </section>
 
@@ -1074,6 +1086,12 @@
               <thead><tr><th>工單</th><th>欄位</th><th>修改前</th><th>修改後</th><th>時間</th><th>操作者</th><th>裝置/IP</th></tr></thead>
               <tbody id="auditTbody"></tbody>
             </table>
+          </div>
+          <div class="filter-row">
+            <button type="button" class="btn" id="auditPrevious" disabled>上一頁</button>
+            <span id="auditPage" aria-live="polite"></span>
+            <button type="button" class="btn" id="auditNext" disabled>下一頁</button>
+            <button type="button" class="btn" id="auditRetry">重新整理</button>
           </div>
         </article>
       </section>

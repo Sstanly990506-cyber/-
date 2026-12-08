@@ -95,6 +95,48 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(caught.exception.status,409)
         self.assertEqual(len(records.all_records('receivables')),1)
 
+    def test_order_number_case_in_writes_backups_and_legacy_edits(self):
+        self.save(self.order(number='Abc-1', status='未完成'))
+        with self.assertRaisesRegex(service.ApiError, '編號已存在'):
+            self.save(self.order('other', 'abc-1'))
+        rows = {entity: [] for entity in records.ENTITY_FIELDS}
+        rows['orders'] = [self.order(number='Abc-1'), self.order('other', ' ABC-1 ')]
+        with self.assertRaisesRegex(ValueError, '第 1 筆與第 2 筆'):
+            records.validate_backup_records(rows)
+        records.upsert_record('orders', 'old', self.order('old', 'ABC-1', status='未完成'))
+        for rid in ['old', 'o1']:
+            self.save({**records.get_record('orders', rid), 'itemName': '已核對'})
+        self.assertIsNone(service.finance_service.entry_payload('abc-1')['order'])
+        self.assertEqual(records.get_record('orders', 'o1')['orderNumber'], 'Abc-1')
+
+    def test_finance_write_rejects_invalid_changes_and_keeps_legacy_data(self):
+        for entity, paid in [('receivables', 'received'), ('payables', 'paid')]:
+            for field in ('amount', paid):
+                for bad in (-1, True, None, '', 'NaN', 'Infinity', '-1e-9999'):
+                    with self.subTest(entity=entity, field=field, bad=bad):
+                        with self.assertRaisesRegex(service.ApiError, '非負'):
+                            service.save_entity_record({}, entity, 'bad', {field: bad})
+                        self.assertIsNone(records.get_record(entity, 'bad'))
+            legacy = {'amount': -1, paid: 0, 'note': 'original'}
+            records.upsert_record(entity, 'old', legacy)
+            service.save_entity_record({}, entity, 'old', {'note': '待核對'})
+            saved = records.get_record(entity, 'old')
+            self.assertEqual((saved['amount'], saved['note']), (-1, '待核對'))
+            with self.assertRaisesRegex(service.ApiError, '非負'):
+                service.finance_service.action_payload({'action': 'complete', 'entity': entity, 'id': 'old',
+                                                        'expectedVersion': saved['_updatedAt']})
+            service.save_entity_record({}, entity, 'old', {'amount': '12.50', paid: 13})
+            self.assertEqual(records.get_record(entity, 'old')[paid], 13)
+
+    def test_backup_identifies_negative_finance_and_inventory_fields(self):
+        rows = {entity: [] for entity in records.ENTITY_FIELDS}
+        rows.update(receivables=[{'id': 'r', 'received': -1}], payables=[{'id': 'p', 'amount': -2}],
+                    orders=[{'id': 'o', 'sizeWidth': -3}], inventory=[{'id': 'i', 'stock': -4}])
+        with self.assertRaises(records.BackupFieldError) as result:
+            records.validate_backup_records(rows)
+        self.assertEqual({(item['entity'], item['field']) for item in result.exception.issues},
+                         {('receivables', 'received'), ('payables', 'amount'), ('orders', 'sizeWidth'), ('inventory', 'stock')})
+
     def test_editing_order_preserves_reviewed_receivable_fields(self):
         self.save(self.order(orderDate='2026-11-15', billingCustomer='甲公司'))
         receipt = records.get_record('receivables', 'auto-order-o1')

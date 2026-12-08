@@ -39,6 +39,58 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_audit_csv_atomically_imports_all_rows_and_exports_one_revision(self):
+        from api import log_service
+        rows = [[f'W-{i}', '價格', '100', '120', '2026-12-01', '員工', '手機'] for i in range(502)]
+        rows[0][3] = '130'
+        with self.assertRaises(service.ApiError):
+            log_service.import_audits_payload('fixture', {'rows': [*rows, ['格式錯誤']]})
+        self.assertEqual(log_service.log_page_payload('fixture', 'audits', {})['total'], 0)
+        barrier = threading.Barrier(2)
+        def import_from_browser():
+            barrier.wait(timeout=10)
+            return log_service.import_audits_payload('fixture', {'rows': rows})
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(import_from_browser) for _ in range(2)]
+            results = [attempt.result(timeout=10) for attempt in attempts]
+        self.assertEqual(sorted((result['imported'], result['existing']) for result in results),
+                         [(0, 502), (502, 0)])
+        filtered = log_service.log_page_payload('fixture', 'audits', {'anomaly': '1', 'start': '2026-12-01'})
+        self.assertEqual([item['orderNumber'] for item in filtered['items']], ['W-0'])
+        self.assertEqual((filtered['fields'], filtered['trend']), (['價格'], [('2026-12-01', 1)]))
+        options = {'export': '1'}
+        first = log_service.log_page_payload('fixture', 'audits', options)
+        self.assertEqual((len(first['items']), first['pages']), (250, 3))
+        options.update(page='3', revision=first['revision'])
+        last = log_service.log_page_payload('fixture', 'audits', options)
+        self.assertEqual([row['orderNumber'] for row in last['items']], ['W-1', 'W-0'])
+        records.delete_record('audits', last['items'][0]['id'])
+        with self.assertRaises(service.ApiError) as changed:
+            log_service.log_page_payload('fixture', 'audits', options)
+        self.assertEqual(changed.exception.status, 409)
+
+    def test_notification_aggregate_and_filtered_mark_read_across_pages(self):
+        from api import log_service
+        from datetime import datetime, timezone
+        start = int(datetime(2026, 12, 1, 16, tzinfo=timezone.utc).timestamp() * 1000)
+        records.write_record_batch([('events', f'e{i}', {
+            'at': start + i * 1000, 'level': 'warning' if i < 42 else 'info', 'message': f'測試訊息{i}',
+        }) for i in range(85)])
+        records.upsert_record('events', 'old', {'at': '2026-12-01T15:59:59Z', 'level': 'warning', 'message': '測試訊息舊'})
+        filters = {'start': '2026-12-02', 'level': 'warning', 'keyword': '測試'}
+        page = log_service.log_page_payload('fixture', 'events', {**filters, 'page': '2'})
+        self.assertEqual(page['summary'], dict(total=86, warning=43, info=43, latestAt=start + 84000))
+        self.assertEqual((page['total'], [item['id'] for item in page['items']]), (42, ['e1', 'e0']))
+        self.assertEqual(log_service.mark_events_read_payload('fixture', filters)['marked'], 42)
+        with self.assertRaises(service.ApiError) as changed:
+            log_service.log_page_payload('fixture', 'events', {**filters, 'export': '1', 'revision': page['revision']})
+        self.assertEqual(changed.exception.status, 409)
+        self.assertEqual(log_service.mark_events_read_payload('fixture', filters)['marked'], 0)
+        self.assertFalse(records.get_record('events', 'old').get('readAt'))
+        self.assertFalse(records.get_record('events', 'e42').get('readAt'))
+        exported = log_service.log_page_payload('fixture', 'events', {**filters, 'export': '1'})
+        self.assertTrue(all(item['readAt'] for item in exported['items']))
+
     def test_month_close_uses_selected_month_and_separate_credit_balances(self):
         from api.finance_reports import reports
         records.write_record_batch([
@@ -159,7 +211,7 @@ class PostgresAuditTests(unittest.TestCase):
                                                      after_tick=rank, after_id=rid)
                 self.assertEqual([row['id'] for row in second['items']], [expected])
 
-    def test_finance_entry_uses_unique_exact_order_and_reads_only_its_receivable(self):
+    def test_finance_entry_detects_an_unlinked_receipt_beside_an_exact_link(self):
         from api.finance_service import entry_payload
 
         records.write_record_batch([
@@ -173,7 +225,10 @@ class PostgresAuditTests(unittest.TestCase):
         result = entry_payload('abc01')
         self.assertEqual(result['order']['id'], 'one')
         self.assertNotIn('itemName', result['order'])
-        self.assertEqual(result['receivable']['id'], 'linked')
+        self.assertTrue(result['ambiguousReceivable'])
+        self.assertIsNone(result['receivable'])
+        records.delete_record('receivables', 'legacy')
+        self.assertEqual(entry_payload('abc01')['receivable']['id'], 'linked')
 
     def test_finance_report_page_and_export_share_the_same_balance_and_date_rules(self):
         from api.finance_service import report_payload
@@ -192,6 +247,90 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(page['c']['items'][0]['net'], 10)
         self.assertEqual(page['summary']['payableUnpaid'], 35)
         self.assertEqual(page['summary']['receivedTotal'], 20)
+
+    def test_adjusted_unpaid_receipt_survives_reopen_and_second_completion(self):
+        self.save('o', orderDate='2026-12-01', billingCustomer='甲廠')
+        receipt = records.get_record('receivables', 'auto-order-o')
+        adjustment = dict(amount=800, customer='乙廠', date='2026-12-02', note='約定金額')
+        service.save_entity_record({}, 'receivables', receipt['id'], {**receipt, **adjustment})
+        for status, price in [('未完成', 800), ('已完成', 1200)]:
+            self.save('o', status=status, totalPrice=price, _expectedVersion=records.get_record('orders', 'o')['_updatedAt'])
+            rows = records.all_records('receivables')
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['id'], receipt['id'])
+            self.assertEqual({key: rows[0][key] for key in adjustment}, adjustment)
+            self.assertEqual(rows[0]['received'], 0)
+        with self.assertRaises(service.ApiError) as conflict:
+            service.delete_entity_payload('fixture', 'orders', 'o', records.get_record('orders', 'o')['_updatedAt'], True)
+        self.assertEqual(conflict.exception.status, 409)
+
+    def test_receipt_entered_before_completion_remains_authoritative(self):
+        self.save('o', status='未完成')
+        service.save_entity_record({}, 'receivables', 'manual', dict(orderId='o', orderNumber='WO-1',
+                                   source='manual', customer='甲廠', amount=800, received=250, note='訂金'))
+        before = records.get_record('receivables', 'manual')
+        self.save('o', _expectedVersion=records.get_record('orders', 'o')['_updatedAt'])
+        self.assertEqual(records.all_records('receivables'), [before])
+
+    def test_ambiguous_cross_month_receipt_excluded_until_staff_selects_order(self):
+        from api.finance_service import action_payload, report_payload
+        from api.finance_overview import finance_overview
+        records.write_record_batch([
+            ('orders', 'nov', dict(orderNumber='AbC', orderDate='2026-11-01', status='已完成', totalPrice=100)),
+            ('orders', 'dec', dict(orderNumber='ABC', orderDate='2026-12-02', status='已完成', totalPrice=100)),
+            ('receivables', 'legacy', dict(orderNumber='abc', date='2026-12-01', amount=100, received=60, note='已收訂金')),
+        ])
+        nov = date(2026, 11, 1), date(2026, 11, 30)
+        dec = date(2026, 12, 1), date(2026, 12, 31)
+        for start, end in (nov, dec):
+            self.assertEqual(finance_overview(start, end, end, 30, 14)['receivable'], 0)
+        table = report_payload('2026-12-01', '2026-12-31', '2026-12', [1,1,1], 'a', '')['items']
+        orphan = next(row for row in table if row.get('receivableId') == 'legacy')
+        self.assertTrue(orphan['needsReview'])
+        self.assertEqual({row['id'] for row in orphan['candidateOrders']}, {'dec', 'nov'})
+        selected = next(row for row in orphan['candidateOrders'] if row['id'] == 'dec')
+        action = dict(entity='receivables', action='link', id='legacy', expectedVersion=orphan['_updatedAt'],
+                      orderId='dec', expectedOrderVersion=selected['_updatedAt'])
+        with self.assertRaises(service.ApiError) as stale:
+            action_payload({**action, 'expectedOrderVersion': 0})
+        self.assertEqual(stale.exception.status, 409)
+        action_payload(action)
+        self.assertEqual(records.get_record('receivables', 'legacy')['note'], '已收訂金')
+        self.assertEqual(finance_overview(*dec, dec[1], 30, 14)['receivable'], 40)
+        self.assertEqual(finance_overview(*nov, nov[1], 30, 14)['receivable'], 100)
+
+    def test_manual_receipt_racing_completion_or_deletion_cannot_be_lost(self):
+        self.save('o', status='未完成')
+        save_batch = service.write_record_batch
+        for operation in ('delete', 'complete'):
+            with self.subTest(operation=operation):
+                entered = threading.Event()
+                ready = threading.Event()
+                def delay_order(*args, **kwargs):
+                    entered.set()
+                    if not ready.wait(5):
+                        raise AssertionError('competing receipt was not committed')
+                    return save_batch(*args, **kwargs)
+                version = records.get_record('orders', 'o')['_updatedAt']
+                def change_order():
+                    if operation == 'delete':
+                        return service.delete_entity_payload('fixture', 'orders', 'o', version, True)
+                    return self.save('o', _expectedVersion=version)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with patch.object(service, 'write_record_batch', side_effect=delay_order):
+                        pending = pool.submit(change_order)
+                        self.assertTrue(entered.wait(5))
+                    try:
+                        service.save_entity_record({}, 'receivables', 'manual', dict(orderId='o', orderNumber='WO-1',
+                                                   amount=700, received=200))
+                    finally:
+                        ready.set()
+                    with self.assertRaises(service.ApiError) as conflict:
+                        pending.result(timeout=5)
+                self.assertEqual(conflict.exception.status, 409)
+                self.assertEqual(records.get_record('orders', 'o')['status'], '未完成')
+                self.assertEqual([r['id'] for r in records.all_records('receivables')], ['manual'])
+                records.delete_record('receivables', 'manual')
 
     def test_finance_invoice_continuation_keeps_remaining_orders_after_removal(self):
         rows = [('orders', f'o{i:02}', {'orderNumber': f'WO-{i}', 'status': '已完成', 'totalPrice': 10})
@@ -441,12 +580,19 @@ class PostgresAuditTests(unittest.TestCase):
             if entity=='orders':barrier.wait(timeout=10)
             return row
         def create(rid):
-            try:self.save(rid);return 200
+            try:self.save(rid, 'Abc-1' if rid == 'a' else 'ABC-1');return 200
             except service.ApiError as err:return err.status
         with patch.object(service,'get_record',side_effect=read):
             with ThreadPoolExecutor(max_workers=2) as pool:statuses=list(pool.map(create,['a','b']))
         self.assertEqual(sorted(statuses),[200,409])
         self.assertEqual(len(records.all_records('receivables')),1)
+
+    def test_automatic_numbers_reserve_legacy_lowercase_prefix(self):
+        from datetime import datetime
+        from api.business_dates import TAIPEI
+        prefix = datetime.now(TAIPEI).strftime('WO-%Y%m%d-')
+        self.save('old', prefix.lower() + '002')
+        self.assertEqual(self.save('new', '')['orderNumber'], prefix + '003')
 
     def test_automatic_numbers_are_unique_and_linked_to_the_receivable(self):
         with ThreadPoolExecutor(max_workers=4) as pool:

@@ -55,6 +55,40 @@ test('autosave sends just the edited setting with its field version', async () =
   assert.deepEqual(h.requests[0].expectedFieldVersions, { appTitle: 'title-v1' });
   assert.equal(h.state.settings.companyPhone, '02-9876-5432');
 });
+test('a focused form sends only its next edit after a disjoint remote module and access change', async () => {
+  const h = await harness(() => {
+    const first = h.requests.length === 1;
+    return { ok: true, json: async () => ({
+      ok: true, settingsVersion: first ? 'v1' : 'v2',
+      settings: { appTitle: '一般設定', moduleLabels: { financeView: '會計部' }, openAccess: false,
+        companyPhone: first ? '' : '02-1234' },
+      settingsFieldVersions: { appTitle: 'title-2', '/moduleLabels/financeView': 'label-2',
+        openAccess: 'access-2', companyPhone: first ? 'phone-1' : 'phone-2' },
+    }) };
+  });
+  h.state.settingsFieldVersions = { appTitle: 'title-1', '/moduleLabels/financeView': 'label-1',
+    openAccess: 'access-1', companyPhone: 'phone-1' };
+  h.settings.renderSettings(h.state);
+  h.form.contains = el => el === h.title || el === h.phone;
+  h.title.tagName = h.phone.tagName = 'INPUT';
+  h.document.activeElement = h.title;
+  h.title.value = '一般設定';
+  h.form.emit('input', h.title);
+  h.advance(2000);
+  await settle();
+  assert.equal(h.state.settings.moduleLabels.financeView, '會計部');
+  assert.equal(h.state.settings.openAccess, false);
+
+  h.document.activeElement = h.phone;
+  h.phone.value = '02-1234';
+  h.form.emit('input', h.phone);
+  h.advance(2000);
+  await settle();
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(h.requests[1].settings, { companyPhone: '02-1234' });
+  assert.deepEqual(h.requests[1].expectedFieldVersions, { companyPhone: 'phone-1' });
+  assert.equal(h.autoStatus.textContent, '已儲存');
+});
 test('text change fired on blur after autosave does not send the same value twice',async()=>{
   const h=await harness();h.title.value='編輯完成';h.form.emit('input',h.title);h.advance(2000);await settle();assert.equal(h.requests.length,1);
   h.form.emit('change',h.title);h.advance(3000);await settle();assert.equal(h.requests.length,1);assert.equal(h.autoStatus.textContent,'已儲存');

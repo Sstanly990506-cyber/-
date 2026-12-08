@@ -35,10 +35,12 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.posts.append(data)
         return {'status': 200, 'sentMessages': [{'id': str(len(self.posts))}]}
 
-    def send(self, text, event_id, group='G1', quote=None):
+    def send(self, text, event_id, group='G1', quote=None, mentions=None):
         payload = {'events':[{'type':'message','webhookEventId':event_id,'replyToken':'test-reply',
                     'source':{'type':'group','groupId':group,'userId':'U1'},
                     'message':{'type':'text','text':text}}]}
+        if mentions:
+            payload['events'][0]['message']['mention'] = {'mentionees': mentions}
         if quote:
             payload['events'][0]['message']['quotedMessageId'] = quote
         body = json.dumps(payload, ensure_ascii=False).encode()
@@ -68,6 +70,38 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.assertIn('尚未綁定', self.posts[-1]['messages'][0]['text'])
         self.assertEqual(records.get_record('lineDestinations', 'G2')['customerName'], '')
         self.assertEqual(len(records.all_records('events')), 2)
+
+    def test_emoji_mention_and_price_word_in_item_only_return_own_status(self):
+        for rid, customer in [('own-tag', '測試-公司'), ('other-tag', '測試公司')]:
+            records.upsert_record('orders', rid, {
+                'orderNumber': rid, 'itemName': '價格標籤', 'billingCustomer': customer,
+                'status': '已完成', 'totalPrice': 9827,
+            })
+        text = '  😀 @官方帳號 價格標籤的工單好了嗎？'
+        self.send(text, 'emoji-mention', mentions=[{'index': 5, 'length': 5, 'isSelf': True}])
+        message = self.posts[-1]['messages'][0]['text']
+        self.assertIn('own-tag（價格標籤） 目前狀態是「已完成」', message)
+        self.assertNotIn('9827', message)
+        self.assertNotIn('other-tag', message)
+        self.send('@三青 請問這張工單的價格多少？', 'actual-price-query')
+        self.assertIn('只能查看貴公司的工單編號、品名與狀態', self.posts[-1]['messages'][0]['text'])
+
+    def test_mention_targets_exact_occurrence_and_rejects_split_surrogate(self):
+        text = '😀 @同名 @同名 請查工單'
+        mention = {'index': 7, 'length': 3, 'isSelf': True}
+        self.assertEqual(line_bot._shared_chat_query(text, {'mention': {'mentionees': [mention]}}),
+                         '😀 @同名   請查工單')
+        self.send(text, 'invalid-boundary', mentions=[{'index': 1, 'length': 3, 'isSelf': True}])
+        self.assertEqual(self.posts, [])
+
+    def test_namesake_mention_never_replies_when_line_identifies_another_user(self):
+        text = '😀 @三青 查工單'
+        mention = {'index': 3, 'length': 3, 'userId': 'Uother'}
+        with patch.dict('os.environ', {'LINE_BOT_USER_ID': 'Ubot'}):
+            self.send(text, 'other-user', mentions=[mention])
+            self.assertEqual(self.posts, [])
+            self.send(text, 'actual-bot', mentions=[{**mention, 'userId': 'Ubot'}])
+        self.assertEqual(len(self.posts), 1)
 
     def test_one_webhook_processes_separate_chats_in_parallel_without_reordering_a_chat(self):
         barrier = Barrier(2, timeout=3)

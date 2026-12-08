@@ -1,4 +1,5 @@
 """Shared API route table for Flask, Vercel, and the built-in HTTP server."""
+from api.log_service import log_page_payload, import_audits_payload, mark_events_read_payload
 from api.presence import presence_payload
 from api.order_draft_key import line_push_key_payload, order_draft_key_payload
 
@@ -61,7 +62,14 @@ def cursor_values(query):
     return query_value(query, 'afterTick'), query_value(query, 'afterId')
 
 
+def log_filters(query):
+    keys = ('page', 'export', 'revision', 'start', 'end', 'field', 'user', 'keyword', 'anomaly', 'level')
+    return {key: query_value(query, key) for key in keys}
+
+
 GET_ROUTES = {
+    '/api/logs/audits': lambda token, query: (log_page_payload, (token, 'audits', log_filters(query))),
+    '/api/logs/events': lambda token, query: (log_page_payload, (token, 'events', log_filters(query))),
     '/api/line/push-key': lambda token, query: (line_push_key_payload, (token,)),
     '/api/orders/draft-key': lambda token, query: (order_draft_key_payload, (token,)),
     '/api/local-ai/session': lambda token, query: (session_payload, (token,)),
@@ -125,6 +133,8 @@ GET_ROUTES = {
 
 
 POST_ROUTES = {
+    '/api/logs/audits/import': lambda token, payload: (import_audits_payload, (token, payload)),
+    '/api/logs/events/read': lambda token, payload: (mark_events_read_payload, (token, payload)),
     '/api/finance/action': lambda token, payload: (finance_action_payload, (token, payload)),
     '/api/line/tasks/resolve': lambda token, payload: (resolve_line_task_payload, (token, payload)),
     '/api/presence': lambda token, payload: (presence_payload, (token, payload)),

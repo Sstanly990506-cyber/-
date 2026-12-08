@@ -38,7 +38,10 @@ test('audit CSV preserves quoted commas, newlines and escaped quotes', async () 
     for (const name of ['$', 'downloadCsv', 'escapeHtml', 'businessDateText', 'formatBusinessTimestamp']) this.setExport(name, () => {});
   }, { context });
   const module = new vm.SourceTextModule(await readFile(new URL('../js/audit.js', import.meta.url), 'utf8'), { context });
-  await module.link(() => shared);
+  const deps = new Map(await Promise.all(['api-read', 'busy-action', 'log-pages'].map(async name => [
+    name, new vm.SourceTextModule(await readFile(new URL('../js/' + name + '.js', import.meta.url), 'utf8'), { context }),
+  ])));
+  await module.link(path => deps.get(path.slice(2).split('.js')[0]) || shared);
   await module.evaluate();
   const rows = module.namespace.parseAuditCsv('\uFEFF"a","b"\r\n"WO1","note, line\nnext ""quote"""\r\n');
   assert.equal(rows.length, 2);
