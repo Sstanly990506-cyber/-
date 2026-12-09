@@ -22,7 +22,15 @@ def download_rows(page, button):
 
 
 def check_audits(page):
+    pending = []
+    page.route('**/js/audit.js*', lambda route: pending.append(route), times=1)
     page.locator('[data-target="auditView"]').click()
+    page.wait_for_function('document.querySelector("#auditImportFile") !== null')
+    expect(page.locator('#auditImportFile')).to_be_disabled()
+    page.wait_for_timeout(100)
+    assert pending
+    pending.pop().continue_()
+    expect(page.locator('#auditImportFile')).to_be_enabled()
     output = io.StringIO(newline='')
     writer = csv.writer(output)
     writer.writerow(['工單', '欄位', '修改前', '修改後', '時間', '使用者', '裝置/IP'])
