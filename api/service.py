@@ -449,7 +449,21 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
                                       expected_versions=guards, deleting_order_link=(record_id, order_number))
         except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
         return {**result,'id':record_id,'deletedLinkedReceivables':len(linked)}
-    return delete_record(entity,record_id)
+    if expected_version is None:
+        if require_version:
+            raise ApiError('刪除前必須核對資料版本，請重新整理後再試。', 409, conflict=True)
+        return delete_record(entity, record_id)
+    try:
+        version = int(expected_version)
+        if version <= 0:
+            raise ValueError()
+    except (ValueError, TypeError, OverflowError):
+        raise ApiError('資料版本無效，請重新整理後再試。', 400) from None
+    try:
+        result = write_record_batch([], [(entity, record_id)], expected_versions={(entity, record_id): version})
+    except RecordConflict as err:
+        raise ApiError('資料已由其他人更新，已取消刪除，請先核對最新資料。', 409, conflict=True) from err
+    return {**result, 'id': record_id}
 def require_backup_admin(token):
     account = require_account(token)
     if account.get('role') != 'admin':
