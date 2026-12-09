@@ -28,6 +28,17 @@ class SettingsConcurrencyTests(unittest.TestCase):
         self.assertEqual(current['other'], 'preserve')
         self.assertGreater(current['syncTick'], 10)
 
+    def test_legacy_state_writers_require_the_current_version(self):
+        current = storage.read_state()
+        baseline = current['serverUpdatedAt']
+        first = {**current, 'syncTick': baseline, 'other': 'first'}
+        second = {**current, 'syncTick': baseline, 'other': 'second'}
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(storage.write_state, (first, second)))
+        self.assertEqual(sum(ok for ok, _ in results), 1)
+        self.assertIn(storage.read_state()['other'], ['first', 'second'])
+        self.assertGreater(storage.read_state()['syncTick'], baseline)
+
     def test_missing_or_stale_version_is_rejected_without_data_change(self):
         for expected in (None, '', 'stale', '測' * 64):
             self.assertIsNone(update_settings_if_version({'title': 'wrong'}, expected))

@@ -39,6 +39,16 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_legacy_state_writers_cannot_overwrite_each_other(self):
+        current = storage.read_state()
+        version = current['serverUpdatedAt']
+        writes = [{**current, 'syncTick': version, 'marker': value} for value in ('first', 'second')]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(storage.write_state, writes))
+        self.assertEqual(sum(ok for ok, _ in outcomes), 1)
+        self.assertIn(storage.read_state()['marker'], ('first', 'second'))
+        self.assertGreater(storage.read_state()['serverUpdatedAt'], version)
+
     def test_audit_csv_atomically_imports_all_rows_and_exports_one_revision(self):
         from api import log_service
         rows = [[f'W-{i}', '價格', '100', '120', '2026-12-01', '員工', '手機'] for i in range(502)]

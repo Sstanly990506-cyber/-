@@ -166,6 +166,8 @@ def update_state_payload(token,payload):
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     for key in REQUIRED_STATE_KEYS:
         if key not in payload:raise ApiError(f'missing key: {key}',400)
+    if type(payload.get('syncTick')) is not int or payload['syncTick'] < 0:
+        raise ApiError('缺少有效資料版本，請重新整理後再試。', 400)
     current=read_state();merged=merge_state_for_account(current,dict(payload),account);ok,tick=write_state(merged)
     if not ok:raise ApiError('stale syncTick',409,serverSyncTick=tick)
     return {'ok':True,'syncTick':tick}

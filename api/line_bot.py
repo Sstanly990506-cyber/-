@@ -1190,8 +1190,11 @@ def _read_finance_snapshot(entities):
 def _reconciled_receivables(keyword='', snapshot=None):
     # Resolve all links in one snapshot before filtering by customer. Another
     # customer's receipt can be one of the conflicting records for this order.
+    started = time.perf_counter()
+    read_ms = 0
     if snapshot is None:
         snapshot = _read_finance_snapshot(('orders', 'receivables'))
+        read_ms = (time.perf_counter() - started) * 1000
     source_receipts = {row['id']: row for row in snapshot['receivables']}
     confirmed = []
     review_count = 0
@@ -1206,6 +1209,9 @@ def _reconciled_receivables(keyword='', snapshot=None):
             review_count += 1
         else:
             confirmed.append(row)
+    logger.info('LINE receivables read_ms=%.1f reconcile_ms=%.1f orders=%d receipts=%d',
+                read_ms, (time.perf_counter() - started) * 1000 - read_ms,
+                len(snapshot['orders']), len(snapshot['receivables']))
     return confirmed, review_count
 
 

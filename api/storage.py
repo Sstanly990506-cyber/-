@@ -965,10 +965,9 @@ def read_state():
 
 def write_state(new_state):
     ensure_storage()
-    tick = int(new_state.get('syncTick') or int(time.time() * 1000))
+    expected = int(new_state.get('syncTick') or 0)
     payload = dict(new_state)
     payload.pop('users', None)
-    payload['syncTick'] = tick
 
     if DATABASE_URL:
         with get_db_connection() as conn:
@@ -977,8 +976,10 @@ def write_state(new_state):
                     cur.execute('SELECT updated_at FROM app_state WHERE id = 1 FOR UPDATE')
                     row = cur.fetchone()
                     current_tick = int((row or {}).get('updated_at') or 0)
-                    if tick < current_tick:
+                    if expected != current_tick:
                         return False, current_tick
+                    tick = max(int(time.time() * 1000), current_tick + 1)
+                    payload['syncTick'] = tick
                     cur.execute(
                         'UPDATE app_state SET state_json = %s, updated_at = %s WHERE id = 1',
                         (Jsonb(payload), tick),
@@ -989,8 +990,10 @@ def write_state(new_state):
     with LOCAL_FILE_LOCK:
         current = load_local_state_file()
         current_tick = int(current.get('serverUpdatedAt') or current.get('syncTick') or 0)
-        if tick < current_tick:
+        if expected != current_tick:
             return False, current_tick
+        tick = max(int(time.time() * 1000), current_tick + 1)
+        payload['syncTick'] = tick
         next_payload = dict(DEFAULT_APP_STATE)
         next_payload.update(payload)
         next_payload.pop('users', None)
