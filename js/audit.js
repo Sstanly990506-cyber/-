@@ -103,4 +103,5 @@ export function bindAuditEvents(state) {
       input.disabled = false;
     }
   });
+  if (input) input.disabled = false;
 }
