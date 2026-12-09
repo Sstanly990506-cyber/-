@@ -690,16 +690,16 @@ async function pushChanges() {
     for (const id of before.keys()) {
       if (!current.has(id)) {
         jobs.push(jsonRequest(
-          `/api/data/${entity}/${encodeURIComponent(id)}${key === 'orders' ? `?expectedVersion=${JSON.parse(before.get(id))._updatedAt || 0}` : ''}`,
+          `/api/data/${entity}/${encodeURIComponent(id)}?expectedVersion=${JSON.parse(before.get(id))._updatedAt || 0}`,
           { method: 'DELETE', headers: headers() },
         ).then(() => {
           if (version === sessionVersion) snapshots[key]?.delete(id);
         }).catch(error => {
-          if (version === sessionVersion && key === 'orders' && error.conflict) {
+          if (version === sessionVersion && error.conflict) {
             const original = JSON.parse(before.get(id));
-            if (!state.orders.some(row => row.id === id)) state.orders.push(original);
-            error.recordKey = `orders:${id}`;
-            error.recordLabel = original.orderNumber || id;
+            if (!state[key].some(row => row.id === id)) state[key].push(original);
+            error.recordKey = `${key}:${id}`;
+            error.recordLabel = original.orderNumber || original.name || original.material || id;
             error.draftFingerprint = `delete:${original._updatedAt || 0}`;
             refresh();
           }

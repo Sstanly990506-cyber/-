@@ -397,9 +397,11 @@ def _load_local():
         return {}
     try:
         value = json.loads(RECORDS_PATH.read_text(encoding='utf-8-sig'))
-        return value if isinstance(value, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+        if not isinstance(value, dict):
+            raise ValueError('資料格式錯誤')
+        return value
+    except (OSError, UnicodeError, ValueError) as err:
+        raise RuntimeError('本機資料檔無法讀取，已停止操作以保留原始檔案。') from err
 
 
 def _write_local(value):

@@ -364,6 +364,30 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(records.get_record('orders','o1')['totalPrice'],1800)
         self.assertEqual(records.all_records('receivables')[0]['amount'],1800)
 
+    def test_stale_customer_delete_keeps_newer_record(self):
+        records.upsert_record('customers', 'c1', {'name': '原客戶'})
+        original = records.get_record('customers', 'c1')
+        records.upsert_record('customers', 'c1', {'name': '已修改'})
+        with self.assertRaises(service.ApiError) as caught:
+            service.delete_entity_payload('fixture', 'customers', 'c1', original['_updatedAt'], True)
+        self.assertEqual(caught.exception.status, 409)
+        latest = records.get_record('customers', 'c1')
+        self.assertEqual(latest['name'], '已修改')
+        service.delete_entity_payload('fixture', 'customers', 'c1', latest['_updatedAt'], True)
+        self.assertIsNone(records.get_record('customers', 'c1'))
+
+    def test_corrupt_local_record_file_is_not_overwritten(self):
+        original = b'{broken json'
+        records.RECORDS_PATH.write_bytes(original)
+        for operation in (
+            lambda: records.upsert_record('customers', 'c1', {'name': '測試'}),
+            lambda: records.delete_record('customers', 'c1'),
+            lambda: records.write_record_batch([('customers', 'c1', {'name': '測試'})]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, '保留原始檔案'):
+                operation()
+            self.assertEqual(records.RECORDS_PATH.read_bytes(), original)
+
     def test_http_delete_requires_version_and_current_delete_removes_linked_records(self):
         self.save(self.order())
         with self.assertRaises(service.ApiError) as caught:
