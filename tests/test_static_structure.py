@@ -641,7 +641,6 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('order-company-suggestions', order_customers)
         self.assertIn("addEventListener('pointerdown'", order_customers)
         self.assertIn("addEventListener('focus'", order_customers)
-        self.assertIn("slice(0, 8)", order_customers)
         self.assertIn("event.key === 'ArrowDown'", order_customers)
         self.assertIn('.order-company-suggestions', styles)
 

@@ -373,6 +373,22 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(stale.exception.status, 409)
         self.assertIsNotNone(records.get_record('receivables', row['id']))
 
+    def test_customer_suggestions_filter_before_paging(self):
+        records.write_record_batch([
+            ('customers', 'a', {'name': '測試甲', 'role': '上游'}),
+            ('customers', 'b', {'name': '測試乙', 'role': '下游', 'active': False}),
+            ('customers', 'c', {'name': '測 試丙', 'role': '兩者'}),
+            ('customers', 'd', {'name': '測試丁', 'role': '下游'}),
+            ('customers', 'e', {'name': '其他', 'address': '測試'}),
+        ])
+        first = service.list_entity_payload('fixture', 'customers', 1, 1, '測試', customer_role='下游')
+        self.assertEqual(first['total'], 2)
+        tick, rid = first['nextCursor']
+        second = service.list_entity_payload('fixture', 'customers', 2, 1, '測試', customer_role='下游',
+                                             after_tick=str(tick), after_id=rid)
+        self.assertEqual({first['items'][0]['id'], second['items'][0]['id']}, {'c', 'd'})
+        self.assertIsNone(second['nextCursor'])
+
     def test_continuation_does_not_skip_an_item_deleted_on_previous_page(self):
         records.write_record_batch([('orders', rid, {'status': '未完成'}) for rid in ('a', 'b', 'c')])
         first = service.list_entity_payload('fixture', 'orders', 1, 1, order_status='未完成')
@@ -500,6 +516,14 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(summary['waitingRevenue'], 15.3)
         self.assertEqual([row['id'] for row in summary['delayed']], ['waiting'])
         self.assertNotIn('note', summary['delayed'][0])
+
+    def test_new_order_uses_locked_version_check_without_pre_read(self):
+        with patch.object(service, 'get_record', side_effect=AssertionError('unnecessary pre-read')):
+            self.save('new-order', status='未完成', _expectedVersion=0)
+            with self.assertRaises(service.ApiError) as collision:
+                self.save('new-order', number='different', status='未完成', _expectedVersion=0)
+        self.assertEqual(collision.exception.status, 409)
+        self.assertEqual(records.get_record('orders', 'new-order')['orderNumber'], 'WO-1')
 
     def test_order_save_does_not_read_unrelated_receivables(self):
         self.save('original')

@@ -1,4 +1,4 @@
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { readCustomerDirectory, readCompanySuggestions } from './customer-directory.js?v=20261203-code-improvements-4';
 import { $ } from './shared.js?v=20261203-code-improvements-4';
 
 const ORDER_COMPANY_FIELDS = {
@@ -55,22 +55,17 @@ function hideCompanySuggestions(input, list) {
   input.removeAttribute('aria-activedescendant');
 }
 
-function renderCompanySuggestions(state, input, fieldId, list) {
-  const query = normalizeCompanyName(input.value);
-  const customers = state.customers
-    .filter((customer) => customer.active !== false && customerMatchesField(customer, fieldId))
-    .filter((customer) => !query || normalizeCompanyName(customer.name).includes(query))
-    .sort((a, b) => {
-      const aStarts = normalizeCompanyName(a.name).startsWith(query) ? 0 : 1;
-      const bStarts = normalizeCompanyName(b.name).startsWith(query) ? 0 : 1;
-      return aStarts - bStarts || String(a.name).localeCompare(String(b.name), 'zh-Hant');
-    })
-    .slice(0, 8);
-
-  list.replaceChildren(...customers.map((customer, index) => {
+function renderCompanySuggestions(customers, input, list, append = false) {
+  if (!append) {
+    list.replaceChildren();
+    list.dataset.activeIndex = '-1';
+    input.removeAttribute('aria-activedescendant');
+  }
+  const offset = list.querySelectorAll('.order-company-suggestion').length;
+  list.append(...customers.map((customer, index) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.id = `${list.id}Option${index}`;
+    button.id = `${list.id}Option${offset + index}`;
     button.className = 'order-company-suggestion';
     button.dataset.customerAddress = customer.address || '';
     button.dataset.customerName = customer.name || '';
@@ -82,9 +77,9 @@ function renderCompanySuggestions(state, input, fieldId, list) {
     button.append(name, detail);
     return button;
   }));
-  list.dataset.activeIndex = '-1';
-  if (!customers.length) return hideCompanySuggestions(input, list);
+  if (!list.childElementCount) return hideCompanySuggestions(input, list);
   list.classList.remove('hidden');
+  if (!append) list.scrollTop = 0;
   input.setAttribute('aria-expanded', 'true');
 }
 
@@ -102,8 +97,8 @@ function selectCompanySuggestion(input, list, button) {
     }
     address.dispatchEvent(new Event('input', { bubbles: true }));
   }
-  hideCompanySuggestions(input, list);
   input.focus({ preventScroll: true });
+  hideCompanySuggestions(input, list);
 }
 
 function moveCompanySuggestion(input, list, direction) {
@@ -123,29 +118,94 @@ function moveCompanySuggestion(input, list, direction) {
 
 function bindCompanyAutocomplete(state, input, fieldId) {
   const list = ensureCompanySuggestionList(input, fieldId);
-  let timer;
-  function refreshSuggestions() {
-    const query = input.value.trim();
-    const token = state.authToken;
+  const role = fieldId === 'downstreamInput' ? '下游' : '上游';
+  let timer, controller, cursor, loading;
+  const seen = new Set();
+
+  function cancel() {
     clearTimeout(timer);
-    renderCompanySuggestions(state, input, fieldId, list);
-    if (!query) return;
-    timer = setTimeout(async () => {
-      try {
-        const customers = await readCustomerDirectory(state, query, { limit: 40 });
-        if (token === state.authToken && input.value.trim() === query && document.activeElement === input)
-          renderCompanySuggestions({customers}, input, fieldId, list);
-      } catch { /* The blur check displays a lookup error before offering creation. */ }
-    }, 200);
+    controller?.abort();
+    cursor = null;
+    loading = false;
+    list.removeAttribute('aria-busy');
   }
+
+  async function loadPage() {
+    if (loading || controller.signal.aborted) return;
+    const { signal } = controller;
+    const token = state.authToken;
+    const query = normalizeCompanyName(input.value);
+    const append = !!cursor;
+    loading = true;
+    list.setAttribute('aria-busy', 'true');
+    try {
+      const page = await readCompanySuggestions(state, query, role, cursor, signal);
+      if (signal.aborted || token !== state.authToken || document.activeElement !== input ||
+          normalizeCompanyName(input.value) !== query) return;
+      cursor = page.nextCursor;
+      const rows = page.items.filter(row => {
+        if (seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      });
+      renderCompanySuggestions(rows, input, list, append);
+      if (seen.size) {
+        let summary = list.querySelector('small');
+        if (!summary) {
+          summary = document.createElement('small');
+          summary.setAttribute('role', 'presentation');
+          list.prepend(summary);
+        }
+        summary.textContent = cursor ? `已顯示 ${seen.size} / ${page.total} 家，往下滑看更多` : `共 ${seen.size} 家`;
+      }
+    } catch {
+      if (signal.aborted || token !== state.authToken || document.activeElement !== input) return;
+      if (!append) {
+        const local = state.customers.filter(row => row.active !== false &&
+          customerMatchesField(row, fieldId) && normalizeCompanyName(row.name).includes(query));
+        renderCompanySuggestions(local, input, list);
+      }
+      const warning = list.querySelector('small') || document.createElement('small');
+      warning.textContent = '清單載入失敗，結果可能不完整。請重新搜尋。';
+      list.append(warning);
+      list.classList.remove('hidden');
+      input.setAttribute('aria-expanded', 'true');
+      cursor = null;
+    } finally {
+      if (!signal.aborted) {
+        loading = false;
+        list.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function refreshSuggestions() {
+    cancel();
+    hideCompanySuggestions(input, list);
+    seen.clear();
+    controller = new AbortController();
+    timer = setTimeout(loadPage, input.value.trim() ? 200 : 0);
+  }
+
+  list.addEventListener('scroll', () => {
+    if (cursor && list.scrollTop + list.clientHeight >= list.scrollHeight - 100) loadPage();
+  });
   input.addEventListener('focus', refreshSuggestions);
   input.addEventListener('input', refreshSuggestions);
-  input.addEventListener('blur', () => window.setTimeout(() => hideCompanySuggestions(input, list), 120));
+  input.addEventListener('click', () => {
+    if (controller?.signal.aborted) refreshSuggestions();
+  });
+  input.addEventListener('blur', () => {
+    cancel();
+    window.setTimeout(() => {
+      if (document.activeElement !== input) hideCompanySuggestions(input, list);
+    }, 120);
+  });
   input.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (list.classList.contains('hidden')) renderCompanySuggestions(state, input, fieldId, list);
+      if (list.classList.contains('hidden')) return refreshSuggestions();
       moveCompanySuggestion(input, list, event.key === 'ArrowDown' ? 1 : -1);
       return;
     }
@@ -153,15 +213,21 @@ function bindCompanyAutocomplete(state, input, fieldId) {
       event.preventDefault();
       event.stopImmediatePropagation();
       selectCompanySuggestion(input, list, list.querySelectorAll('.order-company-suggestion')[Number(list.dataset.activeIndex)]);
+      cancel();
       return;
     }
-    if (event.key === 'Escape') hideCompanySuggestions(input, list);
+    if (event.key === 'Escape') {
+      cancel();
+      hideCompanySuggestions(input, list);
+    }
   }, { capture: true });
-  list.addEventListener('pointerdown', (event) => {
+  // Keep focus on the input, but only select on click so touch scrolling is safe.
+  list.addEventListener('pointerdown', event => event.preventDefault());
+  list.addEventListener('click', event => {
     const button = event.target.closest('.order-company-suggestion');
     if (!button) return;
-    event.preventDefault();
     selectCompanySuggestion(input, list, button);
+    cancel();
   });
 }
 

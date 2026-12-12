@@ -8,6 +8,14 @@
 .usage-details summary { cursor: pointer; padding: 8px 0; }
 .usage-details p { margin: 8px 0; }
 
+#priceRuleForm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#priceRuleForm > :is(label, .span-2) { grid-column: 1 / -1; min-width: 0; }
+#priceRuleForm .pricing-matrix-head { padding-inline: 8px; }
+#priceRuleForm input { min-width: 0; width: 100%; }
+#orderForm:is(:not([data-expected-version]), [data-expected-version="0"]) .order-edit-only {
+  display: none;
+}
+
 /* Keep the order form aligned independently of other module grids. */
 #orderForm { grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .order-form-section {
@@ -69,6 +77,16 @@
   .panel, .form-grid, .login-grid { min-width: 0; }
   .login-grid, .order-grid, .settings-form-grid, .ai-order-recognizer { grid-template-columns: minmax(0, 1fr); }
   .form-grid.compact { max-width: none; }
+  #priceRuleForm { grid-template-columns: minmax(0, 1fr); }
+  #priceRuleForm :is(.pricing-matrix, .pricing-bounds) { padding: 8px; }
+  #priceRuleForm :is(.pricing-matrix-head, .pricing-matrix-row, .pricing-bounds-grid) {
+    grid-template-columns: 64px repeat(4, minmax(60px, 1fr));
+    min-width: 320px;
+    gap: 4px;
+    padding-inline: 0;
+    font-size: 12px;
+  }
+  #priceRuleForm input[type="number"] { padding-inline: 3px; font-size: 16px; }
   .span-2 { grid-column: auto; }
   .order-form-section { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 14px; }
   .order-form-section .customer-price-row { grid-template-columns: minmax(0, 1fr); }

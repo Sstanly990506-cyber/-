@@ -1,5 +1,6 @@
 """Normalized record storage used by paginated CRUD and incremental sync APIs."""
 import json
+from contextlib import nullcontext
 import logging
 import math
 import os
@@ -457,12 +458,16 @@ def _inventory_cursor(after, sort):
 
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
-                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False):
+                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role=''):
     ensure_record_storage()
     if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory'):
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     query = str(query or '').strip().lower()
+    if customer_role:
+        if entity != 'customers' or customer_role not in ('上游', '下游'):
+            raise ValueError('請選擇上游或下游客戶。')
+        query = ''.join(query.split())
     stock = _numeric_field('stock')
     safety = _numeric_field('safetyStock')
     inventory_sort = inventory_sort if entity == 'inventory' else ''
@@ -519,7 +524,15 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                     params.append(task_id)
                 if inventory_sort == 'low-stock':
                     where += f' AND {stock} <= {safety}'
-                if query:
+                if customer_role:
+                    where += """ AND COALESCE(data_json->'active', 'true'::jsonb) <> 'false'::jsonb
+                        AND COALESCE(data_json->>'role','') IN (%s,'兩者','客人','')
+                        AND regexp_replace(COALESCE(data_json->>'name',''), '[[:space:]]+', '', 'g') <> ''"""
+                    params.append(customer_role)
+                    if query:
+                        where += " AND strpos(lower(regexp_replace(data_json->>'name', '[[:space:]]+', '', 'g')), %s) > 0"
+                        params.append(query)
+                elif query:
                     where += ' AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS fields(field) WHERE strpos(lower(data_json->>field), %s) > 0)'
                     params.extend((list(search_fields), query))
                 ordering = rank_sql or 'updated_at DESC'
@@ -567,6 +580,10 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 return False
             if order_status and (str(data.get('status') or '').strip() or '未完成') != order_status:
                 return False
+            if customer_role:
+                name = ''.join(str(data.get('name') or '').lower().split())
+                return (data.get('active') is not False and bool(name) and query in name
+                        and (data.get('role') or '') in (customer_role, '兩者', '客人', ''))
             if not query:
                 return True
             return any(query in str(data.get(key) or '').lower() for key in search_fields)
@@ -1203,17 +1220,24 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                     entities.update(entity for entity, _ in (*deletes, *expected_versions))
                     if deleting_order_link:
                         entities.add('receivables')
-                    lock_record_entities(cur, entities)
+                    # Queue locks and version checks in order on one connection. Separate
+                    # statements preserve the post-lock READ COMMITTED snapshot.
                     current = {}
+                    with conn.pipeline() if unique_orders else nullcontext():
+                        lock_record_entities(cur, entities)
+                        if expected_versions:
+                            kinds, ids = zip(*expected_versions)
+                            cur.execute("""SELECT r.entity, r.record_id, r.data_json, r.updated_at, r.deleted
+                                FROM app_records r JOIN unnest(%s::text[], %s::text[]) AS wanted(entity, record_id)
+                                USING (entity, record_id)""", (list(kinds), list(ids)))
+                    if expected_versions:
+                        for row in cur.fetchall():
+                            current[(row['entity'], row['record_id'])] = {
+                                'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
                     if auto_order_prefix:
                         cur.execute("SELECT data_json->>'orderNumber' AS number FROM app_records WHERE entity='orders' AND lower(btrim(data_json->>'orderNumber')) LIKE %s",
                                     (auto_order_prefix.lower() + '%',))
                         assign_number(row['number'] for row in cur.fetchall())
-                    for entity, record_id in expected_versions:
-                        cur.execute('SELECT data_json, updated_at, deleted FROM app_records WHERE entity=%s AND record_id=%s', (entity, record_id))
-                        row = cur.fetchone()
-                        if row:
-                            current[(entity, record_id)] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
                     if customer_writes:
                         cur.execute("SELECT record_id, data_json FROM app_records WHERE entity='customers' AND NOT deleted")
                         for row in cur.fetchall():
