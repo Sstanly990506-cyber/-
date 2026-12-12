@@ -88,6 +88,7 @@ export const state = {
   financeOverview: null,
   financeRevision: 0,
   financeInvoiceRevision: 0,
+  customerRevision: 0,
   lineTaskRevision: 0,
 };
 
@@ -105,6 +106,9 @@ let sessionVersion = 0;
 let pullRequest = null;
 let dashboardRequest = null;
 let dashboardRevision = 0;
+const dashboardEntities = new Set(['orders', 'inventory', 'receivables', 'payables', 'audits']);
+let quietPulls = 0;
+let initialOrderDeletes = null;
 
 const snapshots = {};
 const pageRequests = {};
@@ -253,6 +257,13 @@ export function setAuthToken(token, accountId = null) {
       snapshots[key] = new Map();
     }
     state.pagination = {};
+    initialOrderDeletes = null;
+    quietPulls = 0;
+    state.customerRevision++;
+    state.orderPageStatus = '';
+    state.orderStatusFilter = '全部';
+    const search = document.getElementById('orderSearch');
+    if (search) search.value = '';
     state.serverReport = null;
     state.dashboardSummary = null;
     state.financeUntil = 0;
@@ -277,6 +288,10 @@ export async function unlockFinanceSession(token, until) {
   state.authToken = token;
   state.financeUntil = until * 1000;
   window.dispatchEvent(new Event('app:auth-changed'));
+  if (state.orderPageStatus === 'loading') {
+    void loadEntityPage('orders', 1, document.getElementById('orderSearch')?.value || '')
+      .catch(error => setUi('工單載入失敗', error.message, false));
+  }
   refreshDashboardInBackground();
 }
 
@@ -426,15 +441,49 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
   const inventorySort = stateKey === 'inventoryItems' ? document.getElementById('inventorySort')?.value : '';
   const sortQuery = inventorySort ? `&sort=${encodeURIComponent(inventorySort)}` : '';
   const afterQuery = cursor ? `&afterTick=${encodeURIComponent(cursor[0])}&afterId=${encodeURIComponent(cursor[1])}` : '';
-  const data = await jsonRequest(
-    `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}${statusQuery}${sortQuery}${afterQuery}`,
-    { headers: headers() },
-  );
-  if (version !== sessionVersion || pageRequests[stateKey] !== request) return data;
-  if (JSON.stringify(state[stateKey]) !== localBefore) {
-    setUi('保留本機變更', '請稍後重新搜尋', false);
-    return data;
+  const url = `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}${statusQuery}${sortQuery}${afterQuery}`;
+  const firstOrders = stateKey === 'orders' && !state.pagination.orders;
+  const current = () => version === sessionVersion && pageRequests[stateKey] === request;
+  let data;
+  if (firstOrders) {
+    state.orderPageStatus = 'loading';
+    if (refreshUi) refresh(new Set(['orders']));
   }
+  try {
+    for (let attempt = 0; ; attempt++) {
+      if (firstOrders) initialOrderDeletes = new Set();
+      data = await jsonRequest(url, { headers: headers() });
+      if (!current()) return data;
+      if (!firstOrders) {
+        if (JSON.stringify(state[stateKey]) !== localBefore) {
+          setUi('保留本機變更', '請稍後重新搜尋', false);
+          return data;
+        }
+        break;
+      }
+      // A delta can arrive before the login page. Only unsaved changes
+      // differ from the snapshots maintained by applyChange.
+      const baseline = snapshots.orders || new Map();
+      if (state.orders.length !== baseline.size || state.orders.some(row => isRecordDirty('orders', row))) {
+        throw new Error('請先保留尚未儲存的工單修改，再重新載入。');
+      }
+      const versions = new Map(data.items.map(row => [row.id, Number(row._updatedAt || 0)]));
+      const stale = (attempt === 0 && !query && !status && !data.nextCursor &&
+        state.orders.some(row => !versions.has(row.id))) || [...initialOrderDeletes].some(id => versions.has(id)) ||
+        state.orders.some(row => versions.has(row.id) && versions.get(row.id) < Number(row._updatedAt || 0));
+      if (!stale) break;
+      if (attempt) throw new Error('工單持續更新，請重新載入。');
+    }
+  } catch (error) {
+    if (firstOrders && current()) {
+      state.orderPageStatus = 'error';
+      refresh(new Set(['orders']));
+    }
+    throw error;
+  } finally {
+    if (firstOrders && current()) initialOrderDeletes = null;
+  }
+  if (firstOrders) state.orderPageStatus = '';
 
   state[stateKey] = data.items || [];
   const previous = state.pagination[stateKey];
@@ -464,6 +513,10 @@ export function renderPager(key, anchorId) {
   if (!anchor) return;
 
   let pager = anchor.parentElement?.querySelector(`.data-pager[data-key="${key}"]`);
+  if (key === 'orders' && state.orderPageStatus) {
+    pager?.remove();
+    return;
+  }
   if (!pager) {
     pager = document.createElement('div');
     pager.className = 'filter-row data-pager';
@@ -580,6 +633,7 @@ export function hydrateBootstrap(base = {}, source = '登入預載', refreshUi =
   initializedRemote = true;
 
   const keys = dataKeysForAccount().filter(key => !['receivables', 'payables'].includes(key));
+  state.orderPageStatus = keys.includes('orders') && !base.initialPages?.orders ? 'loading' : '';
   applyInitialPages(base.initialPages || {});
   normalizeStateData();
   for (const entity of Object.keys(base.initialPages || {})) snapshot(REVERSE_ENTITY[entity] || entity);
@@ -631,6 +685,7 @@ async function pushChanges() {
   const version = sessionVersion;
 
   const jobs = [];
+  const changedEntities = new Set();
   for (const [key, entity] of Object.entries(ENTITY_MAP)) {
     if (['receivables','payables'].includes(key) && Date.now() >= state.financeUntil) continue;
     if (state.userRole !== 'admin') {
@@ -646,6 +701,7 @@ async function pushChanges() {
       current.add(row.id);
       const encoded = JSON.stringify(row);
       if (before.get(row.id) !== encoded) {
+        changedEntities.add(entity);
         jobs.push(jsonRequest(
           `/api/data/${entity}/${encodeURIComponent(row.id)}`,
           {
@@ -689,6 +745,7 @@ async function pushChanges() {
 
     for (const id of before.keys()) {
       if (!current.has(id)) {
+        changedEntities.add(entity);
         jobs.push(jsonRequest(
           `/api/data/${entity}/${encodeURIComponent(id)}?expectedVersion=${JSON.parse(before.get(id))._updatedAt || 0}`,
           { method: 'DELETE', headers: headers() },
@@ -716,11 +773,12 @@ async function pushChanges() {
   if (version !== sessionVersion) return;
   const failed = results.find((result) => result.status === 'rejected');
   if (failed) throw failed.reason;
+  if (changedEntities.has('customers')) state.customerRevision++;
   refresh();
   setIdleSyncUi('單筆同步');
   // A committed write must release the save queue immediately. Recomputing
   // dashboard totals is a separate read and must not delay saves or movement.
-  refreshDashboardInBackground();
+  if ([...changedEntities].some(entity => dashboardEntities.has(entity))) refreshDashboardInBackground();
 }
 
 export async function saveRecordConfirmed(key, record, expectedVersion) {
@@ -742,8 +800,9 @@ export async function saveRecordConfirmed(key, record, expectedVersion) {
     snapshots[key] ||= new Map();
     snapshots[key].set(record.id, JSON.stringify(saved));
   }
+  if (key === 'customers') state.customerRevision++;
   refresh();
-  refreshDashboardInBackground();
+  if (dashboardEntities.has(ENTITY_MAP[key])) refreshDashboardInBackground();
   return true;
 }
 
@@ -1093,12 +1152,18 @@ async function pullServerChanges() {
     const data = await jsonRequest(`/api/changes?since=${changeCursor}&limit=5000`, { headers: headers() });
     if (version !== sessionVersion) return;
     const timing = globalThis.performance;
+    quietPulls = data.changes?.length ? 0 : quietPulls + 1;
+    if (data.changes?.some(change => change.entity === 'customers')) state.customerRevision++;
     const mergeStart = timing?.now();
     const loadedRows = new Map();
     const changedKeys = new Set();
     for (const change of data.changes || []) {
       const key = applyChange(change, loadedRows);
       if (key) changedKeys.add(key);
+      if (key === 'orders' && initialOrderDeletes) {
+        if (change.deleted) initialOrderDeletes.add(change.id);
+        else initialOrderDeletes.delete(change.id);
+      }
     }
     for (const [key, rows] of loadedRows) {
       if (!changedKeys.has(key)) continue;
@@ -1153,7 +1218,7 @@ async function pullServerChanges() {
       }
     }
     setIdleSyncUi('增量同步');
-    if (!state.dashboardSummary || (data.changes || []).some(change => ['orders', 'inventory', 'receivables', 'payables', 'audits'].includes(change.entity))) {
+    if ((!state.dashboardSummary && dashboardRequest?.version !== version) || (data.changes || []).some(change => dashboardEntities.has(change.entity))) {
       refreshDashboardInBackground();
     }
   } catch (err) {
@@ -1166,11 +1231,21 @@ export function startStoreSync() {
   if (syncTimer) return;
   // Foreground tabs check sooner; one in-flight pull per session prevents a
   // slow connection from accumulating overlapping requests. Hidden tabs rest.
+  let skippedIdleTick = false;
+  let lastActivity = Date.now();
+  const active = () => { lastActivity = Date.now(); };
+  document.addEventListener?.('pointerdown', active, { passive: true });
+  document.addEventListener?.('keydown', active);
   syncTimer = setInterval(() => {
-    if (!document.hidden) void pullServerState();
+    const now = Date.now();
+    const idle = quietPulls && now - lastActivity >= 3000 && !state.collaborating;
+    if (document.hidden) return;
+    if (idle && !skippedIdleTick) { skippedIdleTick = true; return; }
+    skippedIdleTick = false;
+    void pullServerState();
   }, 3000);
   document.addEventListener?.('visibilitychange', () => {
-    if (!document.hidden) void pullServerState();
+    if (!document.hidden) { active(); skippedIdleTick = false; void pullServerState(); }
   });
 }
 

@@ -505,15 +505,16 @@ test('a slow dashboard does not hold the save queue; further changes coalesce in
     writes++;
     return response({ updatedAt: 100 + writes });
   }, [], { syncUiFn: status => ui.push(status), dashboardRefreshFn: () => { summaryPaints++; } });
-  store.state.customers[0].name = 'first';
+  store.state.allowedViews = ['ordersView'];
+  store.state.orders.push({id:'a',orderNumber:'first'});
   await store.saveState();
   assert.equal(typeof releaseSummary, 'function');
   assert.equal(ui.at(-1).badgeText, '已儲存');
-  store.state.customers[0].name = 'second';
+  store.state.orders[0].orderNumber = 'second';
   await store.saveState();
   assert.equal(writes, 2);
   assert.equal(summaryCalls, 1);
-  assert.equal(store.state.customers[0]._updatedAt, 102);
+  assert.equal(store.state.orders[0]._updatedAt, 102);
   releaseSummary();
   while (!summaryPaints) await new Promise(resolve => setImmediate(resolve));
   assert.equal(summaryCalls, 2);
@@ -818,4 +819,83 @@ test('a timed-out order save aborts waiting, stays uncertain, and is never repla
   assert.equal(store.state.orders.some(order => order.id === 'new-order'), false);
   await store.saveState();
   assert.equal(writes, 1);
+});
+
+test('login delta arriving before the first order page cannot leave only three orders', async () => {
+  const items = Array.from({length: 16}, (_, i) => ({id: 'o'+i, orderNumber: 'TEST-'+i, _updatedAt: 100+i}));
+  let release, requests = 0;
+  const store = await harness(async url => {
+    if (url.startsWith('/api/changes')) return response({
+      changes: items.slice(-3).map(data => ({entity:'orders', id:data.id, data, updatedAt:data._updatedAt})),
+      cursor:115,
+    });
+    if (url.startsWith('/api/data/orders')) {
+      requests++;
+      if (!release) await new Promise(resolve => { release = resolve; });
+      return response({items, total:16, page:1, pages:1});
+    }
+    return response({summary:{}});
+  });
+  store.state.allowedViews = ['ordersView'];
+  store.hydrateBootstrap({syncTick:112,initialPages:{customers:{items:[]},priceRules:{items:[]}}});
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  await store.pullServerState();
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.state.orders.length, 16);
+  assert.equal(store.state.pagination.orders.total, 16);
+  assert.equal(new Set(store.state.orders.map(row => row.id)).size,16);
+  assert.equal(requests, 1);
+});
+
+test('an old first page retries once if a synced order was updated or deleted', async () => {
+  let release, reads = 0;
+  const store = await harness(async url => {
+    if (url.startsWith('/api/changes')) return response({changes: [
+      {entity:'orders', id:'a', data:{orderNumber:'NEW'}, updatedAt:20},
+      {entity:'orders', id:'b', deleted:true, updatedAt:21},
+    ], cursor:21});
+    if (url.startsWith('/api/data/orders')) {
+      if (++reads === 1) {
+        await new Promise(resolve => { release = resolve; });
+        return response({items:[{id:'a',_updatedAt:1},{id:'b',_updatedAt:2}]});
+      }
+      return response({items:[{id:'a',orderNumber:'NEW',_updatedAt:20}], total:1});
+    }
+    return response({summary:{}});
+  });
+  const page = store.loadEntityPage('orders');
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  await store.pullServerState();
+  release();
+  await page;
+  assert.equal(reads,2);
+  assert.equal(store.state.orders.length,1);
+  assert.equal(store.state.orders[0].orderNumber,'NEW');
+});
+
+test('first page preserves an unsaved order and allows retry after a network error', async () => {
+  let reads = 0;
+  const store = await harness(async () => {
+    if (++reads === 1) throw new Error('offline');
+    return response({items:[{id:'a',orderNumber:'SERVER',_updatedAt:1}], total:1});
+  });
+  await assert.rejects(store.loadEntityPage('orders'), /offline/);
+  assert.equal(store.state.orderPageStatus,'error');
+  await store.loadEntityPage('orders');
+  assert.equal(store.state.orderPageStatus,'');
+  assert.equal(store.state.orders.length,1);
+  store.setAuthToken('other');
+  store.state.orders.push({id:'local',orderNumber:'DRAFT'});
+  await assert.rejects(store.loadEntityPage('orders'), /尚未儲存/);
+  assert.equal(store.state.orders[0].orderNumber,'DRAFT');
+});
+
+test('recording login does not trigger another dashboard calculation', async () => {
+  const requests = [];
+  const store = await harness(async url => { requests.push(url); return response({updatedAt:100}); });
+  store.state.allowedViews = ['notificationsView'];
+  store.state.systemEvents.push({id:'login',message:'fixture login'});
+  await store.saveState();
+  assert.deepEqual(requests, ['/api/data/events/login']);
 });

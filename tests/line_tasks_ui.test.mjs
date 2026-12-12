@@ -21,8 +21,8 @@ async function harness(fetch) {
   const context = vm.createContext({ fetch, console, AbortSignal, URLSearchParams, alert: message => alerts.push(message),
     setTimeout: fn => { timers.set(++next, fn); return next; }, clearTimeout: id => timers.delete(id),
     location: { origin: 'https://example.com' } });
-  const shared = new vm.SyntheticModule(['bindLinePush','readCustomerDirectory','$', 'formatTs', 'businessDateText', 'formatBusinessTimestamp', 'downloadCsv', 'escapeHtml'], function () {
-    this.setExport('bindLinePush', () => {}); this.setExport('readCustomerDirectory', async () => []);
+  const shared = new vm.SyntheticModule(['bindLinePush','customerPicker','$', 'formatTs', 'businessDateText', 'formatBusinessTimestamp', 'downloadCsv', 'escapeHtml'], function () {
+    this.setExport('bindLinePush', () => {}); this.setExport('customerPicker', async () => []);
     this.setExport('$', id => elements.get(id)); this.setExport('formatTs', String); this.setExport('downloadCsv', () => {});
     this.setExport('businessDateText', String); this.setExport('formatBusinessTimestamp', String);
     this.setExport('escapeHtml', value => String(value ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x])));

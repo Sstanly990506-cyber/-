@@ -1,3 +1,4 @@
+import { createBusyAction } from './busy-action.js';
 import {
   fillPriceMatrixFromCustomer,
   clearPriceRuleForm,
@@ -347,6 +348,17 @@ export function renderOrders(state, renderCustomerOptions) {
   body.innerHTML = '';
   const move = pendingOrderMove; body.closest('table')?.classList.toggle('is-reordering', !!move); pendingOrderMove = null;
 
+  const summary = $('ordersListSummary');
+  if (state.orderPageStatus) {
+    const failed = state.orderPageStatus === 'error';
+    if (summary) summary.textContent = failed ? '工單清單尚未載入完成' : '正在載入工單清單…';
+    body.innerHTML = failed
+      ? '<tr class="orders-empty-row"><td colspan="5"><button type="button" class="btn" id="retryOrderPage">重新載入工單</button></td></tr>'
+      : '<tr class="orders-empty-row"><td colspan="5" role="status">正在核對工單資料…</td></tr>';
+    if (failed) $('retryOrderPage').onclick = () =>
+      loadEntityPage('orders', 1, getOrderSearchKeyword()).catch(error => alert(error.message));
+    return;
+  }
   const visibleStatuses = new Set(getEnabledOrderStatuses(state));
   const keyword = getOrderSearchKeyword();
   const filtered = sortedOrders(state)
@@ -354,7 +366,6 @@ export function renderOrders(state, renderCustomerOptions) {
     .filter((order) => (state.orderStatusFilter === '全部' ? true : (order.status || '未完成') === state.orderStatusFilter))
     .filter((order) => matchesOrderSearch(order, keyword));
 
-  const summary = $('ordersListSummary');
   if (summary) summary.textContent = `本頁顯示 ${filtered.length} 筆，共 ${state.pagination?.orders?.total ?? state.orders.length} 筆工單`;
 
   if (!filtered.length) {
@@ -667,19 +678,22 @@ export function bindOrderEvents(state, saveState, renderAll) {
   });
   $('refreshAiCorrectionsBtn')?.addEventListener('click', () => loadAiCorrections(state).catch((err) => alert(`載入 AI 修正紀錄失敗：${err.message}`)));
   $('exportAiCorrectionsBtn')?.addEventListener('click', () => exportAiCorrections());
+  const removeCorrection = createBusyAction();
   $('aiCorrectionsTbody')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-delete-ai-correction]');
     if (!btn) return;
-    if (!window.confirm('確定要刪除這筆 AI 修正紀錄嗎？')) return;
-    const token = state.authToken;
-    try {
-      await requestApiJson(`/api/data/aiCorrections/${encodeURIComponent(btn.dataset.deleteAiCorrection)}`, {
-        method: 'DELETE', requireOk: true, headers: { Authorization: `Bearer ${token || ''}` },
-      });
-      if (token === state.authToken) await loadAiCorrections(state);
-    } catch (error) {
-      if (token === state.authToken) alert(`刪除失敗：${error.message}`);
-    }
+    if (btn.disabled || !window.confirm('確定要刪除這筆 AI 修正紀錄嗎？')) return;
+    return removeCorrection({ button: btn, task: async () => {
+      const token = state.authToken;
+      try {
+        await requestApiJson(`/api/data/aiCorrections/${encodeURIComponent(btn.dataset.deleteAiCorrection)}`, {
+          method: 'DELETE', requireOk: true, headers: { Authorization: `Bearer ${token || ''}` },
+        });
+        if (token === state.authToken) await loadAiCorrections(state);
+      } catch (error) {
+        if (token === state.authToken) alert(`刪除失敗：${error.message}`);
+      }
+    } });
   });
   if (getOrderModuleSettings(state).showAiTools !== false) {
     loadAiCorrections(state).catch(() => renderAiCorrectionCenter());

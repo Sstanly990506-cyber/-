@@ -21,6 +21,12 @@ GATE = r'''() => {
   window.__saveGate = { blocked: false, mode: 'pass', requests: [] };
   window.fetch = async (url, options = {}) => {
     const path = typeof url === 'string' ? url : url.url;
+    if (path.includes('/api/users') && window.__denyDraftKey) {
+      const response = await original(url, options);
+      const data = await response.json();
+      if (data.bootstrap) delete data.bootstrap.orderDraftKey;
+      return new Response(JSON.stringify(data), {status:response.status});
+    }
     if (path.includes('/api/orders/draft-key') && window.__denyDraftKey) return new Response('{}', {status:503});
     if (path.includes('/api/data/orders/') && String(options.method || 'GET').toUpperCase() === 'PUT') {
       const gate = window.__saveGate;

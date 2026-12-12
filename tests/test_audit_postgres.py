@@ -800,3 +800,39 @@ class PostgresAuditTests(unittest.TestCase):
                 self.assertTrue(ai.result(timeout=10)['ok'])
                 self.assertEqual(browser.result(timeout=10),409)
         self.assertEqual(records.get_record('inventory','film')['note'],'AI note')
+
+    def test_internal_line_scope_matches_full_ledger_and_limits_lists(self):
+        from api import line_bot, line_reads
+        orders = [
+            {'orderNumber': 'DUPE', 'billingCustomer': '虛構 公司甲', 'status': '已完成', 'totalPrice': 100},
+            {'orderNumber': 'dupe', 'billingCustomer': '虛構乙', 'status': '未完成'},
+            {'orderNumber': 'C', 'billingCustomer': '虛構公司甲', 'status': '已送出', 'totalPrice': 99},
+            {'orderNumber': 'D', 'billingCustomer': '虛構乙', 'status': '已完成', 'totalPrice': 50},
+        ]
+        receipts = [
+            {'orderNumber': 'Dupe', 'customer': '虛構乙', 'amount': 70},
+            {'orderId': 'o2', 'amount': 125, 'received': 42},
+            {'orderId': 'o3', 'customer': '虛構公司甲', 'amount': 25},
+            {'orderId': 'o3', 'customer': '虛構乙', 'amount': 40},
+            {'customer': '虛構公司甲', 'amount': 8},
+        ]
+        orders += [dict(orderNumber=f'F-{i}', status='未完成', orderDate='2026-12-12') for i in range(16)]
+        with storage.get_db_connection() as conn:
+            for entity, rows in [('orders', orders), ('receivables', receipts)]:
+                for i, row in enumerate(rows):
+                    conn.execute('INSERT INTO app_records VALUES(%s,%s,%s,%s,false)',
+                                 (entity, entity[0]+str(i), storage.Jsonb(row), i+1))
+        full = records.snapshot_entities(('orders', 'receivables'))
+        for name in ['虛構公司甲', '虛構乙', '查不到']:
+            self.assertEqual(line_bot._reconciled_receivables(name), line_bot._reconciled_receivables(name, full))
+        self.assertLess(len(line_reads.receipt_scope('虛構公司甲')['orders']), len(orders))
+        rows, total = line_reads.order_list('F-', 8, kind='pending', day=date(2026,12,12))
+        self.assertEqual((len(rows),total), (8,16))
+        self.assertEqual(len(line_bot._search_records('orders', '', 5)), 5)
+
+    def test_exact_customer_query_retains_inactive_namesakes(self):
+        for i, name in enumerate(['測試甲','測 試甲','測試甲乙']):
+            records.upsert_record('customers',str(i),{'name':name,'active':i!=1})
+        page = service.list_entity_payload('fixture','customers',1,2,'測試 甲',exact_name='1')
+        self.assertEqual(page['total'], 2)
+        self.assertEqual({item['id'] for item in page['items']}, {'0','1'})

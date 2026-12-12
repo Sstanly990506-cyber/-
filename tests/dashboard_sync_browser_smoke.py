@@ -68,6 +68,22 @@ def exercise(browser, base, mobile):
                       if route.request.url.startswith(base + '/') else route.abort())
         page = context.new_page()
         page.set_default_timeout(15000)
+        # Hold the list until a first delta containing just three orders has arrived.
+        page.add_init_script("""
+          const request = window.fetch.bind(window);
+          const gate = new Promise(resolve => { window.releaseOrderPage = resolve; });
+          window.fetch = async (url, options) => {
+            const response = await request(url, options);
+            if (String(url).startsWith('/api/data/orders?')) await gate;
+            if (String(url).startsWith('/api/changes?') && !window.deltaCount) {
+              const data = await response.json();
+              data.changes = data.changes.filter(row => row.entity === 'orders').slice(0, 3);
+              window.deltaCount = data.changes.length;
+              return Response.json(data);
+            }
+            return response;
+          };
+        """)
         page.goto(base, wait_until='domcontentloaded')
         page.wait_for_function('window.__appBootstrapped === true')
         page.locator('#username').fill('admin')
@@ -87,6 +103,15 @@ def exercise(browser, base, mobile):
                      clock.textContent === taipei.replace('T',' ');
             }""")
 
+        page.locator('[data-target="ordersView"]').click()
+        page.wait_for_function('window.deltaCount === 3')
+        expect(page.locator('#ordersListSummary')).to_contain_text('正在載入')
+        expect(page.locator('#ordersTbody [data-edit]')).to_have_count(0)
+        page.evaluate('window.releaseOrderPage()')
+        expect(page.locator('#ordersTbody tr[data-edit]')).to_have_count(16)
+        expect(page.locator('#ordersListSummary')).to_contain_text('共 16 筆')
+        page.locator('#ordersView [data-back]').click()
+
         def sync(event):
             return urlsplit(event.url).path == '/api/changes'
 
@@ -105,7 +130,10 @@ def exercise(browser, base, mobile):
 
 def main():
     with tempfile.TemporaryDirectory(prefix='sq-dashboard-') as tmp:
-        (Path(tmp) / 'records.json').write_text(json.dumps({'customers': customers()}), encoding='utf-8')
+        orders = {str(i): {'data': {'orderNumber': f'MOCK-{i}', 'status': '未完成'},
+                           'updatedAt': 2000+i, 'deleted': False} for i in range(16)}
+        (Path(tmp) / 'records.json').write_text(json.dumps({'customers': customers(), 'orders': orders}),
+                                               encoding='utf-8')
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]

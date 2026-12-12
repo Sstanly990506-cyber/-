@@ -84,6 +84,7 @@ export function initializePresence({state,getView}) {
       pointer.append(arrow,name);layer.append(pointer);
     }
   }
+  let lastSent = 0, lastBody = '', focusTimer;
   async function heartbeat() {
     const active=getView()==='ordersView' && !!state.authToken && !document.hidden;
     if(!active){peers=[];paint();}
@@ -91,7 +92,7 @@ export function initializePresence({state,getView}) {
     if(!active && !wasActive){peers=[];paint();return;}
     const token=state.authToken,version=generation;
     if(!token){wasActive=false;peers=[];paint();return;}
-    busy=true;wasActive=active;
+    wasActive=active;
     const focused=document.activeElement;
     const field=active && isForm() && PRESENCE_FIELDS[focused?.id] ? focused.id:'';
     let orderId=currentOrderId();
@@ -101,12 +102,15 @@ export function initializePresence({state,getView}) {
       const row=state.orders.find(row=>row.id===cursor.id);orderId=row?.id || '';number=row?.orderNumber || '';
     }
     if(dragging){const row=state.orders.find(row=>row.id===dragging.dataset.edit);orderId=row?.id || '';number=row?.orderNumber || '';}
+    const body=JSON.stringify({clientId,active,orderId,orderNumber:number,field,editing:active && isForm(),moving:!!dragging,cursor:active?cursor:null});
+    if(active && connected && !peers.length && body===lastBody && Date.now()-lastSent<6000)return;
+    busy=true;lastSent=Date.now();lastBody=body;
     const controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),6000);
     try{
       const response=await fetch('/api/presence',{
         method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
-        body:JSON.stringify({clientId,active,orderId,orderNumber:number,field,editing:active && isForm(),moving:!!dragging,cursor:active?cursor:null}),signal:controller.signal,
+        body,signal:controller.signal,
       });
       if(!response.ok)throw new Error('presence unavailable');
       const data=await response.json();
@@ -115,7 +119,7 @@ export function initializePresence({state,getView}) {
       connected=true;paint();
     }catch{
       if(version===generation){peers=[];connected=false;paint();}
-    }finally{clearTimeout(timeout);busy=false;}
+    }finally{clearTimeout(timeout);busy=false;state.collaborating=peers.length>0;}
   }
   function sample(event) {
     if(getView()!=='ordersView')return;
@@ -133,7 +137,7 @@ export function initializePresence({state,getView}) {
       const rect=event.target.getBoundingClientRect();
       cursor=capturePresenceCursor(event.target,{clientX:rect.left+8,clientY:rect.top+rect.height/2});
     }
-    void heartbeat();
+    clearTimeout(focusTimer);focusTimer=setTimeout(heartbeat,150);
   });
   document.addEventListener('scroll',paint,{passive:true,capture:true});
   window.addEventListener('resize',paint);
@@ -141,5 +145,5 @@ export function initializePresence({state,getView}) {
   window.addEventListener('app:auth-changed',()=>{generation++;peers=[];connected=false;wasActive=false;cursor=null;paint();});
   function loop(){if(stopped)return;void heartbeat();timer=setTimeout(loop,1000);}
   loop();
-  return ()=>{stopped=true;clearTimeout(timer);peers=[];clearMarkers();layer.remove();};
+  return ()=>{stopped=true;clearTimeout(timer);clearTimeout(focusTimer);peers=[];clearMarkers();layer.remove();};
 }

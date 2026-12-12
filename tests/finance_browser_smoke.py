@@ -31,6 +31,8 @@ def populate(directory):
     receivable = {'id':'auto-order-a', 'orderId':'a', 'orderNumber':'ABC01', 'customer':'甲公司',
                   'source':'auto-order', 'date':'2026-11-20', 'amount':90, 'received':40}
     receivables = {receivable['id']: {'data':receivable, 'updatedAt':1000, 'deleted':False}}
+    for i in range(112):
+        customers[f'z{i:03}'] = {'data':{'id':f'z{i:03}', 'name':f'測試廠商{i:03}'},'updatedAt':800,'deleted':False}
     customers['customer-b'] = {'data': {'id': 'customer-b', 'name': '乙公司'}, 'updatedAt': 900, 'deleted': False}
     day = datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()
     for rid, number in [('first', 'Old-1'), ('second', 'OLD-1')]:
@@ -129,6 +131,16 @@ def verify(page, base):
     finance.locator('[data-finance-screen="billing"]').first.click()
     expect(page.locator('#financeBillingScreen')).to_be_visible()
     assert detail_reads == []
+    select = page.locator('#monthlyCustomer')
+    expect(select.locator('option')).to_have_count(101)
+    page.locator('#monthlyCustomer + button').click()
+    expect(select.locator('option')).to_have_count(116)
+    search = page.locator('#financeBillingScreen input[type="search"]').first
+    search.fill('測試廠商111')
+    expect(select.locator('option')).to_have_count(2)
+    select.select_option('z111')
+    search.fill('')
+    expect(select.locator('option[value="customer-b"]')).to_have_count(1)
     finance.locator('[data-finance-screen="entry"]').first.click()
     number = page.locator('#recvOrderNumber')
     number.fill('ABC0')

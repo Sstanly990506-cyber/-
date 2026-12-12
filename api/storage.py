@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import logging
 import time
 import uuid
 import hashlib
@@ -924,6 +925,33 @@ def authenticate_user_with_session(username: str, password: str, *, include_stat
     return (*authenticated, state) if include_state else authenticated
 
 
+def _existing_installation_ready():
+    """Read-only shortcut for a current installation. Older schemas fall back to setup."""
+    global DB_INITIALIZED
+    start = time.perf_counter()
+    try:
+        with get_db_connection() as conn, conn.cursor() as cur:
+            checked_out = time.perf_counter()
+            cur.execute("""SELECT
+                coalesce(state_json->'users', '[]'::jsonb) = '[]'::jsonb AS migrated,
+                to_regclass('app_secrets') IS NOT NULL AS secrets,
+                (SELECT count(*) FROM (SELECT username_key, session_version, allowed_views
+                   FROM app_users WHERE username_key = ANY(%s)) AS builtin) AS accounts
+                FROM app_state WHERE id=1""",
+                ([normalize_username(user['username']) for user in BUILTIN_ACCOUNTS],))
+            row = cur.fetchone()
+    except PsycopgError as error:
+        if error.sqlstate in ('42P01', '42703'):
+            return False
+        raise
+    logging.getLogger(__name__).info('startup connection_ms=%.1f readiness_ms=%.1f',
+        (checked_out-start)*1000, (time.perf_counter()-checked_out)*1000)
+    if not row or not row['migrated'] or not row['secrets'] or row['accounts'] != len(BUILTIN_ACCOUNTS):
+        return False
+    DB_INITIALIZED = True
+    return True
+
+
 def ensure_storage():
     global STORAGE_READY, STORAGE_INITIALIZING
     if STORAGE_READY:
@@ -935,8 +963,12 @@ def ensure_storage():
         if STORAGE_READY or STORAGE_INITIALIZING:
             return
         STORAGE_INITIALIZING = True
+        started = time.perf_counter()
         try:
             if DATABASE_URL:
+                if _existing_installation_ready():
+                    STORAGE_READY = True
+                    return
                 ensure_postgres_storage()
             else:
                 ensure_local_storage()
@@ -945,6 +977,7 @@ def ensure_storage():
             STORAGE_READY = True
         finally:
             STORAGE_INITIALIZING = False
+            logging.getLogger(__name__).info('startup storage_ms=%.1f', (time.perf_counter()-started)*1000)
 
 
 def read_state():

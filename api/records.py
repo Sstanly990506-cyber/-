@@ -458,12 +458,16 @@ def _inventory_cursor(after, sort):
 
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
-                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role=''):
+                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role='', exact_name=False):
     ensure_record_storage()
     if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory'):
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     query = str(query or '').strip().lower()
+    if exact_name:
+        if entity != 'customers' or not query or customer_role:
+            raise ValueError('請提供完整公司名稱。')
+        query = ''.join(query.split())
     if customer_role:
         if entity != 'customers' or customer_role not in ('上游', '下游'):
             raise ValueError('請選擇上游或下游客戶。')
@@ -524,7 +528,10 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                     params.append(task_id)
                 if inventory_sort == 'low-stock':
                     where += f' AND {stock} <= {safety}'
-                if customer_role:
+                if exact_name:
+                    where += " AND lower(regexp_replace(data_json->>'name', '[[:space:]]+', '', 'g')) = %s"
+                    params.append(query)
+                elif customer_role:
                     where += """ AND COALESCE(data_json->'active', 'true'::jsonb) <> 'false'::jsonb
                         AND COALESCE(data_json->>'role','') IN (%s,'兩者','客人','')
                         AND regexp_replace(COALESCE(data_json->>'name',''), '[[:space:]]+', '', 'g') <> ''"""
@@ -580,6 +587,8 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 return False
             if order_status and (str(data.get('status') or '').strip() or '未完成') != order_status:
                 return False
+            if exact_name:
+                return ''.join(str(data.get('name') or '').lower().split()) == query
             if customer_role:
                 name = ''.join(str(data.get('name') or '').lower().split())
                 return (data.get('active') is not False and bool(name) and query in name

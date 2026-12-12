@@ -63,6 +63,16 @@ class PostgresSchemaTests(unittest.TestCase):
         if storage._db_pool: storage._db_pool.close()
         with storage.connect(self.source) as conn: conn.execute(f'DROP SCHEMA {self.schema} CASCADE')
 
+    def test_current_installation_skips_ddl_and_legacy_user_lock(self):
+        self.assertFalse(storage._existing_installation_ready())
+        storage.ensure_postgres_storage()
+        with patch.object(storage, 'BUILTIN_ACCOUNTS', []), patch.object(storage, 'STORAGE_READY', False), \
+                patch.object(storage, 'ensure_postgres_storage') as ddl, patch.object(storage, 'migrate_legacy_users_once') as migrate:
+            storage.ensure_storage()
+            self.assertTrue(storage.STORAGE_READY)
+            ddl.assert_not_called()
+            migrate.assert_not_called()
+
     def test_initializes_new_database_and_rechecks_idempotently(self):
         storage.ensure_postgres_storage()
         storage.DB_INITIALIZED = False

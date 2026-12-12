@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 
 async function harness() {
   const elements = new Map();
-  function element() { return {value:'delivery',textContent:'',innerHTML:'',listeners:{},classList:{toggle(){}},append(){},addEventListener(name, handler){this.listeners[name] = handler;}}; }
+  function element() { return {getAttribute(){return null;},setAttribute(){},removeAttribute(){},value:'delivery',textContent:'',innerHTML:'',listeners:{},classList:{toggle(){}},append(){},addEventListener(name, handler){this.listeners[name] = handler;}}; }
   const $ = id => { if (!elements.has(id)) elements.set(id,element()); return elements.get(id); };
   const requests = [], alerts = [], rendered = {route:[]};
   const directory = [];
@@ -30,7 +30,8 @@ async function harness() {
     this.setExport('renderManualRoute',(route,confirmed)=>{rendered.route=route.map(row=>({...row}));rendered.confirmed=confirmed;});
   },{context});
   const mod = new vm.SourceTextModule(await readFile(new URL('../js/trips.js', import.meta.url),'utf8'),{context});
-  await mod.link(spec => spec.includes('core.js') ? core : spec.includes('api-read.js') ? api : deps);await mod.evaluate();
+  const busy = new vm.SourceTextModule(await readFile(new URL('../js/busy-action.js', import.meta.url),'utf8'), {context});
+  await mod.link(spec => spec.includes('busy-action.js') ? busy : spec.includes('core.js') ? core : spec.includes('api-read.js') ? api : deps);await mod.evaluate();
   const state = {customers:[],settings:{},authToken:'fixture',orders:['A','B'].map(id=>({id,orderNumber:`WO-${id}`,downstream:`Fixture ${id}`,address:`Address ${id}`,status:'未完成',_updatedAt:123}))};
   const render = ()=>mod.namespace.renderTrips(state);
   mod.namespace.bindTripEvents(state,()=>{},render);await mod.namespace.loadTripOrders(state);render();

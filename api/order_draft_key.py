@@ -24,8 +24,12 @@ def _draft_key_payload(account, purpose):
             'key': base64.urlsafe_b64encode(key).decode('ascii').rstrip('=')}
 
 
+def account_order_key(account):
+    return _draft_key_payload(account, b'sanqing-order-draft-key-v1')
+
+
 def order_draft_key_payload(token):
-    return _draft_key_payload(require_entity_access(token, 'orders'), b'sanqing-order-draft-key-v1')
+    return account_order_key(require_entity_access(token, 'orders'))
 
 
 def line_push_key_payload(token):

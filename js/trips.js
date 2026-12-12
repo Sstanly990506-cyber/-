@@ -1,3 +1,4 @@
+import { createBusyAction } from './busy-action.js';
 import { $, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
 import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
@@ -456,15 +457,14 @@ export function bindTripEvents(state, _saveState, renderAllApp) {
     renderAll(state);
   });
 
-  $('tripOptimizeBtn')?.addEventListener('click', async () => {
-    await runOptimize(state);
-    renderAll(state);
-  });
-
-  $('tripConfirmManualBtn')?.addEventListener('click', async () => {
-    await confirmManualRoute(state);
-    renderAll(state);
-  });
+  const plan = createBusyAction();
+  const optimize = $('tripOptimizeBtn'), confirm = $('tripConfirmManualBtn');
+  for (const [button, action] of [[optimize, runOptimize], [confirm, confirmManualRoute]]) {
+    button?.addEventListener('click', () => plan({
+      button, controls: [optimize, confirm],
+      task: async () => { await action(state); renderAll(state); },
+    }));
+  }
 
   $('tripClearBtn')?.addEventListener('click', () => {
     manualStops = [];

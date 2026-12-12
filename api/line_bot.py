@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore
 
-from api import line_order_choices, line_push_operations
+from api import line_order_choices, line_push_operations, line_reads
 from api.line_commands import (
     _extract_customer_order_keyword,
     _item_key,
@@ -1120,45 +1120,55 @@ def _format_order_results(rows):
     return '\n'.join(lines)
 
 
+def _internal_orders(kind, keyword, date_scope, size):
+    if storage.DATABASE_URL:
+        day = _today_taipei() if date_scope else None
+        if date_scope == 'tomorrow':
+            day += timedelta(days=1)
+        try:
+            return line_reads.order_list(keyword, size, kind=kind, day=day, overdue=date_scope == 'overdue')
+        except Exception as exc:
+            raise LineBotError('工單資料讀取未完成，請稍後再試。', 503) from exc
+    rows = _filter_orders_by_date(_search_records('orders', keyword, None), date_scope)
+    if kind == 'pending':
+        rows = [row for row in rows if _is_pending_order(row)]
+    elif kind == 'delivery':
+        rows = [row for row in rows if _is_delivery_order(row)]
+    else:
+        aliases = {'已送出': {'已送出', '已出貨', '送出'}, '已完成': {DONE_STATUS, '完成'}}
+        rows = [row for row in rows if str(row.get('status') or '').strip() in aliases.get(kind, {kind})]
+    if kind != 'pending':
+        rows.sort(key=lambda row: (str(row.get('orderDate') or row.get('deliveryDate') or '9999-99-99'), str(row.get('orderNumber') or '')))
+    return rows[:size], len(rows)
+
+
 def _reply_pending_orders(keyword='', date_scope=''):
-    rows = _search_records('orders', keyword, None)
-    pending = [row for row in rows if _is_pending_order(row)]
-    pending = _filter_orders_by_date(pending, date_scope)
+    pending, total = _internal_orders('pending', keyword, date_scope, 8)
     if not pending:
         return f'目前查不到{_date_scope_label(date_scope)}未完成工單。'
-    lines = [f'【{_date_scope_label(date_scope)}未完成工單】共 {len(pending)} 筆，先列前 8 筆']
+    lines = [f'【{_date_scope_label(date_scope)}未完成工單】共 {total} 筆，先列前 8 筆']
     for row in pending[:8]:
         lines.append(_format_order(row))
     return '\n'.join(lines)
 
 
 def _reply_delivery_orders(keyword='', date_scope=''):
-    rows = _search_records('orders', keyword, None)
-    delivery_rows = [row for row in rows if _is_delivery_order(row)]
-    delivery_rows = _filter_orders_by_date(delivery_rows, date_scope)
-    delivery_rows.sort(key=lambda row: (str(row.get('orderDate') or row.get('deliveryDate') or '9999-99-99'), str(row.get('orderNumber') or '')))
+    delivery_rows, total = _internal_orders('delivery', keyword, date_scope, 10)
     if not delivery_rows:
         return f'【{_date_scope_label(date_scope)}待送工單】目前沒有需要送出的工單{f"：{keyword}" if keyword else "。"}'
-    lines = [f'【{_date_scope_label(date_scope)}待送工單】共 {len(delivery_rows)} 筆，先列前 10 筆']
+    lines = [f'【{_date_scope_label(date_scope)}待送工單】共 {total} 筆，先列前 10 筆']
     for row in delivery_rows[:10]:
         lines.append(_format_delivery_order(row))
-    if len(delivery_rows) > 10:
-        lines.append(f'還有 {len(delivery_rows) - 10} 筆，可再縮小客人或工單關鍵字。')
+    if total > 10:
+        lines.append(f'還有 {total - 10} 筆，可再縮小客人或工單關鍵字。')
     return '\n'.join(lines)
 
 
 def _reply_orders_by_status(status, keyword='', date_scope=''):
-    rows = _search_records('orders', keyword, None)
-    aliases = {
-        '已送出': {'已送出', '已出貨', '送出'},
-        '已完成': {DONE_STATUS, '完成'},
-    }
-    matched = [row for row in rows if str(row.get('status') or '').strip() in aliases.get(status, {status})]
-    matched = _filter_orders_by_date(matched, date_scope)
+    matched, total = _internal_orders(status, keyword, date_scope, 8)
     if not matched:
         return f'目前查不到{_date_scope_label(date_scope)}{status}工單{f"：{keyword}" if keyword else "。"}'
-    matched.sort(key=lambda row: (str(row.get('orderDate') or row.get('deliveryDate') or '9999-99-99'), str(row.get('orderNumber') or '')))
-    lines = [f'【{_date_scope_label(date_scope)}{status}工單】共 {len(matched)} 筆，先列前 8 筆']
+    lines = [f'【{_date_scope_label(date_scope)}{status}工單】共 {total} 筆，先列前 8 筆']
     lines.extend(_format_order(row) for row in matched[:8])
     return '\n'.join(lines)
 
@@ -1193,7 +1203,14 @@ def _reconciled_receivables(keyword='', snapshot=None):
     started = time.perf_counter()
     read_ms = 0
     if snapshot is None:
-        snapshot = _read_finance_snapshot(('orders', 'receivables'))
+        if (storage.DATABASE_URL and re.fullmatch(r'[一-鿿][一-鿿0-9\s]*', keyword or '')
+                and ''.join(keyword.split()) not in '未命名工單'):
+            try:
+                snapshot = line_reads.receipt_scope(keyword)
+            except Exception as exc:
+                raise LineBotError('帳款資料讀取未完成，請稍後重試。', 503) from exc
+        else:
+            snapshot = _read_finance_snapshot(('orders', 'receivables'))
         read_ms = (time.perf_counter() - started) * 1000
     source_receipts = {row['id']: row for row in snapshot['receivables']}
     confirmed = []
@@ -1338,7 +1355,12 @@ def _search_records(entity, keyword='', limit=5):
     keyword = str(keyword or '').strip()
     try:
         query = keyword if keyword else ''
-        rows = all_records(entity, query)
+        if limit and storage.DATABASE_URL and entity == 'orders':
+            rows, _ = line_reads.order_list(query, limit)
+        elif limit and storage.DATABASE_URL:
+            rows = list_records(entity, 1, limit, query)['items']
+        else:
+            rows = all_records(entity, query)
     except Exception:
         raise LineBotError('資料讀取未完成，請稍後重試；本次不提供局部統計。', 503) from None
     if keyword:

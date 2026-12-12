@@ -254,7 +254,8 @@ async function updateMissingCustomerPrompt(state, fieldId) {
   const token = state.authToken;
   if (!name) return hideMissingCustomerPrompt();
   try {
-    const customers = await readCustomerDirectory(state, name);
+    const customers = await readCustomerDirectory(state, name, { limit: 2, exactName: true });
+    if (customers.length > 1) throw new Error('同名客戶有多筆，請先核對客戶主檔。');
     if (sequence !== lookupSequence || input.value.trim() !== name || token !== state.authToken) return;
     state = { customers };
     const destination = fieldId === 'downstreamInput' ? findExactCustomerByName(state, name) : null;
@@ -311,7 +312,8 @@ async function addMissingCustomerFromOrder(state, saveCustomer, renderAll) {
   button.textContent = '處理中…';
   let reactivated;
   try {
-    const customers = await readCustomerDirectory(state, name);
+    const customers = await readCustomerDirectory(state, name, { limit: 2, exactName: true });
+    if (customers.length > 1) throw new Error('同名客戶有多筆，請先核對客戶主檔。');
     if (token !== state.authToken || prompt.dataset.customerName !== name) return;
     const existing = findExactCustomerByName({customers}, name);
     reactivated = existing?.active === false;

@@ -155,7 +155,7 @@ if app is not None:
             request.args.get('sort', ''),
             request.args.get('afterTick', ''),
             request.args.get('afterId', ''),
-            request.args.get('customerRole', ''),
+            request.args.get('customerRole', ''), request.args.get('exactName', ''),
         )
 
     @app.get('/api/data/orders/<record_id>')

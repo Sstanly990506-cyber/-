@@ -74,7 +74,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
                                        q.get('pageSize', ['100'])[0], q.get('q', [''])[0],
                                        q.get('status', [''])[0], q.get('sort', [''])[0],
                                        q.get('afterTick', [''])[0], q.get('afterId', [''])[0],
-                                       q.get('customerRole', [''])[0])
+                                       q.get('customerRole', [''])[0], q.get('exactName', [''])[0])
         elif path=='/':self.serve_file('index.html')
         else:
             rel=unquote(path.lstrip('/'))

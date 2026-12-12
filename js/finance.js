@@ -5,7 +5,8 @@ import { bindLinePush } from './line-push.js?v=20261203-code-improvements-4';
 import { $, COMPANY_INFO, money, downloadCsv, getTodayText, businessDateText, formatBusinessTimestamp, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 import { isRecordDirty, loadFinanceOverview, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
 import { toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
-import { buildMonthlyStatement, fetchStatementRecords, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-4';
+import { customerPicker } from './customer-directory.js?v=20261203-code-improvements-4';
+import { buildMonthlyStatement, statementTableHtml, statementPrintHtml } from './monthly-statement.js?v=20261203-code-improvements-4';
 
 export function reportState(state) {
   if (!state.financeRecords) return state;
@@ -23,7 +24,7 @@ export function reportState(state) {
   return full;
 }
 
-let monthlyCustomers = [];
+
 let monthlyPreview = null;
 let monthlyToken = null;
 let monthlyGeneration = 0;
@@ -41,34 +42,19 @@ function clearMonthlyPreview(message) {
 
 function renderMonthlyCustomerOptions(state) {
   if (monthlyToken !== state.authToken) {
-    monthlyCustomers = [];
+    for (const id of ['monthlyCustomer', 'statementCustomer']) {
+      customerPicker($(id), null);
+    }
     monthlyToken = state.authToken;
     clearMonthlyPreview('請選擇客戶與月份，再產生預覽。');
   } else if (monthlyPreview && monthlyRevision !== state.financeInvoiceRevision) {
     $('monthlySummary').textContent = '工單或客戶資料有更新，請重新預覽。輸出前也會核對最新資料。';
   }
-  const select = $('monthlyCustomer');
-  if (!select) return;
-  const selected = select.value;
-  select.replaceChildren(new Option('請選擇客戶', ''), ...(monthlyCustomers.length ? monthlyCustomers : state.customers).map(customer => new Option(customer.name, customer.id)));
-  select.value = selected;
-  const statement = $('statementCustomer');
-  if (statement) {
-    const id = statement.value;
-    statement.replaceChildren(...Array.from(select.options, option => new Option(option.text, option.value)));
-    statement.value = id;
+  if (['billing', 'workspace'].includes(state.financeScreen) && Date.now() < state.financeUntil) {
+    customerPicker($('monthlyCustomer'), state);
+    customerPicker($('statementCustomer'), state);
   }
   if ($('monthlyMonth') && !$('monthlyMonth').value) $('monthlyMonth').value = currentMonthText();
-}
-
-async function loadMonthlyCustomers(state) {
-  const token = state.authToken;
-  try {
-    const customers = await fetchStatementRecords('customers', token);
-    if (token !== state.authToken) return;
-    monthlyCustomers = customers;
-    renderMonthlyCustomerOptions(state);
-  } catch (error) { if (token === state.authToken) $('monthlySummary').textContent = error.message; }
 }
 
 function displayMonthlyStatement(report) {
@@ -801,7 +787,9 @@ export function bindFinanceEvents(state, renderAll) {
     $('invoiceOrdersList')?.replaceChildren();
     if ($('invoiceSelectSummary')) $('invoiceSelectSummary').textContent = '已選 0 筆，合計 0 元';
     if ($('invoiceBuyerName')) delete $('invoiceBuyerName').dataset.selectedBuyer;
-    monthlyCustomers = [];
+    for (const id of ['monthlyCustomer', 'statementCustomer']) {
+      customerPicker($(id), null);
+    }
     clearMonthlyPreview('請選擇客戶與月份，再產生預覽。');
     for (const id of ['receivableForm', 'payableForm', 'invoiceMetaForm']) $(id)?.reset();
     if ($('statementCustomer')) $('statementCustomer').value = '';
@@ -1143,7 +1131,6 @@ ${differences}
     if (!btn) return;
     state.financeScreen = btn.dataset.financeScreen;
     renderFinance(state);
-    if (['billing', 'workspace'].includes(state.financeScreen)) loadMonthlyCustomers(state);
     if (state.financeScreen === 'entry') lookupEntry();
   });
 }

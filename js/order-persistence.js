@@ -196,6 +196,7 @@ export function bindOrderPersistence(state, {
     orderSaveInFlight = true;
     unprotectedOrderForm = true;
     updateOrderSaveStatus('儲存中，請稍候…');
+    const draftStarted = performance.now();
     notifyOrderDraftChange();
     const draftRevision = orderDraftVault?.revision();
     let draftProtected = false;
@@ -203,7 +204,12 @@ export function bindOrderPersistence(state, {
       draftProtected = orderDraftVault ? await orderDraftVault.flush(draftRevision) : false;
       if (generation === orderFormGeneration) unprotectedOrderForm = !draftProtected;
       if (!draftProtected && generation === orderFormGeneration) updateOrderSaveStatus('無法在裝置保存草稿；儲存中請勿關閉本頁。');
+      performance.clearMeasures('sanqing:draft-wait');
+      performance.measure('sanqing:draft-wait', { start: draftStarted, end: performance.now() });
+      const saveStarted = performance.now();
       const result = await saveOrderConfirmed(payload, expectedVersion);
+      performance.clearMeasures('sanqing:order-save');
+      performance.measure('sanqing:order-save', { start: saveStarted, end: performance.now() });
       // A local cleanup failure must never be reported as a failed server write.
       try { await orderDraftVault?.clearIfRevision(draftRevision); } catch (error) { console.warn('清理工單草稿失敗', error); }
       if (generation !== orderFormGeneration) return;

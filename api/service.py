@@ -147,6 +147,10 @@ def build_bootstrap_payload(account,include_pages=True,source_state=None):
     source=filter_state_for_account(read_state() if source_state is None else source_state,account);payload={key:([] if isinstance(value,list) else value) for key,value in DEFAULT_APP_STATE.items()};payload['glossOptions']=source.get('glossOptions') or DEFAULT_APP_STATE['glossOptions'];payload['settings']=source.get('settings');payload['settingsVersion']=settings_version(source.get('settings'));payload['syncTick']=source.get('syncTick') or 0;payload['scalableDataApi']=True
     if account.get('role') == 'admin':
         payload['settingsFieldVersions'] = settings_field_versions(payload['settings'])
+    if not include_pages and account_can_view(account, ENTITY_VIEW['orders']) and account.get('id') and storage.SESSION_SECRET_SOURCE != 'runtime-random':
+        # Only the private sign-in / remember response. Never store in app state.
+        from api.order_draft_key import account_order_key
+        payload['orderDraftKey'] = account_order_key(account)
     if include_pages:
         try:
             payload['initialPages']=first_pages_for_entities(bootstrap_entities_for_account(account),100)
@@ -177,10 +181,12 @@ def _cursor_options(after_tick, after_id):
     return {'after': (after_tick, after_id)} if after_tick else {}
 
 
-def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort='',after_tick='',after_id='',customer_role=''):
+def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort='',after_tick='',after_id='',customer_role='',exact_name=''):
     account=require_entity_read_access(token,entity)
     try:
         filters = {'order_status': order_status} if order_status else {}
+        if entity == 'customers' and exact_name == '1':
+            filters['exact_name'] = True
         if entity == 'customers' and customer_role:
             filters['customer_role'] = customer_role
         if entity == 'inventory' and inventory_sort:

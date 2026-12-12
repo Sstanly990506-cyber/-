@@ -19,6 +19,7 @@ import {
   appendSystemEvent,
 } from './store.js?v=20261203-code-improvements-4';
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
+import { withLoginDraftKey } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-4';
 import { unlockFinanceSession } from './store.js?v=20261203-code-improvements-4';
 function proactiveNotify() {
@@ -235,7 +236,9 @@ function enterAuthenticatedSession(account, token, bootstrap) {
   state.userRole = account.role || 'viewer';
   state.allowedViews = Array.isArray(account.allowedViews) ? account.allowedViews : null;
   mountInternalViews();
-  setAuthToken(token, account.id);
+  const key = bootstrap?.orderDraftKey;
+  if (bootstrap) delete bootstrap.orderDraftKey;
+  withLoginDraftKey(key, () => setAuthToken(token, account.id));
   if (bootstrap) hydrateBootstrap(bootstrap, '登入預載', false);
   const prefix = state.settings?.welcomePrefix || '你好';
   $('welcomeText').textContent = `${prefix}，${state.user}（${state.userRole}）`;

@@ -4,7 +4,7 @@ import { createLogPages } from './log-pages.js?v=20261203-code-improvements-4';
 import { createBusyAction } from './busy-action.js?v=20261203-code-improvements-4';
 import { $, formatBusinessTimestamp, downloadCsv, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
 
-import { readCustomerDirectory } from './customer-directory.js?v=20261203-code-improvements-4';
+import { customerPicker } from './customer-directory.js?v=20261203-code-improvements-4';
 
 const LINE_OFFICIAL_ACCOUNT_ID = '@971smwet';
 const LINE_OFFICIAL_ACCOUNT_LINK = `https://line.me/R/ti/p/${LINE_OFFICIAL_ACCOUNT_ID}`;
@@ -172,8 +172,7 @@ export function renderNotifications(state) {
 function customerOptions(customers, destination) {
   const rows = (customers || []).filter(row => row.id && row.name?.trim() && row.active !== false)
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
-  const legacyMatches = rows.filter(row => row.name.trim() === destination.customerName);
-  const selected = destination.customerId || (legacyMatches.length === 1 ? legacyMatches[0].id : '');
+  const selected = destination.customerId || '';
   const missing = destination.customerName && !rows.some(row => row.id === selected);
   return [
     `<option value="">${missing ? escapeHtml(`${destination.customerName}（請重新選擇）`) : '請選擇客戶'}</option>`,
@@ -203,11 +202,13 @@ function renderLineDestinationSettings(state, destinations, customers) {
     </div>`;
   }).join('');
 
+  const attachPicker = select => customerPicker(select, state, {lazy: true, activeOnly: true});
+  if (canEdit) root.querySelectorAll('[data-line-customer]').forEach(attachPicker);
   root.querySelectorAll('[data-line-mode]').forEach((select) => {
     select.addEventListener('change', () => {
       const row = select.closest('[data-line-destination]');
       const customer = row?.querySelector('[data-line-customer]');
-      if (customer) customer.disabled = select.value === 'internal';
+      if (customer && canEdit) { customer.disabled = select.value === 'internal'; attachPicker(customer); }
     });
   });
   root.querySelectorAll('[data-save-line-destination]').forEach((button) => {
@@ -226,10 +227,10 @@ function renderLineDestinationSettings(state, destinations, customers) {
           id: row?.dataset.lineDestination || '', accessMode, customerId,
           expectedVersion: Number(row.dataset.lineVersion),
         });
-        if (state.authToken === token) await refreshLineStatus(state);
+        if (state.authToken === token) await refreshLineStatus(state, true);
       } catch (error) {
         if (state.authToken !== token) return;
-        if (error.httpStatus === 409) await refreshLineStatus(state);
+        if (error.httpStatus === 409) await refreshLineStatus(state, true);
         alert(`LINE 權限儲存失敗：${error.message}`);
       } finally {
         button.disabled = false;
@@ -239,19 +240,34 @@ function renderLineDestinationSettings(state, destinations, customers) {
   });
 }
 
-export async function refreshLineStatus(state) {
+let statusRead;
+export function refreshLineStatus(state, force = false) {
+  const token = state.authToken;
+  if (!force && statusRead?.token === token) return statusRead.promise;
+  const entry = {token};
+  statusRead = entry;
+  entry.promise = loadLineStatus(state, entry).finally(() => {
+    if (statusRead === entry) statusRead = null;
+  });
+  return entry.promise;
+}
+
+async function loadLineStatus(state, entry) {
   if (!$('lineConfiguredStatus')) return;
   $('lineConfiguredStatus').textContent = '檢查中...';
   const token = state.authToken;
   try {
     const data = await readApiJson('/api/line/status', token);
+    if (entry !== statusRead) return;
     if (token !== state.authToken) return;
     $('lineConfiguredStatus').textContent = data.configured ? '已設定' : '未設定';
     if ($('lineDestinationCount')) $('lineDestinationCount').textContent = String(data.destinationCount || 0);
     if (token !== state.authToken) return;
-    const customers = state.userRole === 'admin' && data.destinations?.length ? await readCustomerDirectory(state) : state.customers;
+    const customers = (data.destinations || []).filter(row => row.customerId && row.customerName)
+      .map(row => ({id: row.customerId, name: row.customerName}));
+    const unique = [...new Map(customers.map(row => [row.id, row])).values()];
     if (token !== state.authToken) return;
-    renderLineDestinationSettings(state, data.destinations || [], customers);
+    renderLineDestinationSettings(state, data.destinations || [], unique);
     if ($('lineStatusDetail')) {
       if (!data.configured) {
         $('lineStatusDetail').textContent = '尚未設定 LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN，請到 Vercel 環境變數設定。';
@@ -263,6 +279,7 @@ export async function refreshLineStatus(state) {
     }
   } catch (err) {
     if (token !== state.authToken) return;
+    if (entry !== statusRead) return;
     const status = $('lineConfiguredStatus');
     if (status) status.textContent = '檢查失敗';
     if ($('lineStatusDetail')) $('lineStatusDetail').textContent = `LINE 狀態檢查失敗：${err.message}`;
@@ -349,7 +366,11 @@ export function bindNotificationEvents(state) {
     }
   }}));
 
-  $('refreshLineStatusBtn')?.addEventListener('click', () => refreshLineStatus(state));
+  const refreshStatus = createBusyAction();
+  const refreshButton = $('refreshLineStatusBtn');
+  refreshButton?.addEventListener('click', () => refreshStatus({
+    button: refreshButton, task: () => refreshLineStatus(state),
+  }));
   bindLinePush($('sendLineTestBtn'), state,
     () => `三青系統 LINE 測試通知\n時間：${formatBusinessTimestamp(Date.now())}`,
     () => refreshLineStatus(state));

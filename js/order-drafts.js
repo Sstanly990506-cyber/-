@@ -1,5 +1,11 @@
 // Draft contents are encrypted with an account-specific key held only in memory.
 // Drafts are never sent as orders without an explicit user action.
+let loginKey;
+export function withLoginDraftKey(value, signIn) {
+  loginKey = value;
+  try { signIn(); } finally { loginKey = undefined; }
+}
+
 export function createOrderDraftVault(state) {
   const form = document.getElementById('orderForm');
   if (!form) return null;
@@ -66,8 +72,8 @@ export function createOrderDraftVault(state) {
     if (!identity.id || !identity.token) { status.textContent = '登入後可使用本裝置的加密草稿。'; render(); return false; }
     status.textContent = '正在準備加密草稿…';
     try {
-      let data;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      let data = loginKey?.ownerId === identity.id ? loginKey : null;
+      for (let attempt = 0; !data && attempt < 2; attempt++) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 8000);
         try {
