@@ -94,7 +94,22 @@
           </article>
 
           <article id="ordersFormScreen" class="card hidden">
-            <h3 id="orderFormHeading">新增工單</h3>
+            <div class="entry-head">
+              <h3 id="orderFormHeading">新增工單</h3>
+              <button type="button" class="btn entry-tool" aria-controls="aiOrderRecognizer" aria-expanded="false">AI 辨識</button>
+              <button type="button" class="btn entry-tool" aria-controls="orderDraftTools" aria-expanded="false">草稿管理</button>
+              <button type="button" class="btn" aria-controls="carryOptions" aria-expanded="false">連續開單設定</button>
+            </div>
+            <div id="carryOptions" hidden>
+              <strong>下一張沿用</strong>
+              <label><input type="checkbox" value="billingCustomerInput" checked />客人</label>
+              <label><input type="checkbox" value="upstreamInput" checked />上游</label>
+              <label><input type="checkbox" value="downstreamInput" checked />下游</label>
+              <label><input type="checkbox" value="orderAddress" checked />送貨地址</label>
+              <label><input type="checkbox" value="glossType" checked />上光種類</label>
+              <label><input type="checkbox" value="sheetCountText sheetCount" />數量</label>
+              <label><input type="checkbox" value="sizeLength sizeWidth sizeUnit" />尺寸與單位</label>
+            </div>
             <section id="aiOrderRecognizer" class="ai-order-recognizer">
               <div>
                 <strong>AI 識別工單</strong>
@@ -109,7 +124,6 @@
             </section>
             <form id="orderForm" class="form-grid order-grid">
               <input id="orderId" type="hidden" />
-              <input id="actualCost" type="hidden" />
               <input id="originalOrderMachine" type="hidden" />
               <input id="originalPricingMode" type="hidden" />
               <input id="orderUnitPrice" type="hidden" />
@@ -187,10 +201,12 @@
                   <select id="orderStatus"></select>
                 </label>
                 <label class="order-field-wide">總價<input id="totalPrice" type="number" step="0.01" min="0" /></label>
+                <label class="entry-cost">實際成本<input id="actualCost" type="number" min="0" step="any" /></label>
                 <p id="orderSmartHint" class="sub order-field-wide"></p>
               </fieldset>
               <div class="actions order-form-actions">
                 <button id="saveOrderBtn" class="btn primary" type="submit">儲存工單</button>
+                <button id="saveNextOrder" class="btn primary" type="submit">儲存並新增下一張</button>
                 <button id="orderVerifySaveBtn" class="btn hidden" type="button">核對儲存結果</button>
                 <button class="btn" type="button" id="clearOrderBtn">清空</button>
                 <button class="btn" type="button" id="exportOrderBtn">匯出工單</button>

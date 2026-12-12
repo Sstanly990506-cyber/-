@@ -170,6 +170,56 @@ def verify_rapid_entry(browser, base):
     ctx.close()
 
 
+def verify_compact_entry(browser, base):
+    ctx, page, dialogs = new_page(browser, base)
+    page.set_viewport_size({'width': 1366, 'height': 768})
+    new_order(page, 'COMPACT-001')
+    page.fill('#sizeLength', '35')
+    page.fill('#sizeWidth', '19.6')
+    page.fill('#actualCost', '50')
+    page.fill('#orderAddress', '虛構倉庫')
+    page.press('#orderDate', 'Enter')
+    assert page.evaluate('document.activeElement.id') == 'sheetCountText'
+    for width, height in [(1366, 768), (1920, 1080)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        page.wait_for_function("document.getAnimations().every(a=>a.playState!=='running'||a.effect.getTiming().iterations===Infinity)",timeout=4000)
+        assert page.evaluate("""() => {
+            const root = document.documentElement;
+            const fields = [...document.querySelectorAll('#orderForm fieldset input, #orderForm fieldset select, #orderForm .actions button')];
+            return root.scrollWidth <= innerWidth && root.scrollHeight <= innerHeight &&
+              fields.filter(e=>e.getClientRects().length).every(e=>{
+                const r = e.getBoundingClientRect();
+                return r.top >= 0 && r.bottom <= innerHeight && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+              });
+        }"""), width
+    for panel in ['orderDraftTools', 'aiOrderRecognizer']:
+        toggle = page.locator(f'[aria-controls="{panel}"]')
+        assert page.locator('#'+panel).is_hidden()
+        toggle.click()
+        assert page.locator('#'+panel).is_visible()
+        toggle.click()
+    page.click('[aria-controls="carryOptions"]')
+    page.check('#carryOptions input[value^="sizeLength"]')
+    page.click('[aria-controls="carryOptions"]')
+    gate(page)
+    page.click('#saveNextOrder')
+    page.wait_for_function("document.activeElement.id==='orderNumber' && !document.activeElement.value", timeout=5000)
+    assert page.input_value('#orderAddress') == '虛構倉庫'
+    assert page.input_value('#sizeWidth') == '19.6'
+    for key in ['orderId', 'sheetCount', 'actualCost', 'totalPrice']:
+        assert not page.input_value('#'+key), key
+    page.fill('#orderNumber', 'COMPACT-002')
+    release(page)
+    page.locator('#pendingSaveBadge').wait_for(state='hidden')
+    assert page.input_value('#orderNumber') == 'COMPACT-002'
+    assert count_requests(page) == 1, dialogs
+    page.set_viewport_size({'width':390,'height':844})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert page.locator('#aiOrderRecognizer').is_visible()
+    ctx.close()
+    print('Desktop single screen, optional tools and selective carry across a slow save: OK', flush=True)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='sanqing-order-ui-') as data_dir:
         with socket.socket() as sock:
@@ -189,6 +239,7 @@ def main():
                         if os.environ.get('ORDER_SAVE_STRESS') == '1':
                             verify_rapid_entry(browser, base)
                             return
+                        verify_compact_entry(browser, base)
                         ctx, page, dialogs = new_page(browser, base)
                         gate(page)
                         for number in ['UI-QUEUE-1','UI-QUEUE-2']:

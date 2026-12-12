@@ -17,6 +17,7 @@ export function createOrderDraftVault(state) {
   let authPromise = Promise.resolve(false), renderSequence = 0;
   const slots = new Map();
   const panel = document.createElement('div');
+  panel.id = 'orderDraftTools';
   panel.className = 'order-field-wide';
   panel.setAttribute('aria-label', '工單草稿');
   const status = document.createElement('p');

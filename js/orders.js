@@ -86,13 +86,14 @@ function updateTaiInchPreview() {
 }
 
 function bindOrderEnterNavigation() {
-  const controls = ORDER_ENTRY_FIELD_IDS.map((id) => $(id)).filter(Boolean);
+  const controls = Array.from($('orderForm').querySelectorAll('fieldset input, fieldset select'))
+    .filter(control => control.id && !control.readOnly);
   controls.forEach((control, index) => {
     control.enterKeyHint = index === controls.length - 1 ? 'done' : 'next';
     control.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
-      const next = controls[index + 1] || $('saveOrderBtn');
+      const next = controls.slice(index + 1).find(el => !el.disabled && el.getClientRects().length) || $('saveOrderBtn');
       next?.focus();
     });
   });
@@ -772,6 +773,18 @@ export function bindOrderEvents(state, saveState, renderAll) {
 
   $('clearOrderBtn')?.addEventListener('click', () => { clearOrderForm(); updateTaiInchPreview(); updateOrderSmartHint(state); });
   bindOrderEnterNavigation();
+  const tools = document.querySelectorAll('.entry-head [aria-controls]');
+  function toggleTool(button, expanded) {
+    button.setAttribute('aria-expanded', String(expanded));
+    if (button.getAttribute('aria-controls') === 'carryOptions') $('carryOptions').hidden = !expanded;
+  }
+  for (const button of tools) button.addEventListener('click', () => {
+    toggleTool(button, button.getAttribute('aria-expanded') !== 'true');
+  });
+  window.addEventListener('app:auth-changed', () => {
+    for (const button of tools) toggleTool(button, false);
+    for (const input of document.querySelectorAll('#carryOptions input')) input.checked = input.defaultChecked;
+  });
 
   ['sizeLength', 'sizeWidth', 'sizeUnit', 'machineType'].forEach((id) => {
     $(id)?.addEventListener('input', () => { updateTaiInchPreview(); updateOrderSmartHint(state); });

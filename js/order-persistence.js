@@ -45,6 +45,7 @@ export function updateOrderSaveStatus(message = '') {
     saveButton.disabled = orderSaveInFlight || !!blocked;
     saveButton.textContent = orderSaveInFlight ? '儲存中…' : '儲存工單';
   }
+  if ($('saveNextOrder')) $('saveNextOrder').disabled = orderSaveInFlight || !!blocked;
   const verifyButton = $('orderVerifySaveBtn');
   verifyButton?.classList.toggle('hidden', !blocked);
   if (verifyButton) verifyButton.textContent = blocked === 'conflict' ? '比對最新工單' : '核對儲存結果';
@@ -134,6 +135,21 @@ export function bindOrderPersistence(state, {
     e.preventDefault();
     const form = $('orderForm');
     if (orderSaveInFlight || form.dataset.saveBlocked || state.orderScreen !== 'form') return;
+    const nextOrder = e.submitter?.id === 'saveNextOrder';
+    const carry = nextOrder ? [...document.querySelectorAll('#carryOptions input:checked')]
+      .flatMap(box => box.value.split(' ')).map(id => [id, $(id).value]) : [];
+    const finishEntry = () => {
+      if (!clearOrderForm()) return;
+      const again = nextOrder && state.orderScreen === 'form' && !$('ordersView').classList.contains('hidden');
+      state.orderScreen = again ? 'form' : 'list';
+      if (again) {
+        for (const [id, value] of carry) $(id).value = value;
+        refreshForm();
+        if (carry.some(([, value]) => value)) notifyOrderDraftChange();
+      }
+      renderAll();
+      if (again) $('orderNumber').focus();
+    };
     const id = $('orderId').value || crypto.randomUUID();
     const existing = state.orders.find((o) => o.id === id);
     const payload = {
@@ -224,9 +240,7 @@ export function bindOrderPersistence(state, {
       if (result.pending) {
         if (orderFormFingerprint() === fingerprint) {
           resetOrderFormProtection();
-          clearOrderForm();
-          state.orderScreen = 'list';
-          renderAll();
+          finishEntry();
         } else {
           form.dataset.saveBlocked = 'conflict';
           notifyOrderDraftChange();
@@ -239,9 +253,7 @@ export function bindOrderPersistence(state, {
       if (unchanged) unprotectedOrderForm = false;
       if (!payload.orderNumber && result.orderNumber && !$('orderNumber').value.trim()) $('orderNumber').value = result.orderNumber;
       if (unchanged && state.orderScreen === 'form') {
-        clearOrderForm();
-        state.orderScreen = 'list';
-        renderAll();
+        finishEntry();
       } else {
         notifyOrderDraftChange();
         updateOrderSaveStatus('工單已儲存；畫面上的後續修改尚未儲存。');
