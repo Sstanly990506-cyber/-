@@ -117,6 +117,9 @@
                 <legend>基本資料</legend>
                 <label>工單編號<input id="orderNumber" autocomplete="off" /></label>
                 <label>交貨日期<input id="orderDate" type="date" /><small id="photoDateWarning" role="status"></small></label>
+                <label class="order-field-wide order-edit-only">品名<input id="orderItemName" placeholder="產品／印件名稱" /></label>
+                <label>數量<input id="sheetCountText" type="text" maxlength="120" placeholder="例如：3箱×20張＋散裝5張" /></label>
+                <label>計算張數<input id="sheetCount" type="number" min="0" step="0.01" placeholder="張數" /></label>
                 <button id="keepReviewedDate" class="btn hidden" type="button"></button>
               </fieldset>
               <fieldset class="order-form-section">
@@ -154,14 +157,8 @@
 
               </fieldset>
               <fieldset class="order-form-section">
-                <legend>印件與數量</legend>
-                <label class="order-field-wide">品名<input id="orderItemName" placeholder="產品／印件名稱" /></label>
-                <label>數量說明<input id="sheetCountText" type="text" maxlength="120" placeholder="例如：3箱×20張＋散裝5張" /></label>
-                <label>計算張數<input id="sheetCount" type="number" min="0" step="0.01" placeholder="張數" /></label>
-              </fieldset>
-              <fieldset class="order-form-section">
                 <legend>尺寸</legend>
-                <label class="order-field-wide">尺寸寫法（可選）<input id="sizeNotation" type="text" maxlength="60" placeholder="例：25×35台吋、4K" /></label>
+                <label class="order-field-wide order-edit-only">尺寸寫法（可選）<input id="sizeNotation" type="text" maxlength="60" placeholder="例：25×35台吋、4K" /></label>
                 <label>天<input id="sizeLength" type="number" step="0.01" min="0" /></label>
                 <label>地<input id="sizeWidth" type="number" step="0.01" min="0" /></label>
                 <label>單位
@@ -225,7 +222,7 @@
               </div>
               <p id="priceRuleFormulaNote" class="sub">會使用新增工單目前的計算張數進行試算。</p>
             </article>
-            <form id="priceRuleForm" class="form-grid compact">
+            <form id="priceRuleForm" class="form-grid">
               <input id="priceRuleId" type="hidden" />
               <label>客人（上游印刷廠）<input id="priceRuleCustomer" list="billingCustomerOptions" required /></label>
               <div id="priceRuleCustomerMatches" class="customer-match-list span-2"></div>

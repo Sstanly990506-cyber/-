@@ -14,3 +14,12 @@ export async function readCustomerDirectory(state, query = '', { limit } = {}) {
     if (limit || ('nextCursor' in data ? !cursor : page >= (data.pages || 1))) return [...customers.values()];
   }
 }
+
+export function readCompanySuggestions(state, query, role, cursor, signal) {
+  const params = new URLSearchParams({ pageSize: 40, q: query, customerRole: role });
+  if (cursor) {
+    params.set('afterTick', cursor[0]);
+    params.set('afterId', cursor[1]);
+  }
+  return readApiJson(`/api/data/customers?${params}`, state.authToken, { signal });
+}

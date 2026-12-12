@@ -613,6 +613,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_stale_update_returns_server_tick(self):
         payload = {key: [] for key in ('glossOptions', 'customers', 'orders', 'audits', 'receivables', 'payables')}
+        payload['syncTick'] = 10
         with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={}), patch('api.service.merge_state_for_account', return_value=payload), patch('api.service.write_state', return_value=(False, 42)):
             with self.assertRaises(ApiError) as caught:
                 update_state_payload('token', payload)

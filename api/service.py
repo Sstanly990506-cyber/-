@@ -166,6 +166,8 @@ def update_state_payload(token,payload):
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     for key in REQUIRED_STATE_KEYS:
         if key not in payload:raise ApiError(f'missing key: {key}',400)
+    if type(payload.get('syncTick')) is not int or payload['syncTick'] < 0:
+        raise ApiError('缺少有效資料版本，請重新整理後再試。', 400)
     current=read_state();merged=merge_state_for_account(current,dict(payload),account);ok,tick=write_state(merged)
     if not ok:raise ApiError('stale syncTick',409,serverSyncTick=tick)
     return {'ok':True,'syncTick':tick}
@@ -175,10 +177,12 @@ def _cursor_options(after_tick, after_id):
     return {'after': (after_tick, after_id)} if after_tick else {}
 
 
-def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort='',after_tick='',after_id=''):
+def list_entity_payload(token,entity,page=1,page_size=100,query='',order_status='',inventory_sort='',after_tick='',after_id='',customer_role=''):
     account=require_entity_read_access(token,entity)
     try:
         filters = {'order_status': order_status} if order_status else {}
+        if entity == 'customers' and customer_role:
+            filters['customer_role'] = customer_role
         if entity == 'inventory' and inventory_sort:
             filters['inventory_sort'] = inventory_sort
         if after_tick or after_id:
@@ -251,8 +255,10 @@ def upsert_entity_payload(token,entity,record_id,payload):
     return save_entity_record(account,entity,record_id,payload,require_version=True)
 
 def save_entity_record(account,entity,record_id,payload,require_version=False):
-    previous = get_record(entity, record_id)
     expected = payload.get('_expectedVersion', payload.get('_updatedAt'))
+    # New orders already require an atomic version-zero check inside write_record_batch.
+    creating_order = entity == 'orders' and require_version and expected == 0
+    previous = None if creating_order else get_record(entity, record_id)
     if require_version and previous and expected is None:
         raise ApiError('畫面版本已過期；請先保留修改，再重新登入取得最新資料。',409,conflict=True)
     if expected is not None:

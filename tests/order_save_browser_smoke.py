@@ -72,7 +72,9 @@ def new_order(page, number):
     page.locator('#ordersView [data-order-screen="form"]').first.click()
     page.locator('#ordersFormScreen:not(.hidden)').wait_for()
     page.locator('#orderNumber').fill(number)
-    page.locator('#orderItemName').fill('測試品名')
+    assert not page.locator('#orderItemName').is_visible()
+    assert not page.locator('#sizeNotation').is_visible()
+    assert page.locator('fieldset').filter(has_text='基本資料').locator('#sheetCount').is_visible()
     page.locator('#sheetCount').fill('120')
 
 
@@ -151,11 +153,11 @@ def main():
                         page.wait_for_timeout(200)
                         assert count_requests(page) == 1, 'second submit sent a duplicate write'
                         # An edit made after submission must survive the first response.
-                        page.locator('#orderItemName').fill('尚未送出的新內容')
+                        page.locator('#orderAddress').fill('尚未送出的新內容')
                         release(page)
                         wait_idle(page)
                         assert form_visible(page), 'confirmation erased newer edits'
-                        assert page.locator('#orderItemName').input_value() == '尚未送出的新內容'
+                        assert page.locator('#orderAddress').input_value() == '尚未送出的新內容'
                         print('pending, duplicate submit and edits during save: OK', flush=True)
                         ctx.close()
 
@@ -252,7 +254,7 @@ def main():
                         # using the same browser profile. No order write is performed.
                         ctx, page, dialogs = new_page(browser, base)
                         new_order(page, 'PRIVATE-DRAFT-005')
-                        page.locator('#orderItemName').fill('帳號私有草稿內容')
+                        page.locator('#orderAddress').fill('帳號私有草稿內容')
                         page.wait_for_function("() => [...document.querySelectorAll('[aria-label=\"選擇工單草稿\"] option')].some(o => o.textContent.includes('PRIVATE-DRAFT-005'))", timeout=15000)
                         stored = page.evaluate("Object.entries(localStorage).filter(([k]) => k.startsWith('sanqing-order-draft-v1:')).map(([,v]) => v).join(' ')")
                         assert stored and 'PRIVATE-DRAFT-005' not in stored and '帳號私有草稿內容' not in stored
@@ -276,7 +278,7 @@ def main():
                         page.wait_for_function("() => [...document.querySelectorAll('[aria-label=\"選擇工單草稿\"] option')].some(o => o.textContent.includes('PRIVATE-DRAFT-005'))", timeout=15000)
                         select.select_option(label=next(o.inner_text() for o in select.locator('option').all() if 'PRIVATE-DRAFT-005' in o.inner_text()))
                         page.get_by_role('button', name='恢復草稿').click()
-                        page.wait_for_function("() => document.querySelector('#orderItemName').value === '帳號私有草稿內容'")
+                        page.wait_for_function("() => document.querySelector('#orderAddress').value === '帳號私有草稿內容'")
                         assert page.locator('#orderNumber').input_value() == 'PRIVATE-DRAFT-005'
                         page.locator('#ordersView [data-back]').click()
                         page.locator('#logoutBtn').click()
@@ -289,7 +291,7 @@ def main():
                         page.locator('#ordersView [data-order-screen="form"]').first.click()
                         page.wait_for_function("() => document.querySelector('[aria-label=\"工單草稿\"] [role=status]').textContent.includes('加密保存在')", timeout=15000)
                         assert 'PRIVATE-DRAFT-005' not in select.inner_text()
-                        assert page.locator('#orderItemName').input_value() != '帳號私有草稿內容'
+                        assert page.locator('#orderAddress').input_value() != '帳號私有草稿內容'
                         print('encrypted draft survives reload and stays isolated across accounts: OK', flush=True)
                         ctx.close()
                     finally:

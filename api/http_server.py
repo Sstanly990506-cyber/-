@@ -73,7 +73,8 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             self.send_service_response(list_entity_payload, token, entity, q.get('page', ['1'])[0],
                                        q.get('pageSize', ['100'])[0], q.get('q', [''])[0],
                                        q.get('status', [''])[0], q.get('sort', [''])[0],
-                                       q.get('afterTick', [''])[0], q.get('afterId', [''])[0])
+                                       q.get('afterTick', [''])[0], q.get('afterId', [''])[0],
+                                       q.get('customerRole', [''])[0])
         elif path=='/':self.serve_file('index.html')
         else:
             rel=unquote(path.lstrip('/'))
