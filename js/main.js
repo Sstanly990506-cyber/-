@@ -19,6 +19,7 @@ import {
   appendSystemEvent,
 } from './store.js?v=20261203-code-improvements-4';
 import { renderCustomers, renderCustomerOptions, bindCustomerEvents } from './customers.js?v=20261128-operations-1';
+import { startSaveQueue } from './save-queue.js';
 import { withLoginDraftKey } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrders, renderOrderScreen, clearOrderForm, bindOrderEvents, openOrderForEdit, prepareOrderLogout, resetOrderFormForAccountChange, cancelOrderRecognition } from './orders.js?v=20261203-code-improvements-4';
 import { unlockFinanceSession } from './store.js?v=20261203-code-improvements-4';
@@ -56,7 +57,7 @@ const lazyViews = {
     const controls = [...$('financeView').querySelectorAll('button[data-finance-screen]')];
     for (const button of controls) button.disabled = true;
     const finance = await import('./finance.js?v=20261203-code-improvements-4');
-    finance.bindFinanceEvents(state, renderAll);
+    finance.bindFinanceEvents(state);
     for (const button of controls) button.disabled = false;
     return finance.renderFinance;
   },
@@ -239,6 +240,8 @@ function enterAuthenticatedSession(account, token, bootstrap) {
   const key = bootstrap?.orderDraftKey;
   if (bootstrap) delete bootstrap.orderDraftKey;
   withLoginDraftKey(key, () => setAuthToken(token, account.id));
+  startSaveQueue(state, bootstrap?.saveQueue, renderAll, pullServerState);
+  if (bootstrap) delete bootstrap.saveQueue;
   if (bootstrap) hydrateBootstrap(bootstrap, '登入預載', false);
   const prefix = state.settings?.welcomePrefix || '你好';
   $('welcomeText').textContent = `${prefix}，${state.user}（${state.userRole}）`;
@@ -516,8 +519,10 @@ function renderAll(changedKeys = null) {
       break;
     case 'ordersView':
       if (isModuleEnabled('ordersView')) {
+        // A background confirmation must not rebuild the next order's form.
+        if (changedKeys?.size === 1 && changedKeys.has('orders') && state.orderScreen !== 'list') break;
         renderOrders(state, renderCustomerOptions);
-        renderOrderScreen(state);
+        if (!changedKeys || state.orderScreen !== 'list') renderOrderScreen(state);
       }
       break;
     case 'auditView':

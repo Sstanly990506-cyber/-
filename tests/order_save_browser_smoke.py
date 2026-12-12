@@ -31,6 +31,11 @@ GATE = r'''() => {
     if (path.includes('/api/data/orders/') && String(options.method || 'GET').toUpperCase() === 'PUT') {
       const gate = window.__saveGate;
       gate.requests.push({url: path, body: JSON.parse(options.body)});
+      if (gate.editOnSend) {
+        const address = document.querySelector('#orderAddress');
+        address.value = gate.editOnSend;
+        address.dispatchEvent(new Event('input',{bubbles:true}));
+      }
       while (gate.blocked) await new Promise(resolve => setTimeout(resolve, 20));
       if (gate.mode === 'conflict') return new Response(JSON.stringify({ok:false,error:'資料已更新',conflict:true}), {status:409,headers:{'Content-Type':'application/json'}});
       const result = await original(url, options);
@@ -130,6 +135,41 @@ def wait_idle(page):
     page.wait_for_function("() => !document.querySelector('#saveOrderBtn').disabled", timeout=15000)
 
 
+def verify_rapid_entry(browser, base):
+    import statistics
+    ctx, page, dialogs = new_page(browser, base)
+    page.evaluate("""() => {
+        document.addEventListener('submit', e => {
+            if (e.target.id === 'orderForm') window.start = performance.now();
+        }, true);
+        const real = window.fetch;
+        window.fetch = async (url, opts) => {
+            if (opts?.method === 'PUT' && String(url).includes('/api/data/orders/'))
+                await new Promise(r => setTimeout(r, 650));
+            return real(url, opts);
+        };
+    }""")
+    samples = []
+    for i in range(50):
+        new_order(page, f'TEST-STRESS-{i:03}')
+        page.evaluate("()=>{for(let i=0;i<10;i++)document.querySelector('#saveOrderBtn').click()}")
+        page.locator('#ordersListScreen:visible').wait_for(timeout=5000)
+        samples.append(page.evaluate('performance.now()-start'))
+    page.locator('#pendingSaveBadge').wait_for(state='hidden', timeout=15000)
+    assert count_requests(page) == 50, dialogs
+    assert page.evaluate('new Set(__saveGate.requests.map(r=>r.body.orderNumber)).size===50')
+    page.reload()
+    page.wait_for_function('window.__appBootstrapped')
+    page.fill('#username', 'admin')
+    page.fill('#password', PASSWORD)
+    page.locator('#loginForm button[type=submit]').click()
+    page.locator('[data-target=ordersView]').click()
+    page.wait_for_function("document.querySelector('#ordersListScreen').innerText.split('TEST-STRESS-').length===51")
+    print(f'50 confirmed after reload, release ms median={statistics.median(samples):.1f} '
+          f'p95={sorted(samples)[47]:.1f} max={max(samples):.1f}', flush=True)
+    ctx.close()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='sanqing-order-ui-') as data_dir:
         with socket.socket() as sock:
@@ -146,8 +186,79 @@ def main():
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True, executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                     try:
+                        if os.environ.get('ORDER_SAVE_STRESS') == '1':
+                            verify_rapid_entry(browser, base)
+                            return
+                        ctx, page, dialogs = new_page(browser, base)
+                        gate(page)
+                        for number in ['UI-QUEUE-1','UI-QUEUE-2']:
+                            new_order(page, number)
+                            page.locator('#saveOrderBtn').click()
+                            page.locator('#ordersListScreen:visible').wait_for(timeout=5000)
+                            page.locator('tr[data-pending-order]').filter(has_text=number).wait_for()
+                        assert count_requests(page) == 2
+                        assert page.locator('tr[data-pending-order] [data-quick-status]').count() == 0
+                        new_order(page, 'UI-NEXT')
+                        release(page)
+                        page.locator('#pendingSaveBadge').wait_for(state='hidden')
+                        assert page.locator('#orderNumber').input_value() == 'UI-NEXT'
+                        assert form_visible(page)
+                        print('two durable pending saves, next form preserved: OK', flush=True)
+                        ctx.close()
+
+                        ctx, page, dialogs = new_page(browser, base)
+                        gate(page)
+                        new_order(page, 'UI-RECOVER')
+                        page.locator('#saveOrderBtn').click()
+                        page.locator('tr[data-pending-order]').wait_for()
+                        page.reload(wait_until='domcontentloaded')
+                        page.wait_for_function('window.__appBootstrapped')
+                        page.fill('#username','admin')
+                        page.fill('#password', PASSWORD)
+                        page.click('#loginForm button[type=submit]')
+                        page.click('[data-target="ordersView"]')
+                        page.locator('tr[data-edit]').filter(has_text='UI-RECOVER').wait_for(timeout=15000)
+                        assert count_requests(page) == 1
+                        print('reload before commit verifies and replays original once: OK', flush=True)
+                        ctx.close()
+                        ctx, page, dialogs = new_page(browser, base)
+                        new_order(page, 'UI-OFFLINE')
+                        ctx.set_offline(True)
+                        page.wait_for_function('!navigator.onLine')
+                        page.locator('#saveOrderBtn').click()
+                        page.locator('tr[data-pending-order]').filter(has_text='離線待補送').wait_for(timeout=5000)
+                        assert count_requests(page) == 0
+                        ctx.set_offline(False)
+                        page.locator('tr[data-edit]').filter(has_text='UI-OFFLINE').wait_for(timeout=12000)
+                        assert count_requests(page) == 1
+                        print('offline entry resumes once after reconnection: OK', flush=True)
+                        ctx.close()
+
+                        ctx, page, dialogs = new_page(browser, base)
+                        gate(page, mode='conflict')
+                        new_order(page, 'UI-BACKGROUND-CONFLICT')
+                        page.locator('#saveOrderBtn').click()
+                        page.locator('tr[data-pending-order]').wait_for()
+                        release(page)
+                        page.locator('tr[data-pending-order]').filter(has_text='資料衝突').wait_for(timeout=5000)
+                        page.locator('#pendingSaveBadge').click()
+                        page.locator('.save-tray summary').click()
+                        assert 'UI-BACKGROUND-CONFLICT' in page.locator('.save-tray pre').inner_text()
+                        assert count_requests(page) == 1
+                        page.reload(wait_until='domcontentloaded')
+                        page.wait_for_function('window.__appBootstrapped')
+                        page.fill('#username', 'admin')
+                        page.fill('#password', PASSWORD)
+                        page.click('#loginForm button[type=submit]')
+                        page.click('[data-target="ordersView"]')
+                        page.locator('tr[data-pending-order]').filter(has_text='請手動核對').wait_for(timeout=5000)
+                        assert count_requests(page) == 0
+                        print('background conflict survives reload without blind replay: OK', flush=True)
+                        ctx.close()
+
                         # A request in flight remains visible, indicates progress, and rejects a second submit.
                         ctx, page, dialogs = new_page(browser, base)
+                        page.evaluate("window.__saveGate.editOnSend = '尚未送出的新內容'")
                         new_order(page, 'UI-WAIT-001')
                         gate(page)
                         page.locator('#saveOrderBtn').click()
@@ -159,7 +270,7 @@ def main():
                         page.wait_for_timeout(200)
                         assert count_requests(page) == 1, 'second submit sent a duplicate write'
                         # An edit made after submission must survive the first response.
-                        page.locator('#orderAddress').fill('尚未送出的新內容')
+                        assert page.locator('#orderAddress').input_value() == '尚未送出的新內容'
                         release(page)
                         wait_idle(page)
                         assert form_visible(page), 'confirmation erased newer edits'
@@ -175,7 +286,7 @@ def main():
                         page.locator('#ordersListScreen:not(.hidden)').wait_for(timeout=15000)
                         open_saved_order(page, 'UI-CONFLICT-002')
                         page.locator('#orderItemName').fill('本機編輯保留')
-                        gate(page, mode='conflict')
+                        gate(page, mode='conflict', blocked=False)
                         page.locator('#saveOrderBtn').click()
                         wait_requests(page)
                         captured = page.evaluate('window.__saveGate.requests[0].body')
@@ -209,7 +320,7 @@ def main():
                         # Model the critical case: server saved successfully, but the response vanished.
                         ctx, page, dialogs = new_page(browser, base)
                         new_order(page, 'UI-LOST-003')
-                        gate(page, mode='lost')
+                        gate(page, mode='lost', blocked=False)
                         page.locator('#saveOrderBtn').click()
                         wait_requests(page)
                         captured = page.evaluate('window.__saveGate.requests[0]')
@@ -299,6 +410,24 @@ def main():
                         assert 'PRIVATE-DRAFT-005' not in select.inner_text()
                         assert page.locator('#orderAddress').input_value() != '帳號私有草稿內容'
                         print('encrypted draft survives reload and stays isolated across accounts: OK', flush=True)
+                        ctx.close()
+
+                        ctx, page, dialogs = new_page(browser, base)
+                        gate(page)
+                        new_order(page, 'PRIVATE-QUEUE')
+                        page.locator('#saveOrderBtn').click()
+                        page.locator('tr[data-pending-order]').wait_for()
+                        page.reload(wait_until='domcontentloaded')
+                        page.wait_for_function('window.__appBootstrapped')
+                        page.fill('#username', 'draft-other')
+                        page.fill('#password', 'other-fixture-pass-123')
+                        page.click('#loginForm button[type=submit]')
+                        page.click('[data-target="ordersView"]')
+                        page.locator('tr[data-edit]').first.wait_for()
+                        assert page.locator('#pendingSaveBadge').is_hidden()
+                        assert 'PRIVATE-QUEUE' not in page.locator('#ordersTbody').inner_text()
+                        assert count_requests(page) == 0
+                        print('different account cannot display or submit a pending save: OK', flush=True)
                         ctx.close()
                     finally:
                         browser.close()

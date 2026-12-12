@@ -679,7 +679,7 @@ export function renderFinance(state) {
   renderFinanceQuickActions(concernData);
 }
 
-export function bindFinanceEvents(state, renderAll) {
+export function bindFinanceEvents(state) {
   const saveFinanceForm = createBusyAction();
   let formOwner = state.accountId;
   let invoiceRecords;
@@ -731,7 +731,7 @@ export function bindFinanceEvents(state, renderAll) {
   };
   invoiceButton?.addEventListener('click', () => readInvoiceOrders(invoiceButton));
   invoiceMore?.addEventListener('click', () => readInvoiceOrders(invoiceMore, true));
-  let entryLookup;
+  let entryLookup, previewRead;
   let shownReceipt;
   let shownNumber = '';
   let changedServerFields = {};
@@ -815,7 +815,6 @@ export function bindFinanceEvents(state, renderAll) {
         if (!await saveRecordConfirmed(entity, item, version)) return;
         form.reset();
         onSaved?.();
-        renderAll();
       } catch (error) {
         if (state.authToken === token) alert(error.message);
       }
@@ -838,10 +837,13 @@ export function bindFinanceEvents(state, renderAll) {
     const token = state.authToken;
     const number = $('recvOrderNumber').value.trim();
     clearTimeout(suggestionTimer);
-    entryLookup?.abort();
+    const pending = previewRead?.number === number && previewRead.token === token && !previewRead.controller.signal.aborted
+      ? previewRead : null;
+    if (pending) pending.claimed = true;
+    else entryLookup?.abort();
     return saveFinanceForm({ button, controls: [...form.elements], task: async () => {
       try {
-        const { order, receivable, suggestions, ambiguousReceivable } = await readEntry(number, token);
+        const { order, receivable, suggestions, ambiguousReceivable } = await (pending?.promise ?? readEntry(number, token));
         if (token !== state.authToken || Date.now() >= state.financeUntil) return;
         if ((!order && suggestions.length) || ambiguousReceivable) {
           alert('請確認工單編號和應收紀錄唯一，再儲存應收資料。');
@@ -868,19 +870,22 @@ ${differences}
         if (!await saveRecordConfirmed('receivables', record, receivable?._updatedAt || 0)) return;
         form.reset();
         resetEntry();
-        renderAll();
       } catch (error) {
         if (state.authToken === token) alert(error.message);
       }
     } });
   });
 
+  // Keep the identity of an unconfirmed payment. A lost response must
+  // not turn the next click into a second payable.
+  let payableDraftId;
+  $('payableForm')?.addEventListener('reset', () => { payableDraftId = null; });
   $('payableForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     if (form.querySelector('button[type=submit]').disabled) return;
     const item = {
-      id: crypto.randomUUID(), date: $('payDate').value,
+      id: payableDraftId ??= crypto.randomUUID(), date: $('payDate').value,
       vendor: $('payVendor').value.trim(), item: $('payItem').value.trim(),
       amount: Number($('payAmount').value), paid: Number($('payPaid').value),
     };
@@ -1116,11 +1121,15 @@ ${differences}
     const current = () => !controller.signal.aborted && token === state.authToken
       && Date.now() < state.financeUntil && state.financeScreen === 'entry';
     suggestionTimer = setTimeout(async () => {
+      const read = {number, token, controller, promise:readEntry(number, token, controller.signal)};
+      previewRead = read;
       try {
-        const result = await readEntry(number, token, controller.signal);
-        if (current()) showEntry(result);
+        const result = await read.promise;
+        if (current() && !read.claimed) showEntry(result);
       } catch (error) {
-        if (current()) $('financeSmartHint').textContent = error.message;
+        if (current() && !read.claimed) $('financeSmartHint').textContent = error.message;
+      } finally {
+        if (previewRead === read) previewRead = null;
       }
     }, 180);
   };

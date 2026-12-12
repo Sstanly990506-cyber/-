@@ -223,11 +223,14 @@ function renderLineDestinationSettings(state, destinations, customers) {
       button.disabled = true;
       button.textContent = '處理中…';
       try {
-        await writeApiJson('/api/line/destinations/configure', token, {
+        const result = await writeApiJson('/api/line/destinations/configure', token, {
           id: row?.dataset.lineDestination || '', accessMode, customerId,
           expectedVersion: Number(row.dataset.lineVersion),
         });
-        if (state.authToken === token) await refreshLineStatus(state, true);
+        if (state.authToken === token) {
+          if (result.destination?.version) row.dataset.lineVersion = String(result.destination.version);
+          else await refreshLineStatus(state, true);
+        }
       } catch (error) {
         if (state.authToken !== token) return;
         if (error.httpStatus === 409) await refreshLineStatus(state, true);
@@ -330,7 +333,11 @@ export function bindNotificationEvents(state) {
     const token = state.authToken;
     try {
       await writeApiJson('/api/line/tasks/resolve', token, { id: task.id, expectedVersion: task._updatedAt || 0 });
-      if (token === state.authToken) await refreshLineTasks(state);
+      if (token === state.authToken) {
+        lineTasks = lineTasks.filter(item => item !== task);
+        renderLineTasks();
+        void refreshLineTasks(state);
+      }
     } catch (error) {
       if (token === state.authToken) {
         const message = error.httpStatus === 409 ? '提醒已更新，請確認最新內容後再處理。' : error.message;
@@ -347,8 +354,15 @@ export function bindNotificationEvents(state) {
   $('markNoticeReadBtn')?.addEventListener('click', e => markRead({ button: e.currentTarget, task: async () => {
     const token = state.authToken;
     try {
-      await writeApiJson('/api/logs/events/read', token, noticeFilters());
-      if (token === state.authToken) await noticePages.load(state, true);
+      const unread = [...($('notificationsList')?.querySelectorAll?.('.notice-unread') || [])];
+      for (const el of unread) el.classList.replace('notice-unread', 'notice-read');
+      try {
+        await writeApiJson('/api/logs/events/read', token, noticeFilters());
+      } catch (error) {
+        for (const el of unread) el.classList.replace('notice-read', 'notice-unread');
+        throw error;
+      }
+      if (token === state.authToken) void noticePages.load(state, true);
     } catch (error) {
       if (token === state.authToken) alert('標記通知失敗：' + error.message);
     }

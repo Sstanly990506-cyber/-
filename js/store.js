@@ -240,7 +240,13 @@ function renderAllPagers(changedKeys = null) {
 }
 
 function refresh(changedKeys = null) {
+  const clock = globalThis.performance;
+  const start = clock?.now();
   onRefresh(changedKeys);
+  if (clock?.measure && clock.clearMeasures) {
+    clock.clearMeasures('sanqing:render');
+    clock.measure('sanqing:render', { start, end:clock.now() });
+  }
   queueMicrotask(() => renderAllPagers(changedKeys));
 }
 
@@ -795,13 +801,14 @@ export async function saveRecordConfirmed(key, record, expectedVersion) {
   const latest = state[key][index];
   if (!latest || Number(latest._updatedAt || 0) <= result.updatedAt) {
     const saved = { ...record, _updatedAt: result.updatedAt };
+    delete saved._operationId;
     if (index < 0) state[key].unshift(saved);
     else state[key][index] = saved;
     snapshots[key] ||= new Map();
     snapshots[key].set(record.id, JSON.stringify(saved));
   }
   if (key === 'customers') state.customerRevision++;
-  refresh();
+  if (!record._operationId) refresh(new Set([key]));
   if (dashboardEntities.has(ENTITY_MAP[key])) refreshDashboardInBackground();
   return true;
 }
@@ -859,9 +866,9 @@ function updateOrderSnapshot(row) {
   else state.orders.unshift(merged);
 }
 
-function recordOrderConfirmation(row) {
+function recordOrderConfirmation(row, queued = false) {
   updateOrderSnapshot(row);
-  refresh();
+  if (!queued) refresh(new Set(['orders']));
   setIdleSyncUi('工單已確認');
   refreshDashboardInBackground();
 }
@@ -910,6 +917,7 @@ export function saveOrderConfirmed(payload, expectedVersion) {
       const error = new Error('登入已變更，請核對剛才的工單。'); error.uncertain = true; throw error;
     }
     const saved = { ...(baseline || {}), ...sent, id: order.id, _updatedAt: result.updatedAt };
+    delete saved._operationId;
     if (Object.prototype.hasOwnProperty.call(result, 'createdAt')) saved.createdAt = result.createdAt;
     if (Object.prototype.hasOwnProperty.call(result, 'completedAt')) saved.completedAt = result.completedAt;
     for (const [field, value] of Object.entries(result.customerRelations || {})) {
@@ -917,7 +925,7 @@ export function saveOrderConfirmed(payload, expectedVersion) {
       else delete saved[field];
     }
     if (result.orderNumber) saved.orderNumber = result.orderNumber;
-    recordOrderConfirmation(saved);
+    recordOrderConfirmation(saved, !!sent._operationId);
     return { ...result, order: saved };
   })();
   return operation.finally(() => orderSavesInFlight.delete(saveKey));
@@ -1017,10 +1025,17 @@ export function saveOrderSortOrder(ids, expectedVersions) {
   return operation;
 }
 
+let queuedMove;
 export function moveOrder(id, targetId, after = false) {
   const version = sessionVersion;
+  // Only collapse consecutive unsent moves for the same row. Moves of
+  // other rows can depend on the previous relative position.
+  if (queuedMove?.id === id && queuedMove.version === version) queuedMove.superseded = true;
+  const intent = queuedMove = {id, version};
   const operation = saveQueue.then(async () => {
     if (version !== sessionVersion) throw new Error('登入已變更，移動未儲存。');
+    if (intent.superseded) return;
+    if (intent === queuedMove) queuedMove = null;
     setUi('移動儲存中', '同步位置', false);
     let result;
     try {
@@ -1058,7 +1073,7 @@ export function moveOrder(id, targetId, after = false) {
         snapshots.orders.set(row.id,JSON.stringify(baseline));
       }
     }
-    refresh();
+    refresh(new Set(['orders']));
     setIdleSyncUi('位置已同步');
   });
   saveQueue = operation.catch(error => {

@@ -143,7 +143,7 @@ export function createOrderDraftVault(state) {
   async function flush(rev = revision()) {
     const slot = rev && slots.get(rev.id);
     if (!slot || slot.rev !== rev.rev) return false;
-    return persist(slot, rev.rev);
+    return slot.promise;
   }
   async function whenSettled(rev = revision()) {
     const slot = rev && slots.get(rev.id);

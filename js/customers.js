@@ -105,7 +105,9 @@ export function renderCustomers(state) {
   body.replaceChildren();
   const keyword = ($('customerSearch')?.value || '').trim().toLowerCase();
 
-  state.customers
+  const pending = state.outbox?.list('customers') || [];
+  const byId = new Map(pending.map(job => [job.row.id, job]));
+  [...pending.map(job => job.row), ...state.customers.filter(c => !byId.has(c.id))]
     .filter((c) => {
       if (!keyword) return true;
       return [c.name, c.taxId || '', c.phone || '', c.address || ''].join(' ').toLowerCase().includes(keyword);
@@ -137,7 +139,12 @@ export function renderCustomers(state) {
       toggle.type = 'button';
       toggle.dataset.toggleCustomer = c.id;
       toggle.textContent = c.active === false ? '啟用' : '停用';
-      actions.append(edit, toggle);
+      if (byId.has(c.id)) {
+        edit.textContent = byId.get(c.id).status;
+        delete edit.dataset.editCustomer;
+        edit.onclick = () => state.outbox.open();
+        actions.append(edit);
+      } else actions.append(edit, toggle);
       tr.append(actions);
       body.append(tr);
     });
@@ -187,9 +194,13 @@ export function bindCustomerEvents(state, saveCustomer, renderAll) {
     const status = $('customerSaveStatus');
     status.textContent = '正在儲存客戶資料…';
     try {
-      if (await saveCustomer('customers', record, expected) && state.accountId === owner) {
-        status.textContent = '客戶資料已儲存。';
+      const send = row => saveCustomer('customers', row, expected);
+      const result = state.outbox && onSuccess === clearForm
+        ? await state.outbox.submit('customers', record, expected, send) : await send(record);
+      if (result && state.accountId === owner) {
+        status.textContent = result.pending ? '已加密暫存，請查看儲存狀態。' : '客戶資料已儲存。';
         onSuccess?.();
+        if (result.pending) renderCustomers(state);
       }
     } catch (error) {
       if (state.accountId === owner) status.textContent = `客戶資料未確認儲存，請先核對列表。輸入內容已保留。${error.message}`;

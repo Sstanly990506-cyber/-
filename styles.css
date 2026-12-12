@@ -1339,3 +1339,11 @@ menu { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 0
 }
 
 .orders-table .order-preview-row.is-dragging { opacity: .65; outline: 2px solid #f59e0b; cursor: grabbing; user-select: none; animation: none; }
+
+#pendingSaveBadge { position:fixed; bottom:calc(16px + env(safe-area-inset-bottom)); right:16px; z-index:1100; background:#55376f; color:white; padding:12px 18px; border-radius:24px; }
+#pendingSaveBadge[hidden] { display:none; }
+.save-tray { max-width:min(90vw,540px); max-height:75vh; border:1px solid #988aa8; border-radius:16px; color:CanvasText; background:Canvas; }
+.save-tray::backdrop { background:#21193266; }
+.save-tray section { border-top:1px solid #968a9b66; margin-top:12px; padding-block:8px; }
+.save-tray pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; }
+.save-tray button { margin:6px 6px 0 0; }

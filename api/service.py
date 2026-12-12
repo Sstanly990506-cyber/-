@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
 from api import backup_service, finance_service, storage
 from api.errors import ApiError
-from api._common import unexpected_error_response
+from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
 from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
 from api.operations_summary import summarize_operations
@@ -147,6 +147,11 @@ def build_bootstrap_payload(account,include_pages=True,source_state=None):
     source=filter_state_for_account(read_state() if source_state is None else source_state,account);payload={key:([] if isinstance(value,list) else value) for key,value in DEFAULT_APP_STATE.items()};payload['glossOptions']=source.get('glossOptions') or DEFAULT_APP_STATE['glossOptions'];payload['settings']=source.get('settings');payload['settingsVersion']=settings_version(source.get('settings'));payload['syncTick']=source.get('syncTick') or 0;payload['scalableDataApi']=True
     if account.get('role') == 'admin':
         payload['settingsFieldVersions'] = settings_field_versions(payload['settings'])
+    if not include_pages and account.get('id') and storage.SESSION_SECRET_SOURCE != 'runtime-random':
+        from api.order_draft_key import save_queue_key
+        allowed = [entity for entity in ('orders', 'customers', 'inventory') if account_can_view(account, ENTITY_VIEW[entity])]
+        if allowed:
+            payload['saveQueue'] = dict(save_queue_key(account), entities=allowed)
     if not include_pages and account_can_view(account, ENTITY_VIEW['orders']) and account.get('id') and storage.SESSION_SECRET_SOURCE != 'runtime-random':
         # Only the private sign-in / remember response. Never store in app state.
         from api.order_draft_key import account_order_key
@@ -255,12 +260,31 @@ def get_order_payload(token,record_id):
     if not row:raise ApiError('order not found',404)
     return {'ok':True,'item':visible_record(account,'orders',row)}
 
+def check_save_payload(token, entity, record_id):
+    if entity not in ('orders', 'customers', 'inventory') or not record_id:
+        raise ApiError('查詢項目不正確', 400)
+    account = require_entity_access(token, entity)
+    row = get_record(entity, record_id)
+    return {'ok': True, 'item': visible_record(account, entity, row) if row else None}
+
+
 def upsert_entity_payload(token,entity,record_id,payload):
+    started = time.perf_counter()
     account=require_entity_access(token,entity)
+    record_stage('save_auth', started)
     if not isinstance(payload,dict):raise ApiError('invalid record',400)
+    if entity in ('orders', 'customers', 'inventory'):
+        payload = dict(payload)
+        operation = payload.pop('_operationId', None)
+        payload.pop('_saveOperation', None)
+        if operation is not None:
+            if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', str(operation)) or type(payload.get('_expectedVersion')) is not int:
+                raise ApiError('儲存識別碼或版本無效', 400)
+            payload['_saveOperation'] = operation
     return save_entity_record(account,entity,record_id,payload,require_version=True)
 
 def save_entity_record(account,entity,record_id,payload,require_version=False):
+    started = time.perf_counter()
     expected = payload.get('_expectedVersion', payload.get('_updatedAt'))
     # New orders already require an atomic version-zero check inside write_record_batch.
     creating_order = entity == 'orders' and require_version and expected == 0
@@ -313,15 +337,21 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                     payload.pop('customerId', None)
                 if payload.get('source') == 'auto-order':
                     payload['financeReviewed'] = True
+            record_stage('save_prepare', started)
+            write_started = time.perf_counter()
             result=write_record_batch([(entity,record_id,payload)],expected_versions=guards,
                 **({'unique_inventory':True} if entity == 'inventory' else {'unique_receivable_links':True} if entity == 'receivables' else {}))
+            record_stage('save_transaction', write_started)
             return {**result,'id':record_id}
         writes, linked_deletes, guards = prepare_order_write(account, record_id, payload, previous)
         options = {}
         if not previous and not payload.get('orderNumber'):
             day = datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d')
             options['auto_order_prefix'] = f'WO-{day}-'
+        record_stage('save_prepare', started)
+        write_started = time.perf_counter()
         result=write_record_batch(writes,linked_deletes,expected_versions=guards,unique_orders=True,unique_receivable_links=True,**options)
+        record_stage('save_transaction', write_started)
         timestamps = {key: payload[key] for key in ('createdAt', 'completedAt') if key in payload}
         relations = {key: payload.get(key) for key in ('billingCustomerId', 'upstreamCustomerId', 'downstreamCustomerId')}
         return {**result, 'id': record_id, **timestamps, 'customerRelations': relations}
@@ -668,9 +698,9 @@ def configure_line_destination_payload(token,payload):
             if matched_id:
                 updated['customerId'] = matched_id
     updated.update(accessMode=access_mode,customerName=customer_name if access_mode=='customer' else '')
-    try:write_record_batch([('lineDestinations',destination_id,updated)],expected_versions=guards)
+    try:result=write_record_batch([('lineDestinations',destination_id,updated)],expected_versions=guards)
     except RecordConflict as err:raise ApiError('群組設定已更新，請重新檢查後再儲存。',409,conflict=True) from err
-    return {'ok':True,'destination':{'id':destination_id,'accessMode':access_mode,'customerName':updated.get('customerName') or ''}}
+    return {'ok':True,'destination':{'id':destination_id,'version':(result or {}).get('updatedAt'),'customerId':updated.get('customerId',''),'accessMode':access_mode,'customerName':updated.get('customerName') or ''}}
 def send_line_payload(token,payload):
     account=require_account(token)
     if not account_can_view(account,'notificationsView'):raise ApiError('permission denied',403)

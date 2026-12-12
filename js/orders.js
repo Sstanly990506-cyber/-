@@ -18,7 +18,7 @@ export { prepareOrderLogout } from './order-persistence.js';
 import { buildOrderFromForm as readOrderForm, fillOrderForm } from './order-form.js';
 import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
 import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
-import { renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
+import { removeCorrectionRow, renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
 import { loadEntityPage, saveOrderConfirmed, moveOrder, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
 import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch, coatingTypeCode } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
@@ -333,6 +333,7 @@ function renderGlossOptions(state) {
   });
 }
 
+const rowSignatures = new WeakMap();
 export function renderOrders(state, renderCustomerOptions) {
   if (document.documentElement?.classList.contains('is-order-dragging')) return;
   renderGlossOptions(state);
@@ -345,7 +346,7 @@ export function renderOrders(state, renderCustomerOptions) {
   $('aiCorrectionCenter')?.classList.toggle('hidden', !aiEnabled);
   if (aiEnabled) renderAiCorrectionCenter();
   const body = $('ordersTbody');
-  body.innerHTML = '';
+  const prior = new Map(Array.from(body.children, tr => [tr.dataset.edit, tr]));
   const move = pendingOrderMove; body.closest('table')?.classList.toggle('is-reordering', !!move); pendingOrderMove = null;
 
   const summary = $('ordersListSummary');
@@ -361,25 +362,37 @@ export function renderOrders(state, renderCustomerOptions) {
   }
   const visibleStatuses = new Set(getEnabledOrderStatuses(state));
   const keyword = getOrderSearchKeyword();
-  const filtered = sortedOrders(state)
+  const pending = state.outbox?.list('orders') || [];
+  const pendingById = new Map(pending.map(job => [job.row.id, job]));
+  const filtered = [...pending.map(job => job.row), ...sortedOrders(state).filter(row => !pendingById.has(row.id))]
     .filter((order) => visibleStatuses.has(order.status || '未完成'))
     .filter((order) => (state.orderStatusFilter === '全部' ? true : (order.status || '未完成') === state.orderStatusFilter))
     .filter((order) => matchesOrderSearch(order, keyword));
 
   if (summary) summary.textContent = `本頁顯示 ${filtered.length} 筆，共 ${state.pagination?.orders?.total ?? state.orders.length} 筆工單`;
 
+  if (summary && pending.length) summary.textContent = `本頁顯示 ${filtered.length} 筆，待確認共 ${pending.length} 筆`;
   if (!filtered.length) {
     body.innerHTML = '<tr class="orders-empty-row"><td colspan="5">目前沒有符合條件的工單。</td></tr>';
     return;
   }
 
   filtered.forEach((order, index) => {
-    const tr = document.createElement('tr');
     const status = order.status || '未完成';
     const sent = status === '已送出';
     const completed = status === '已完成';
     const showSentAction = settings.quickActions?.['已送出'] !== false;
     const showDoneAction = settings.quickActions?.['已完成'] !== false;
+    const signature = JSON.stringify([order.orderNumber, order.itemName, order.billingCustomer, order.downstream,
+      order.upstream, order.orderDate, status, showSentAction, showDoneAction, highlightedOrderId === order.id]);
+    const old = prior.get(order.id);
+    if (!move && old && rowSignatures.get(old) === signature && !pendingById.has(order.id)) {
+      old.firstElementChild.textContent = String(index + 1);
+      if (old !== body.children[index]) body.insertBefore(old, body.children[index] || null);
+      return;
+    }
+    const tr = document.createElement('tr');
+    if (!move) rowSignatures.set(tr, signature);
     const quickActions = [
       showSentAction
         ? `<button class="btn small order-sent-action" type="button" data-quick-status="已送出" data-id="${escapeHtml(order.id)}" ${sent ? 'disabled' : ''}>送出</button>`
@@ -401,8 +414,21 @@ export function renderOrders(state, renderCustomerOptions) {
       <td data-label="操作" class="order-row-actions">
         <div class="order-action-group">${quickActions}<button class="btn small ghost order-drag-handle" type="button" data-drag-order="${escapeHtml(order.id)}" aria-label="按住拖移工單">移動</button><button class="btn small ghost" type="button" data-order-menu="${escapeHtml(order.id)}" aria-label="工單選項">更多</button></div>
       </td>`;
-    body.append(tr);
+    const job = pendingById.get(order.id);
+    if (job) {
+      delete tr.dataset.edit;
+      tr.dataset.pendingOrder = order.id;
+      tr.title = '本機暫存，確認前無法操作';
+      const check = document.createElement('button');
+      check.type = 'button';
+      check.className = 'btn small';
+      check.textContent = job.status;
+      check.onclick = () => state.outbox.open();
+      tr.lastElementChild.replaceChildren(check);
+    }
+    body.insertBefore(tr, body.children[index] || null);
   });
+  while (body.children?.length > filtered.length) body.lastElementChild.remove();
 
   if (highlightedOrderId) {
     const currentId = highlightedOrderId;
@@ -441,6 +467,7 @@ export function clearOrderForm() {
 }
 
 export function openOrderForEdit(state, orderId) {
+  if (state.outbox?.has('orders', orderId)) { state.outbox.open(); return false; }
   const order = state.orders.find((o) => o.id === orderId);
   if (!order) return false;
   if (!canLeaveOrderForm()) return false;
@@ -492,7 +519,7 @@ function copyOrderAsNew(state, orderId) {
   return true;
 }
 
-function applyRecognizedOrder(state, order) {
+function applyRecognizedOrder(state, order, edited = new Map()) {
   const billingCustomer = order.billingCustomer || order.upstream || '';
   const fields = {
     orderNumber: order.orderNumber, orderItemName: order.itemName, orderDate: order.orderDate, billingCustomerInput: billingCustomer, upstreamInput: order.upstream,
@@ -502,9 +529,9 @@ function applyRecognizedOrder(state, order) {
   Object.entries(fields).forEach(([id, value]) => {
     if (value === '' || value === null || value === undefined || value === 0) return;
     const input = $(id);
-    if (input) input.value = String(value);
+    if (input && !edited.has(id)) input.value = String(value);
   });
-  if (order.glossType) {
+  if (order.glossType && !edited.has('glossType')) {
     if (!state.glossOptions.includes(order.glossType)) state.glossOptions.push(order.glossType);
     renderGlossOptions(state);
     $('glossType').value = order.glossType;
@@ -517,12 +544,12 @@ function applyRecognizedOrder(state, order) {
     data.photoAddress = imageAddress;
     data.masterAddress = masterAddress;
   }
-  if (order.unrecognizedOrderDate) {
+  if (order.unrecognizedOrderDate && !edited.has('orderDate')) {
     data.invalidPhotoDate = order.unrecognizedOrderDate;
     if (!$('orderId').value && $('orderDate').value === getTodayText()) $('orderDate').value = '';
   }
   refreshPhotoFieldReview();
-  const addressFilledFromCustomer = syncAddressFromDownstream(state);
+  const addressFilledFromCustomer = !edited.has('orderAddress') && syncAddressFromDownstream(state);
   updateTaiInchPreview();
   updateOrderSmartHint(state);
   lastRecognizedOrder = { ...order, orderDate: order.unrecognizedOrderDate || order.orderDate, address: $('orderAddress')?.value.trim() || '' };
@@ -536,6 +563,8 @@ function applyRecognizedOrder(state, order) {
   if (!reviewFields.size && Number(order.confidence || 0) < 0.8) {
     Object.values(AI_RECOGNITION_FIELDS).forEach(({ input }) => $(input)?.classList.add('ai-review-required'));
   }
+  for (const [id, value] of edited) $(id).value = value;
+  updateTaiInchPreview();
   renderAiRecognitionReview(order);
   notifyOrderDraftChange();
   return addressFilledFromCustomer;
@@ -592,7 +621,7 @@ async function recognizeOrderFromImage(state, resume = false) {
   recognitionController?.abort();
   const controller = recognitionController = new AbortController();
   const generation = orderFormGeneration;
-  const fingerprint = orderFormFingerprint();
+  const before = new Map(ORDER_ENTRY_FIELD_IDS.map(id => [id, $(id)?.value]));
   const customerHint = $('billingCustomerInput')?.value.trim();
   button.disabled = true;
   status.textContent = '正在提升文字對比並分區辨識，通常需要 15 至 40 秒…';
@@ -604,12 +633,15 @@ async function recognizeOrderFromImage(state, resume = false) {
       if (generation === orderFormGeneration) status.textContent = message;
     }, controller.signal, customerHint, job ? { pending: true, recognitionId: job.recognitionId } : null);
     if (generation !== orderFormGeneration) return;
-    if (orderFormFingerprint() !== fingerprint) {
-      status.textContent = '表單在辨識期間已修改，請重新辨識並核對，避免覆蓋輸入。';
-      return;
+    controller.signal.throwIfAborted();
+    const edited = new Map([...before].filter(([id, value]) => $(id) && $(id).value !== value)
+      .map(([id]) => [id, $(id).value]));
+    for (const group of [['sheetCountText','sheetCount'], ['sizeLength','sizeWidth','sizeUnit','sizeNotation','machineType'],
+      ['downstreamInput','orderAddress'], ['billingCustomerInput','upstreamInput']]) {
+      if (group.some(id => edited.has(id))) for (const id of group) if ($(id)) edited.set(id, $(id).value);
     }
     const pendingJob = getPendingRecognition(state);
-    const addressFilledLocally = applyRecognizedOrder(state, order || {});
+    const addressFilledLocally = applyRecognizedOrder(state, order || {}, edited);
     if (pendingJob) clearRecognition(state, pendingJob.recognitionId);
     const addressFilledFromCustomer = order?.addressSource === 'customer-system' || addressFilledLocally;
     const confidence = Math.round(Number(order?.confidence || 0) * 100);
@@ -617,6 +649,7 @@ async function recognizeOrderFromImage(state, resume = false) {
     const notes = (order?.notes || []).filter(Boolean).join('；');
     const needsReview = Array.isArray(order?.reviewFields) && order.reviewFields.length;
     status.textContent = `識別完成，耗時 ${elapsedSeconds} 秒，信心度 ${confidence}%${addressFilledFromCustomer ? '。送貨地址已使用下游客戶系統地址。' : ''}${needsReview ? ' 已標示需要確認的欄位。' : ' 請確認表單後再儲存。'}${notes ? ` ${notes}` : ''}`;
+    if (edited.size) status.textContent += ' 已保留辨識期間手動修改的欄位，請核對尺寸與金額。';
   } catch (err) {
     if (err.name === 'AbortError' || generation !== orderFormGeneration) return;
     status.textContent = `識別失敗：${err.message}`;
@@ -659,7 +692,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     const generation = orderFormGeneration;
     const address = $('orderAddress').value;
     try {
-      const customers = await readCustomerDirectory(state, selected);
+      const customers = await readCustomerDirectory(state, selected, {limit:2, exactName:true});
       if (orderFormGeneration !== generation || input.value !== selected || $('orderAddress').value !== address) return;
       const masterAddress = findCustomerByName({ customers }, selected)?.address;
       if (masterAddress && address && address !== masterAddress && address === lastRecognizedOrder?.address) {
@@ -689,7 +722,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
         await requestApiJson(`/api/data/aiCorrections/${encodeURIComponent(btn.dataset.deleteAiCorrection)}`, {
           method: 'DELETE', requireOk: true, headers: { Authorization: `Bearer ${token || ''}` },
         });
-        if (token === state.authToken) await loadAiCorrections(state);
+        if (token === state.authToken) removeCorrectionRow(btn.dataset.deleteAiCorrection);
       } catch (error) {
         if (token === state.authToken) alert(`刪除失敗：${error.message}`);
       }
@@ -705,6 +738,7 @@ export function bindOrderEvents(state, saveState, renderAll) {
     moveOrder,
     renderAll,
     removeOrder(id) {
+      if (state.outbox?.has('orders', id)) return state.outbox.open();
       const index = state.orders.findIndex(order => order.id === id);
       if (index < 0) return;
       state.orders.splice(index, 1);
@@ -712,11 +746,15 @@ export function bindOrderEvents(state, saveState, renderAll) {
       renderAll();
     },
     async quickStatus(quickBtn) {
+      if (state.outbox?.has('orders', quickBtn.dataset.id)) return state.outbox.open();
       const order = state.orders.find(row => row.id === quickBtn.dataset.id);
       if (!order || order.status === '已送出') return;
       const shouldPrint = quickBtn.dataset.quickStatus === '已完成' && order.status !== '已完成';
       const status = quickBtn.dataset.quickStatus;
       const win = shouldPrint ? window.open('', '_blank', 'width=900,height=760') : null;
+      if (win) win.document.body.textContent = '正在確認完工，確認後自動列印…';
+      // The reusable list row must be rebuilt on a failed write too.
+      rowSignatures.delete(quickBtn.closest('tr'));
       quickBtn.disabled = true;
       quickBtn.textContent = '儲存中…';
       try {
@@ -768,11 +806,21 @@ export function bindOrderEvents(state, saveState, renderAll) {
   $('priceRuleForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const customer = $('priceRuleCustomer')?.value.trim() || '';
-    const rules = buildPriceRulesFromForm();
+    let rules = buildPriceRulesFromForm();
     if (!customer) return alert('請先選擇或輸入客人。');
     if (!rules.some(isCustomerTierPriceRule)) return alert('請至少填一個客人專屬價格。');
     const customerKey = customer.toLowerCase();
-    state.priceRules = state.priceRules.filter((item) => !(String(item.customer || '').trim().toLowerCase() === customerKey && isCustomerPricingConfigRule(item)));
+    const matches = item => String(item.customer || '').trim().toLowerCase() === customerKey && isCustomerPricingConfigRule(item);
+    const ruleKey = item => JSON.stringify([item.priceScope, item.machineType, item.glossType]);
+    const previous = new Map(state.priceRules.filter(matches).map(item => [ruleKey(item), item]));
+    rules = rules.map(rule => {
+      const old = previous.get(ruleKey(rule));
+      if (!old) return rule;
+      const changed = Object.keys(rule).some(key => !['id','updatedAt'].includes(key)
+        && JSON.stringify(old[key]) !== JSON.stringify(rule[key]));
+      return changed ? {...old, ...rule, id: old.id} : old;
+    });
+    state.priceRules = state.priceRules.filter(item => !matches(item));
     state.priceRules.unshift(...rules);
     clearPriceRuleForm(state);
     saveState();

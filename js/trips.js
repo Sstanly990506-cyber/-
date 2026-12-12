@@ -366,7 +366,7 @@ export function bindTripEvents(state, _saveState, renderAllApp) {
     if (customerRequest?.name === name && customerRequest.token === token) return customerRequest.promise;
     const entry = { name, token };
     customerRequest = entry;
-    entry.promise = readCustomerDirectory(state, name).then(rows => findCustomer(rows, name)).finally(() => {
+    entry.promise = readCustomerDirectory(state, name, {limit:2, exactName:true}).then(rows => findCustomer(rows, name)).finally(() => {
       if (customerRequest === entry) customerRequest = null;
     });
     return entry.promise;

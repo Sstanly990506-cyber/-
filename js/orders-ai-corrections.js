@@ -62,6 +62,11 @@ export async function loadAiCorrections(state) {
   renderAiCorrectionCenter();
 }
 
+export function removeCorrectionRow(id) {
+  aiCorrectionsCache = aiCorrectionsCache.filter(row => row.id !== id);
+  renderAiCorrectionCenter();
+}
+
 export function exportAiCorrections() {
   const rows = [['欄位', 'AI 原本辨識', '修正後', '信心度', '回報時間', '回報人']];
   aiCorrectionsCache.flatMap(correctionRows).forEach((row) => rows.push([

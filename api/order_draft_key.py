@@ -34,3 +34,7 @@ def order_draft_key_payload(token):
 
 def line_push_key_payload(token):
     return _draft_key_payload(require_entity_access(token, 'events'), b'sanqing-line-push-key-v1')
+
+
+def save_queue_key(account):
+    return _draft_key_payload(account, b'sanqing-background-save-v1')

@@ -82,10 +82,24 @@ export function bindOrderRowInteractions(orderBody, { orderById, openOrder, copy
       if (orderById(finished.id) && orderById(finished.targetId)) {
         // Send only movement intent; the server uses the latest list and never
         // writes business fields from a stale browser snapshot.
+        let settled = false;
         moveOrder(finished.id, finished.targetId, finished.after)
-          .catch(error => window.alert(error.uncertainMove
+          .catch(error => {
+            restoreList();
+            window.alert(error.uncertainMove
             ? '無法確認排序是否已儲存。請先保留其他未儲存的資料，再重新整理並核對順序。'
-            : `排序未儲存：${error.message}`));
+            : `排序未儲存：${error.message}`);
+          }).finally(() => { settled = true; });
+        // The placeholder already occupies the requested position. Avoid
+        // repainting the old order while the write is still in flight.
+        finished.preview.drop(() => {
+          if (settled) restoreList();
+          else Array.from(orderBody.rows).forEach((row, i) => {
+            const index = row.querySelector('.order-sequence');
+            if (index) index.textContent = String(i + 1);
+          });
+        });
+        return;
       }
       finished.preview.drop(restoreList);
     } else if (!cancelled && !finished.held) {

@@ -94,7 +94,7 @@ export function bindAuditEvents(state) {
       if (!titles || titles.length !== columns.length || !rows.length) throw new Error('請使用含七個欄位標題及資料的稽核 CSV。');
       const result = await writeApiJson('/api/logs/audits/import', token, { rows }, { timeout: 60000 });
       if (token !== state.authToken) return;
-      await pages.reset(state);
+      void pages.reset(state);
       if (token === state.authToken) alert('稽核匯入完成，共 ' + rows.length + ' 筆，新增 ' + result.imported + ' 筆，先前已匯入 ' + result.existing + ' 筆。');
     } catch (error) {
       if (token === state.authToken) alert('稽核匯入未確認：' + error.message + '。可重新選取同一份檔案核對。');

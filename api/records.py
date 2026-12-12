@@ -1086,19 +1086,24 @@ class DuplicateOrderNumber(RecordConflict):
     """A different order already uses this visible order number."""
 
 
-def lock_record_entities(cur, entities):
+def lock_record_entities(cur, entities, read_only=()):
     # Coordinate with older instances during a rollout while allowing new
     # writers for unrelated entities to prepare changes concurrently.
     cur.execute('LOCK TABLE app_records IN ROW EXCLUSIVE MODE')
     for entity in sorted(set(entities)):
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record.entity'), hashtext(%s))", (entity,))
+        if entity in read_only:
+            cur.execute("SELECT pg_advisory_xact_lock_shared(hashtext('sanqing.record.entity'), hashtext(%s))", (entity,))
+        else:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record.entity'), hashtext(%s))", (entity,))
 
 
 def allocate_record_tick(cur):
     # The cursor lock lasts through commit, so a later committed version
     # cannot cause the sync feed to skip an earlier, uncommitted write.
-    cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record.cursor'))")
-    cur.execute('SELECT COALESCE(MAX(updated_at), 0) AS latest FROM app_records')
+    # Pipeline distinct statements so MAX sees the preceding lock holder's commit.
+    with cur.connection.pipeline():
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record.cursor'))")
+        cur.execute('SELECT COALESCE(MAX(updated_at), 0) AS latest FROM app_records')
     return max(_now(), cur.fetchone()['latest'] + 1)
 
 
@@ -1145,6 +1150,11 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
 
     def validate(current):
         nonlocal tick
+        # A delayed replay may arrive after a successful insert AND a deletion.
+        # Never let a version-zero replay resurrect that ID.
+        for entity, rid, data in prepared:
+            if data.get('_saveOperation') and current.get((entity, rid), {}).get('deleted'):
+                raise RecordConflict('資料已刪除，請先核對清單。')
         for key, expected in expected_versions.items():
             row = current.get(key)
             actual = int(row['updatedAt']) if row and not row.get('deleted') else 0
@@ -1226,14 +1236,17 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             with conn.transaction():
                 with conn.cursor() as cur:
                     entities = {entity for entity, _, _ in prepared}
-                    entities.update(entity for entity, _ in (*deletes, *expected_versions))
+                    entities.update(entity for entity, _ in deletes)
                     if deleting_order_link:
                         entities.add('receivables')
+                    # Guards without writes need a stable version, but can share
+                    # their lock with other readers until this transaction ends.
+                    guarded = {entity for entity, _ in expected_versions} - entities
                     # Queue locks and version checks in order on one connection. Separate
                     # statements preserve the post-lock READ COMMITTED snapshot.
                     current = {}
-                    with conn.pipeline() if unique_orders else nullcontext():
-                        lock_record_entities(cur, entities)
+                    with conn.pipeline() if unique_orders or customer_writes or unique_inventory else nullcontext():
+                        lock_record_entities(cur, entities | guarded, guarded)
                         if expected_versions:
                             kinds, ids = zip(*expected_versions)
                             cur.execute("""SELECT r.entity, r.record_id, r.data_json, r.updated_at, r.deleted
@@ -1248,7 +1261,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                                     (auto_order_prefix.lower() + '%',))
                         assign_number(row['number'] for row in cur.fetchall())
                     if customer_writes:
-                        cur.execute("SELECT record_id, data_json FROM app_records WHERE entity='customers' AND NOT deleted")
+                        cur.execute("SELECT record_id, jsonb_build_object('name',data_json->>'name','taxId',data_json->>'taxId') AS data_json FROM app_records WHERE entity='customers' AND NOT deleted")
                         for row in cur.fetchall():
                             current[('customers', row['record_id'])] = {**current.get(('customers', row['record_id']), {}), 'data': row['data_json']}
                     if unique_orders:

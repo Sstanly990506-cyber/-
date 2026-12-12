@@ -1,6 +1,21 @@
 import { readApiJson } from './api-read.js?v=20261203-code-improvements-4';
 
-export async function readCustomerDirectory(state, query = '', { limit, exactName } = {}) {
+const exactLookups = new WeakMap();
+export function readCustomerDirectory(state, query = '', options = {}) {
+  if (!options.exactName) return loadCustomerDirectory(state, query, options);
+  const token = state.authToken;
+  const revision = state.customerRevision;
+  const previous = exactLookups.get(state);
+  if (previous && previous.token === token && previous.revision === revision &&
+      previous.query === query && previous.limit === options.limit) return previous.promise;
+  const promise = loadCustomerDirectory(state, query, options).finally(() => {
+    if (exactLookups.get(state)?.promise === promise) exactLookups.delete(state);
+  });
+  exactLookups.set(state, {token, revision, query, limit:options.limit, promise});
+  return promise;
+}
+
+async function loadCustomerDirectory(state, query, { limit, exactName }) {
   const token = state.authToken;
   const customers = new Map();
   let cursor;

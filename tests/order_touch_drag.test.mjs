@@ -30,6 +30,11 @@ async function harness() {
   const body = new Node(), document = new Node(), window = new Node();
   document.body = new Node(); document.createElement = () => new Node();
   const rows = ['A','B','C'].map(id => Object.assign(new Node(), { dataset: { edit: id } }));
+  body.rows = [...rows];
+  for (const row of rows) {
+    row.sequence = new Node();
+    row.querySelector = selector => selector === '.order-sequence' ? row.sequence : null;
+  }
   const state = { orders: rows.map(row => ({ id: row.dataset.edit, orderNumber: row.dataset.edit, sortOrder: rows.indexOf(row) })) };
   const edited = [], copied = [], saved = [];
   let confirmed = false;
@@ -54,7 +59,7 @@ async function harness() {
     createOrderDragPreview: (_,row,point,onReorder) => {
       row.classList.add('is-drag-placeholder');
       preview = {
-        move(point) { if (point.clientY >= 100) onReorder('C', true); }, flush() {},
+        move(point) { if (point.clientY >= 100) { body.rows = [rows[1],rows[2],rows[0]]; onReorder('C', true); } }, flush() {},
         drop(done) { row.classList.remove('is-drag-placeholder'); done(); },
         cancel(done) { row.classList.remove('is-drag-placeholder'); done(); },
       };
@@ -108,6 +113,7 @@ test('Safari double-tap hold reorders without any synthesized click and saves ne
   assert(h.rows[0].classList.contains('is-tap-armed'));
   h.advance(100); h.down(); h.advance(310); h.move(120); h.up(); h.advance(4000);
   assert.deepEqual(h.state.orders.map(o => o.sortOrder), [2,0,1]);
+  assert.deepEqual(h.rows.map(row => row.sequence.textContent), ['3','1','2']);
   assert.equal(h.saved.length,1); assert.equal(h.edited.length,0); assert.equal(h.copied.length,0);
   assert.equal(h.document.body.children.length,0);
 });

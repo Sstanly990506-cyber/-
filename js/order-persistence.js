@@ -133,7 +133,7 @@ export function bindOrderPersistence(state, {
   $('orderForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = $('orderForm');
-    if (orderSaveInFlight || form.dataset.saveBlocked) return;
+    if (orderSaveInFlight || form.dataset.saveBlocked || state.orderScreen !== 'form') return;
     const id = $('orderId').value || crypto.randomUUID();
     const existing = state.orders.find((o) => o.id === id);
     const payload = {
@@ -207,7 +207,12 @@ export function bindOrderPersistence(state, {
       performance.clearMeasures('sanqing:draft-wait');
       performance.measure('sanqing:draft-wait', { start: draftStarted, end: performance.now() });
       const saveStarted = performance.now();
-      const result = await saveOrderConfirmed(payload, expectedVersion);
+      if (generation !== orderFormGeneration) return;
+      const send = row => saveOrderConfirmed(row, expectedVersion);
+      const unchangedForm = () => generation === orderFormGeneration && orderFormFingerprint() === fingerprint;
+      const result = draftProtected && state.outbox && unchangedForm()
+        ? await state.outbox.submit('orders', payload, expectedVersion, send, unchangedForm)
+        : await send(payload);
       performance.clearMeasures('sanqing:order-save');
       performance.measure('sanqing:order-save', { start: saveStarted, end: performance.now() });
       // A local cleanup failure must never be reported as a failed server write.
@@ -216,6 +221,19 @@ export function bindOrderPersistence(state, {
       delete form.dataset.saveBlocked;
       delete form.dataset.pendingPayload;
       delete form.dataset.pendingVersion;
+      if (result.pending) {
+        if (orderFormFingerprint() === fingerprint) {
+          resetOrderFormProtection();
+          clearOrderForm();
+          state.orderScreen = 'list';
+          renderAll();
+        } else {
+          form.dataset.saveBlocked = 'conflict';
+          notifyOrderDraftChange();
+          updateOrderSaveStatus('原工單正在背景儲存，後續修改已保留，完成後請比對。');
+        }
+        return;
+      }
       form.dataset.expectedVersion = String(result.updatedAt);
       const unchanged = orderFormFingerprint() === fingerprint;
       if (unchanged) unprotectedOrderForm = false;
@@ -275,6 +293,8 @@ export function bindOrderPersistence(state, {
       }
       if (generation !== orderFormGeneration) return;
       if (result.status === 'saved') {
+        await state.outbox?.confirmed('orders', id);
+        if (generation !== orderFormGeneration) return;
         delete form.dataset.saveBlocked;
         delete form.dataset.pendingPayload;
         delete form.dataset.pendingVersion;

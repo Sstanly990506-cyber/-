@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 from pathlib import Path
 import json
 import logging
@@ -81,9 +82,20 @@ def unexpected_error_response():
     return {'ok': False, 'error': '系統暫時無法完成操作。', 'code': 'internal_error', 'reference': reference}
 
 
+_request_stages = ContextVar('request_stages', default=None)
+
+
+def record_stage(name, started):
+    stages = _request_stages.get()
+    if stages is not None:
+        stages.append(f'{name};dur={(time.perf_counter() - started) * 1000:.1f}')
+
+
 def run_service_operation(operation, error_type, *args):
     started = time.perf_counter()
     status = 500
+    stages = []
+    context = _request_stages.set(stages)
     try:
         payload = operation(*args)
         status = 200
@@ -92,8 +104,10 @@ def run_service_operation(operation, error_type, *args):
         payload = error.payload
     except Exception:
         payload = unexpected_error_response()
+    finally:
+        _request_stages.reset(context)
     elapsed = (time.perf_counter() - started) * 1000
     if elapsed >= 500:
         logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
                                          getattr(operation, '__name__', 'unknown'), status, elapsed)
-    return payload, status, f'app;dur={elapsed:.1f}'
+    return payload, status, ', '.join([f'app;dur={elapsed:.1f}', *stages])

@@ -836,3 +836,19 @@ class PostgresAuditTests(unittest.TestCase):
         page = service.list_entity_payload('fixture','customers',1,2,'測試 甲',exact_name='1')
         self.assertEqual(page['total'], 2)
         self.assertEqual({item['id'] for item in page['items']}, {'0','1'})
+
+    def test_queue_replay_cannot_duplicate_or_resurrect_a_deleted_record(self):
+        for entity, data in [('orders', {'orderNumber':'TEST-Q', 'status':'未完成'}),
+                             ('customers', {'name':'虛構測試甲'}),
+                             ('inventory', {'material':'虛構材料甲'})]:
+            operation = str(uuid.uuid4())
+            payload = dict(data, _operationId=operation, _expectedVersion=0)
+            result = service.upsert_entity_payload('fixture', entity, 'q', payload)
+            item = service.check_save_payload('fixture', entity, 'q')['item']
+            self.assertEqual((item['_saveOperation'], item['_updatedAt']), (operation, result['updatedAt']))
+            with self.assertRaises(service.ApiError):
+                service.upsert_entity_payload('fixture', entity, 'q', payload)
+            records.delete_record(entity, 'q')
+            with self.assertRaises(service.ApiError):
+                service.upsert_entity_payload('fixture', entity, 'q', payload)
+            self.assertIsNone(service.check_save_payload('fixture', entity, 'q')['item'])

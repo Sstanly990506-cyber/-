@@ -58,7 +58,9 @@ export function renderInventory(state) {
   if ($('inventoryStockValue')) $('inventoryStockValue').textContent = serverPage
     ? page.summary.units.map(([unit, amount]) => `${money(amount)} ${unit}`).join(' / ') || '—' : '—';
   if (!body) return;
-  body.innerHTML = visible.map((item) => {
+  const pending = state.outbox?.list('inventory') || [];
+  const byId = new Map(pending.map(job => [job.row.id, job]));
+  body.innerHTML = [...pending.map(job => job.row), ...visible.filter(item => !byId.has(item.id))].map((item) => {
     const low = Number(item.stock || 0) <= Number(item.safetyStock || 0);
     const danger = Number(item.stock || 0) <= Number(item.safetyStock || 0) * 0.5;
     return `<tr>
@@ -69,7 +71,7 @@ export function renderInventory(state) {
       <td><span class="tag ${danger ? 'danger' : low ? 'warn' : ''}">${danger ? '危險' : low ? '偏低' : '正常'}</span></td>
       <td>${escapeHtml(item.note || '-')}</td>
       <td>${escapeHtml(formatBusinessTimestamp(item.updatedAt) || '-')}</td>
-      <td><button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button></td>
+      <td>${byId.has(item.id) ? escapeHtml(byId.get(item.id).status) : `<button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button>`}</td>
     </tr>`;
   }).join('');
 }
@@ -178,6 +180,15 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     editVersion = 0;
     newId = null;
   }
+  let reloadTimer;
+  function refreshList(current) {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      if (current()) reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || '').catch(() => {
+        if (current() && !working) status.textContent = '清單更新失敗，請重新搜尋。';
+      });
+    }, 150);
+  }
   function run(button, task, pending) {
     if (working) return;
     const owner = state.accountId;
@@ -209,14 +220,17 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
       item.id = newId;
     }
     run(submit, async (_token, current) => {
-      if (await saveRecord('inventoryItems', item, editVersion) && current()) {
+      const version = editVersion;
+      const send = async row => {
+        const ok = await saveRecord('inventoryItems', row, version);
+        if (ok && current()) refreshList(current);
+        return ok;
+      };
+      const result = state.outbox ? await state.outbox.submit('inventory', item, version, send) : await send(item);
+      if (result && current()) {
         clearForm();
-        status.textContent = '庫存品項已儲存。';
-        try {
-          await reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || '');
-        } catch (error) {
-          if (current()) status.textContent = `庫存品項已儲存，清單更新失敗：${error.message}`;
-        }
+        status.textContent = result.pending ? '已加密暫存，請查看儲存狀態。' : '庫存品項已儲存。';
+        if (result.pending) renderInventory(state);
       }
     }, '正在儲存品項…');
   });
@@ -252,6 +266,7 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
         if (!rows.length) throw new Error('檔案沒有庫存資料。');
         const { items } = await request('/api/inventory/export?snapshot=1', token);
         if (!current()) return;
+        status.textContent = `正在核對 ${rows.length} 筆庫存…`;
         const preview = prepareInventoryPreview(rows, items);
         if (!await confirmInventoryPreview(preview, current)) {
           if (current()) status.textContent = '已取消匯入。';
@@ -263,11 +278,11 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
         if (new Blob([JSON.stringify({ items: confirmedRows })]).size > 4_490_000) {
           throw new Error('庫存檔案超過網站的上傳上限，請分成較小的檔案。');
         }
+        status.textContent = `正在匯入 ${confirmedRows.length} 筆庫存，等待伺服器確認…`;
         const data = await request('/api/inventory/import', token, confirmedRows);
         if (!current()) return;
         status.textContent = `已匯入 ${data.imported} 筆庫存。`;
-        try { await reloadInventory('inventoryItems', 1, $('inventorySearch')?.value || ''); }
-        catch { if (current()) status.textContent += ' 列表載入失敗，請重新搜尋。'; }
+        refreshList(current);
       } finally { fileInput.value = ''; }
     }, '正在檢查庫存檔案…');
   });
