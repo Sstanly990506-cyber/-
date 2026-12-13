@@ -16,3 +16,8 @@ Not authorized: changes to AI or external-service budgets/privacy settings (76, 
 ## First implementation increment
 
 Inventory history uses existing audit records, written with the same version-guarded transaction as normal inventory saves, imports and deletes. This is a foundation, not the complete stock ledger: explicit receive/issue/count/reason workflows, unit conversion, read-only history view, immutable ledger permissions, legacy full-state writes and retention are still to be designed/tested. No historical movement is backfilled.
+
+## Additional increments
+
+- Customer deactivation: newly assigning an exact name that resolves only to inactive customers is rejected by the order API; a unique active match is guarded by its customer version during the transaction. Existing order/customer links are retained. Unmatched names and ambiguous active matches retain the legacy behavior; no historical remapping or full-state write policy is introduced.
+- Backup retention: run `python tools/plan_backup_retention.py manifest.txt` against a complete filename inventory. The tool uses Taipei calendar days, Monday-based weeks and calendar months, retains the newest recognized backup even if outside every window, and preserves unknown or future names for manual review. It performs no I/O against backup storage and cannot delete anything. Filename presence is not proof of successful restore. Actual deletion and notification configuration remain unapproved.
