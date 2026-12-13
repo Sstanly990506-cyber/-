@@ -247,6 +247,46 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         self.assertIn('查不到', self.posts[-1]['messages'][0]['text'])
         self.assertNotIn('自己品名', self.posts[-1]['messages'][0]['text'])
 
+    def test_bound_customer_disabled_or_deleted_cannot_use_old_name_or_quote(self):
+        records.upsert_record('customers','fixture-owner',{'name':'測試-公司','active':True})
+        group = records.get_record('lineDestinations','G1')
+        records.upsert_record('lineDestinations','G1',{**group,'customerId':'fixture-owner'})
+        order = records.get_record('orders','own')
+        records.upsert_record('orders','own',{**order,'billingCustomerId':'fixture-owner'})
+        self.send('@三青 我的工單好了嗎？','bound')
+        self.assertIn('WO-1',self.posts[-1]['messages'][0]['text'])
+        self.assertNotIn('WO-2',self.posts[-1]['messages'][0]['text'])
+        records.upsert_record('customers','fixture-owner',{'name':'測試-公司','active':False})
+        for action in ('disabled','deleted'):
+            if action == 'deleted':
+                records.delete_record('customers','fixture-owner')
+            count = len(self.posts)
+            self.send('第一張',action+'-quote',quote='1')
+            self.assertEqual(len(self.posts),count)
+            self.send('@三青 我的工單好了嗎？',action+'-query')
+            self.assertGreater(len(self.posts),count)
+            text = self.posts[-1]['messages'][0]['text']
+            self.assertNotIn('WO-1',text)
+            self.assertNotIn('WO-2',text)
+            self.assertNotIn('自己品名',text)
+
+    def test_pending_internal_push_cannot_retry_into_reclassified_customer_group(self):
+        import uuid
+        internal = {'destinationId':'fixture-internal','type':'group','active':True,'accessMode':'internal'}
+        records.upsert_record('lineDestinations','fixture-internal',internal)
+        key = uuid.uuid4()
+        with patch.object(line_bot,'_line_api_post',side_effect=line_bot.LineBotError('fixture offline')) as provider:
+            first = line_bot.send_line_message('fixture reminder',key,owner='fixture-operator')
+            self.assertEqual([row['id'] for row in first['failed']],['fixture-internal'])
+            self.assertEqual(provider.call_count,1)
+        records.upsert_record('lineDestinations','fixture-internal',{**internal,
+            'accessMode':'customer','customerName':'測試-公司'})
+        with patch.object(line_bot,'_line_api_post') as provider:
+            retry = line_bot.send_line_message('fixture reminder',key,['fixture-internal'],owner='fixture-operator')
+            provider.assert_not_called()
+        self.assertEqual(retry['sent'],0)
+        self.assertEqual(retry['unavailable'],['fixture-internal'])
+
     def test_item_number_and_estimated_completion_question_get_status(self):
         records.upsert_record('orders', 'numeric-item', {
             'billingCustomer': '測試-公司', 'orderNumber': '26A05P0127', 'itemName': '102602', 'status': '未完成',
