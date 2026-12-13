@@ -375,7 +375,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             write_started = time.perf_counter()
             writes = [(entity,record_id,payload)]
             if entity == 'inventory':
-                writes.extend(inventory_audit(account, record_id, previous, payload, 'update' if previous else 'create'))
+                # Inventory must be last so the returned version is its own, not the audit's.
+                writes = inventory_audit(account, record_id, previous, payload, 'update' if previous else 'create') + writes
             if entity == 'priceRules':
                 for key, label in [('unitPrice','客戶單價'), ('tierBounds','尺寸級距')]:
                     if (previous or {}).get(key) == payload.get(key):

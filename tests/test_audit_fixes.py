@@ -391,7 +391,8 @@ class AuditFixTests(unittest.TestCase):
         service.upsert_entity_payload('fixture','inventory','i-history',{**row,'note':'note only'})
         self.assertEqual(len(records.all_records('audits')),1)
         row = records.get_record('inventory','i-history')
-        service.upsert_entity_payload('fixture','inventory','i-history',{**row,'stock':6})
+        saved = service.upsert_entity_payload('fixture','inventory','i-history',{**row,'stock':6})
+        self.assertEqual(saved['updatedAt'], records.get_record('inventory','i-history')['_updatedAt'])
         with self.assertRaises(service.ApiError):
             service.upsert_entity_payload('fixture','inventory','i-history',{**row,'stock':99})
         result = service.inventory_import_payload('fixture',{'items':[{'material':'fixture material','stock':2,'safetyStock':1,'unit':'kg'}]})
