@@ -114,6 +114,23 @@ const snapshots = {};
 const pageRequests = {};
 const conflictNotices = new Map();
 
+// Shared-device storage is for login-page branding only, not module configuration.
+const LOGIN_UI_FIELDS = ['appTitle', 'loginTitle', 'companyName', 'companyAddress',
+  'companyIndustry', 'companyPhone', 'loginMessage', 'themePrimary', 'themeAccent', 'themePanel'];
+function loginUiSettings(settings) {
+  return Object.fromEntries(LOGIN_UI_FIELDS
+    .filter(key => typeof settings?.[key] === 'string')
+    .map(key => [key, settings[key]]));
+}
+
+function cacheLoginUiSettings(settings) {
+  try {
+    localStorage.setItem('uiSettings', JSON.stringify(loginUiSettings(settings)));
+  } catch {
+    // Optional branding storage must not interrupt authentication or writes.
+  }
+}
+
 function headers(json = false) {
   return {
     ...(json ? { 'Content-Type': 'application/json' } : {}),
@@ -263,6 +280,10 @@ export function setAuthToken(token, accountId = null) {
       snapshots[key] = new Map();
     }
     state.pagination = {};
+    state.settings = mergeSettings(loginUiSettings(state.settings));
+    state.settingsVersion = null;
+    state.settingsFieldVersions = null;
+    cacheLoginUiSettings(state.settings);
     initialOrderDeletes = null;
     quietPulls = 0;
     state.customerRevision++;
@@ -417,11 +438,13 @@ export function configureStore({ refreshFn, syncUiFn, dashboardRefreshFn = () =>
 
 export function initializeStore() {
   try {
-    state.settings = mergeSettings(JSON.parse(localStorage.getItem('uiSettings') || 'null') || {});
+    state.settings = mergeSettings(loginUiSettings(JSON.parse(localStorage.getItem('uiSettings') || 'null')));
   } catch {
     state.settings = getDefaultSettings();
   }
 
+  // Replace legacy caches that may contain module-specific configuration.
+  cacheLoginUiSettings(state.settings);
   const today = getTodayText();
   state.reportRange.start = today.slice(0, 8) + '01';
   state.reportRange.end = today;
@@ -640,7 +663,7 @@ export function hydrateBootstrap(base = {}, source = '登入預載', refreshUi =
   state.settingsFieldVersions = base.settingsFieldVersions ?? null;
   state.dashboardSummary = base.dashboardSummary || null;
   state.glossOptions = base.glossOptions || ['PVA光', 'PVB光/油', '耐磨', '壓光', '其他'];
-  state.settings = mergeSettings(base.settings || state.settings);
+  state.settings = mergeSettings(base.settings || loginUiSettings(state.settings));
   changeCursor = Number(base.syncTick || 0);
   initializedRemote = true;
 
@@ -1364,11 +1387,7 @@ export function startStoreSync() {
 
 export function saveState() {
   normalizeStateData();
-  try {
-    localStorage.setItem('uiSettings', JSON.stringify(state.settings));
-  } catch {
-    // The optional preference cache must never interrupt queued record writes.
-  }
+  cacheLoginUiSettings(state.settings);
   const version = sessionVersion;
   saveQueue = saveQueue.then(() => {
     if (version === sessionVersion) return pushChanges();

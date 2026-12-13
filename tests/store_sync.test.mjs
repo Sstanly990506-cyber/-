@@ -1032,3 +1032,28 @@ test('page reload preserves edits and deletions left by a failed save', async ()
   assert.equal(reads,1);
   assert.equal(store.state.customers[0].id,'server');
 });
+
+test('shared-device UI cache keeps branding without carrying module settings to another account', async () => {
+  const cached = new Map([['uiSettings',JSON.stringify({
+    loginTitle:'Fixture title', moduleInternals:{orders:{pricingRules:{divisor:123}}},
+    modulePageNotes:{financeView:'fixture confidential note'},
+  })]]);
+  const store = await harness(async () => response({}), [], {
+    localStorage:{getItem:key=>cached.get(key),setItem:(key,value)=>cached.set(key,value)},
+  });
+  // Use a legacy cache to exercise the migration on initialization.
+  cached.set('uiSettings',JSON.stringify({loginTitle:'Fixture title',moduleInternals:{orders:{pricingRules:{divisor:123}}}}));
+  store.initializeStore();
+  assert.equal(store.state.settings.loginTitle,'Fixture title');
+  assert.equal(store.state.settings.moduleInternals,undefined);
+  assert.equal(JSON.parse(cached.get('uiSettings')).moduleInternals,undefined);
+  store.hydrateBootstrap({settings:{loginTitle:'Fixture title',moduleInternals:{orders:{pricingRules:{divisor:123}}}},
+    settingsVersion:'private-version',settingsFieldVersions:{private:'v'},initialPages:{customers:{items:[]}}});
+  await store.saveState();
+  assert.equal(JSON.parse(cached.get('uiSettings')).moduleInternals,undefined);
+  store.setAuthToken('other-account');
+  assert.equal(store.state.settings.moduleInternals,undefined);
+  assert.equal(store.state.settings.loginTitle,'Fixture title');
+  assert.equal(store.state.settingsVersion,null);
+  assert.equal(store.state.settingsFieldVersions,null);
+});
