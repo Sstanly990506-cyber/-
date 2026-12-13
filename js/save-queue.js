@@ -13,9 +13,11 @@ function openDatabase() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('sanqing-saves-v1', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('pending');
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error('本機儲存空間忙碌'));
-    request.onsuccess = () => resolve(request.result);
+    let failed = false;
+    const fail = error => { failed = true; reject(error); };
+    request.onerror = () => fail(request.error);
+    request.onblocked = () => fail(new Error('本機儲存空間忙碌'));
+    request.onsuccess = () => { if (failed) request.result.close(); else resolve(request.result); };
   });
 }
 
@@ -210,12 +212,19 @@ export function startSaveQueue(state, credentials, refresh, pull) {
     if (jobs.size) { refresh(new Set(['orders', 'inventoryItems', 'customers'])); void resumeAll(); }
     return prefix;
   }
-  const ready = initialize().catch(() => false);
+  const ready = initialize().catch(() => {
+    if (current()) { unreadable = true; paint(); }
+    db?.close();
+    return false;
+  });
 
   async function submit(entity, row, expected, send, canDetach = () => true) {
+    if (!current()) throw new Error('登入已變更');
+    if (!credentials.entities.includes(entity)) return send(row);
     const prefix = await Promise.race([ready, timeout(500)]);
     if (!current()) throw new Error('登入已變更');
-    if (!prefix || !credentials.entities.includes(entity)) return send(row);
+    if (prefix === undefined) throw new Error('本機待辦仍在讀取，請保留表單並稍後重試。');
+    if (!prefix || unreadable) throw new Error('無法確認本機待辦，請保留表單及瀏覽器資料，重新登入或聯絡管理員。');
     const slot = prefix + hex(await crypto.subtle.digest('SHA-256', encode(entity + ':' + row.id)));
     const op = crypto.randomUUID();
     const job = {entity, row:structuredClone(row), expected, slot, op, status:'儲存中'};

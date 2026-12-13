@@ -32,7 +32,11 @@ function harness(src, options={}) {
     });
     return tx;
   }};
-  const indexedDB={open(){const req={result:db};Promise.resolve().then(()=>req.onsuccess?.());return req}};
+  const indexedDB={open(){const req={result:db};Promise.resolve().then(async()=>{
+    if(options.openGate)await options.openGate();
+    if(options.openError){req.error=Error('fixture storage blocked');req.onerror?.();}
+    else req.onsuccess?.();
+  });return req}};
   const listeners=new Map();
   const win={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name)=>listeners.delete(name)};
   class Element {
@@ -51,7 +55,7 @@ function harness(src, options={}) {
   const read=async(url,token)=>{apiCalls.push({method:"GET",url});return options.read?options.read(url,token):{item:{_updatedAt:10}}};
   const request=async(url,opt)=>{apiCalls.push({method:"PUT",url,body:JSON.parse(opt.body)});return options.request?options.request(url,opt):{id:"o1",updatedAt:11}};
   const fakeGlobal={indexedDB,crypto:fakeCrypto,structuredClone:copy};
-  const env={readApiJson:read,requestApiJson:request,TextEncoder:textEncoder,TextDecoder:textDecoder,Uint8Array,Array,globalThis:fakeGlobal,indexedDB,crypto:fakeCrypto,structuredClone:copy,navigator:nav,window:win,document:doc,IDBKeyRange:{bound:(...args)=>args},atob:()=>"",setTimeout:()=>0,performance:{now:()=>0,clearMeasures(){},measure(){}},alert:m=>alerts.push(m),confirm:()=>true,URLSearchParams:class{constructor(o){this.o=o}toString(){return Object.entries(this.o).map(([k,v])=>k+"="+v).join("&")}}};
+  const env={readApiJson:read,requestApiJson:request,TextEncoder:textEncoder,TextDecoder:textDecoder,Uint8Array,Array,globalThis:fakeGlobal,indexedDB,crypto:fakeCrypto,structuredClone:copy,navigator:nav,window:win,document:doc,IDBKeyRange:{bound:(...args)=>args},atob:()=>"",setTimeout:(fn,ms)=>{if(options.expireInit&&ms===500)Promise.resolve().then(fn);return 0},performance:{now:()=>0,clearMeasures(){},measure(){}},alert:m=>alerts.push(m),confirm:()=>true,URLSearchParams:class{constructor(o){this.o=o}toString(){return Object.entries(this.o).map(([k,v])=>k+"="+v).join("&")}}};
   const run=new Function(...Object.keys(env),src.replace(/^import .*;\n/gm,"").replace(/^export /gm,"")+"\nreturn startSaveQueue;")(...Object.values(env));
   return {data,apiCalls,completedLocks,state,doc,nav,listeners,start:()=>run(state,{ownerId:"owner",key:"fixture",entities:["orders"]},()=>{},async()=>{}),seed:manual=>data.set("00:00",{slot:"00:00",op:"fixture-op",iv:[],data:JSON.stringify({entity:"orders",row:{id:"o1",orderNumber:"T1"},expected:10}),manual}),retryButton(){function find(el){if(!el||typeof el!=="object")return null;if(el.textContent==="核對並重試")return el;for(const child of el.children||[]){const r=find(child);if(r)return r}return null}return find(doc.body)}};
 }
@@ -79,4 +83,22 @@ async function runCases(src){
 }
 test('save queue respects shared manual state and operation ownership', async () => {
   for (const result of await runCases(source)) assert.equal(result.ok, true, result.name);
+});
+
+
+test('slow or unavailable queue initialization never bypasses pending records', async () => {
+  let release;
+  const slow=harness(source,{openGate:()=>new Promise(r=>release=r),expireInit:true});
+  slow.seed(true);slow.start();await settle();
+  let sent=0;
+  const submit=()=>slow.state.outbox.submit("orders",{id:"o1",orderNumber:"T1"},10,async()=>{sent++;return true});
+  await assert.rejects(submit(),/仍在讀取/);
+  assert.equal(sent,0);
+  assert.equal(slow.data.size,1);
+  release();await settle();
+  await assert.rejects(submit(),/待儲存/);
+  assert.equal(sent,0);
+  const broken=harness(source,{openError:true});broken.start();await settle();
+  await assert.rejects(broken.state.outbox.submit("orders",{id:"new",orderNumber:"T2"},0,async()=>{sent++;return true}),/無法確認本機待辦/);
+  assert.equal(sent,0);
 });
