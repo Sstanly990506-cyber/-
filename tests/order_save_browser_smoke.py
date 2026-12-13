@@ -527,7 +527,7 @@ def main():
                         created = page.evaluate("""async () => {
                           const storeUrl = performance.getEntriesByType('resource').map(entry => entry.name).find(url => url.includes('/js/store.js?'));
                           const {state} = await import(storeUrl);
-                          const res = await fetch('/api/users', {method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+state.authToken},body:JSON.stringify({action:'create_account',username:'draft-other',password:'other-fixture-pass-123',display:'另一位員工',role:'ops',allowedViews:['ordersView']})});
+                          const res = await fetch('/api/users', {method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+state.authToken},body:JSON.stringify({action:'create_account',username:'draft-other',password:'other-fixture-pass-123',display:'另一位員工',role:'ops',allowedViews:['ordersView'],adminPassword:'temporary-fixture-pass-123'})});
                           return {status:res.status, data:await res.json()};
                         }""")
                         assert created['status'] == 200, created

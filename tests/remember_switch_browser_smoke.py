@@ -9,7 +9,7 @@ with sync_playwright() as p:
  b=p.webkit.launch() if os.environ.get('SMOKE_BROWSER') == 'webkit' else p.chromium.launch(headless=True,executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None,args=['--no-sandbox']);c=b.new_context(ignore_https_errors=base_url.startswith('https://127.0.0.1:'));page=c.new_page();messages=[];requests=[]
  page.on('dialog',lambda d:(messages.append(d.message),d.accept()));page.on('request',lambda req:requests.append(req.url))
  api=p.request.new_context(base_url=base_url,ignore_https_errors=base_url.startswith('https://127.0.0.1:'));response=api.post('/api/users',data={'action':'login','username':'admin','password':'temporary-pass-123'});token=response.json()['token']
- result=api.post('/api/users',headers={'Authorization':'Bearer '+token},data={'action':'create_account','username':username,'display':'Second user','role':'viewer','allowedViews':[],'password':'different-pass-123'});assert result.ok, result.text()
+ result=api.post('/api/users',headers={'Authorization':'Bearer '+token},data={'action':'create_account','username':username,'display':'Second user','role':'viewer','allowedViews':[],'password':'different-pass-123','adminPassword':'temporary-pass-123'});assert result.ok, result.text()
  page.goto(base_url);page.locator('#username').fill('admin');page.locator('#password').fill('temporary-pass-123');page.locator('#rememberLogin').check();page.locator('#loginForm button[type=submit]').click();page.locator('#dashboardView:not(.hidden)').wait_for(timeout=10000)
  old_cookie=next(x for x in c.cookies() if x['name']=='__Secure-sanqing_remember')
  page.locator('#logoutBtn').click();page.locator('#loginView:not(.hidden)').wait_for();c.add_cookies([old_cookie])
