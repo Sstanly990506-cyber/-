@@ -79,7 +79,7 @@ export function startSaveQueue(state, credentials, refresh, pull) {
         const summary = document.createElement('summary');
         summary.textContent = '查看及比對內容';
         details.append(summary, fields);
-        entry.append(details, button('核對並重試', () => resume(job)));
+        entry.append(details, button('核對並重試', () => resume(job, true)));
         entry.append(button('移除本機待辦', async () => {
           if (!current() || busy(job) || !confirm('確認已核對並另存需要的內容？移除後將停止補送，不會刪除伺服器資料。')) return;
           try { await remove(job); } catch { alert('移除失敗，請重試。'); }
@@ -110,7 +110,7 @@ export function startSaveQueue(state, credentials, refresh, pull) {
       get.onsuccess = () => { if (get.result?.op === job.op) store.delete(job.slot); };
       return get;
     });
-    jobs.delete(job.slot);
+    if (jobs.get(job.slot) === job) jobs.delete(job.slot);
     paint();
     refreshJob(job);
   }
@@ -119,10 +119,11 @@ export function startSaveQueue(state, credentials, refresh, pull) {
     if (current()) refresh(new Set([job.entity === 'inventory' ? 'inventoryItems' : job.entity]));
   }
 
-  function problem(job, error) {
+  async function problem(job, error) {
+    if (!current() || jobs.get(job.slot) !== job) return;
     if (error.conflict || (error.httpStatus >= 400 && error.httpStatus < 500)) {
       job.manual = true;
-      void transact(db, store => {
+      await transact(db, store => {
         const get = store.get(job.slot);
         get.onsuccess = () => {
           if (get.result?.op === job.op) store.put({...get.result, manual:true}, job.slot);
@@ -130,41 +131,57 @@ export function startSaveQueue(state, credentials, refresh, pull) {
         return get;
       }).catch(() => { unreadable = true; paint(); });
     }
+    if (!current() || jobs.get(job.slot) !== job) return;
     job.status = !navigator.onLine ? '離線待補送' : error.conflict || error.httpStatus === 409
       ? '資料衝突，請比對' : '待核對 · ' + error.message;
     paint();
     refreshJob(job);
   }
 
-  async function resume(job) {
+  async function resume(job, explicitRetry = false) {
     if (!current() || busy(job) || jobs.get(job.slot) !== job) return;
     job.status = '核對中';
     paint();
     try {
       await navigator.locks.request(job.slot, async () => {
         if (!current()) return;
-        const saved = await transact(db, s => s.get(job.slot), 'readonly');
-        if (!current()) return;
-        if (saved?.op !== job.op) { jobs.delete(job.slot); paint(); refreshJob(job); await pull(); return; }
-        const {entity, row, expected, op} = job;
-        const token = state.authToken;
-        const {item} = await readApiJson('/api/save-check?' + new URLSearchParams({entity, id:row.id}), token);
-        if (!current()) return;
-        job.remote = item;
-        if (item?._saveOperation !== op) {
-          if ((item?._updatedAt || 0) !== expected) throw Object.assign(new Error('資料已更新'), {conflict:true});
-          const body = {...row, _expectedVersion:expected, _operationId:op};
-          if (entity === 'orders' && expected) delete body.sortOrder;
-          const result = await requestApiJson('/api/data/' + entity + '/' + encodeURIComponent(row.id), {
-            method:'PUT', requireOk:true, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'},
-            body:JSON.stringify(body),
-          });
-          if (result.id !== row.id || !Number.isSafeInteger(result.updatedAt) || result.updatedAt <= expected) throw new Error('未能確認儲存結果');
+        try {
+          const saved = await transact(db, s => s.get(job.slot), 'readonly');
+          if (!current()) return;
+          if (saved?.op !== job.op) {
+            if (jobs.get(job.slot) === job) jobs.delete(job.slot);
+            paint(); refreshJob(job); await pull(); return;
+          }
+          // Another tab may have marked this task for manual review while
+          // this tab was waiting for the same per-record lock.
+          if (saved.manual && !explicitRetry) {
+            job.manual = true;
+            job.status = '請手動核對';
+            paint(); refreshJob(job); return;
+          }
+          const {entity, row, expected, op} = job;
+          const token = state.authToken;
+          const {item} = await readApiJson('/api/save-check?' + new URLSearchParams({entity, id:row.id}), token);
+          if (!current()) return;
+          job.remote = item;
+          if (item?._saveOperation !== op) {
+            if ((item?._updatedAt || 0) !== expected) throw Object.assign(new Error('資料已更新'), {conflict:true});
+            const body = {...row, _expectedVersion:expected, _operationId:op};
+            if (entity === 'orders' && expected) delete body.sortOrder;
+            const result = await requestApiJson('/api/data/' + entity + '/' + encodeURIComponent(row.id), {
+              method:'PUT', requireOk:true, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'},
+              body:JSON.stringify(body),
+            });
+            if (result.id !== row.id || !Number.isSafeInteger(result.updatedAt) || result.updatedAt <= expected) throw new Error('未能確認儲存結果');
+          }
+          await remove(job);
+          if (current()) await pull();
+        } catch (error) {
+          // Persist a definite conflict before releasing the shared lock.
+          if (current()) await problem(job, error);
         }
-        await remove(job);
-        if (current()) await pull();
       });
-    } catch (error) { if (current()) problem(job, error); }
+    } catch (error) { if (current()) await problem(job, error); }
   }
 
   async function resumeAll() {
@@ -215,29 +232,45 @@ export function startSaveQueue(state, credentials, refresh, pull) {
     paint();
     if (!navigator.onLine && canDetach()) {
       job.detached = true;
-      problem(job, new Error('離線待補送'));
+      await problem(job, new Error('離線待補送'));
       return {pending:true};
     }
-    const work = navigator.locks.request(slot, async () => {
-      if (!current()) throw new Error('登入已變更');
-      const start = performance.now();
-      const result = await send({...row, _operationId:op});
-      const metric = 'sanqing:confirmed-' + entity;
-      performance.clearMeasures(metric);
-      performance.measure(metric, {start, end:performance.now()});
-      if (!result) throw new Error('請核對儲存結果');
-      await remove(job);
-      return result;
-    }).catch(async error => {
-      // Do not switch to background while a definitive rejection is being
-      // cleaned up: only the foreground form still owns that rejected input.
+    async function rejectJob(error) {
+      // Do not detach while cleaning up a definitive foreground rejection.
       job.rejected = true;
-      if (current()) {
-        if (!job.detached && ([400,403,409].includes(error.httpStatus) || error.conflict)) await remove(job);
-        else problem(job, error);
+      if (!current()) return;
+      if (!job.detached && ([400,403,409].includes(error.httpStatus) || error.conflict)) await remove(job);
+      else await problem(job, error);
+    }
+    const work = navigator.locks.request(slot, async () => {
+      try {
+        if (!current()) throw new Error('登入已變更');
+        const saved = await transact(db, s => s.get(slot), 'readonly');
+        if (!current()) throw new Error('登入已變更');
+        if (saved?.op !== op) {
+          await remove(job);
+          throw new Error('待辦已由其他分頁處理，請核對資料。');
+        }
+        if (saved.manual) {
+          job.manual = true;
+          throw new Error('待辦需要手動核對。');
+        }
+        const start = performance.now();
+        const result = await send({...row, _operationId:op});
+        const metric = 'sanqing:confirmed-' + entity;
+        performance.clearMeasures(metric);
+        performance.measure(metric, {start, end:performance.now()});
+        if (!result) throw new Error('請核對儲存結果');
+        await remove(job);
+        return result;
+      } catch (error) {
+        await rejectJob(error);
+        throw error;
       }
+    }).catch(async error => {
+      if (!job.rejected) await rejectJob(error);
       if (!job.detached) throw error;
-      if (current() && navigator.onLine && !error.httpStatus && !error.conflict) void resume(job);
+      if (current() && !job.manual && navigator.onLine && !error.httpStatus && !error.conflict) void resume(job);
     });
     const pending = {};
     const result = await Promise.race([work, timeout(140).then(() => pending)]);
