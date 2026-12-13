@@ -39,6 +39,33 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_simultaneous_writes_have_one_winner(self):
+        for entity, initial, field in [('inventory', {'stock': 1}, 'stock'),
+                                       ('orders', {'orderNumber':'W1','status':'未完成'}, 'sheetCount')]:
+            records.upsert_record(entity, 'same', dict(initial, id='same'))
+            original = records.get_record(entity,'same')
+            def update(value):
+                try:
+                    service.upsert_entity_payload('fixture', entity, 'same',
+                        {**original, field:value, '_expectedVersion':original['_updatedAt']})
+                    return 200
+                except service.ApiError as err:
+                    return err.status
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertCountEqual(pool.map(update, range(2,6)), [200,409,409,409])
+
+    def test_order_dates_shipment_and_audit(self):
+        for value in ('2026-02-29','2026-13-01','20260101',False):
+            with self.assertRaises(service.ApiError):
+                self.save('o', orderDate=value)
+        self.save('o', orderDate='2028-02-29', status='已送出', shippedAt='fake')
+        row = records.get_record('orders','o')
+        self.assertNotEqual(row['shippedAt'], 'fake')
+        self.save('o', status='已送出', shippedAt='other', unitPrice=2, pricingMode='sheet',
+                  machineType='BIG', note='test', _expectedVersion=row['_updatedAt'])
+        self.assertEqual(records.get_record('orders','o')['shippedAt'],row['shippedAt'])
+        self.assertTrue({'單價','計價方式','尺寸級距','備註'} <= {x['field'] for x in records.all_records('audits')})
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:
@@ -490,7 +517,9 @@ class PostgresAuditTests(unittest.TestCase):
     def test_taipei_date_is_used_by_dashboard_and_monthly_statement(self):
         self.save('midnight', billingCustomer='甲公司', orderDate='2026-11-30T16:05:00Z')
         self.save('literal', number='WO-2', billingCustomer='甲公司', orderDate='2026/12/1')
-        self.save('invalid', number='WO-3', billingCustomer='甲公司', orderDate='2026-12-99')
+        # Seed a malformed historical row directly. New API writes reject it.
+        records.upsert_record('orders','invalid',dict(id='invalid',orderNumber='WO-3',
+            status='已完成',billingCustomer='甲公司',orderDate='2026-12-99'))
         self.assertEqual(records.dashboard_counts(['orders'], '2026-12-01')['orders']['today'], 2)
         rows = records.list_statement_orders('甲公司', '2026-12', ['已完成'])
         self.assertEqual({row['id'] for row in rows}, {'midnight', 'literal'})

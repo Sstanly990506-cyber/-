@@ -29,6 +29,9 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
         # Preserve pre-existing legacy data while allowing other fields to be edited.
         if not valid and (field not in previous or type(value) is not type(previous[field]) or value != previous[field]):
             raise ApiError(f'{label}必須是有效的非負數字。', 400)
+    delivery = order.get('orderDate')
+    if delivery not in (None, '', previous.get('orderDate')) and business_day(delivery) is None:
+        raise ApiError('交貨日期必須是有效日期（YYYY-MM-DD）。', 400)
     names = {
         'billingCustomerId': (order.get('billingCustomer') or order.get('upstream'), previous.get('billingCustomer') or previous.get('upstream')),
         'upstreamCustomerId': (order.get('upstream'), previous.get('upstream')),
@@ -42,11 +45,12 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
         customer_id = customer_id or customers.get(str(name or '').strip().lower())
         if customer_id:
             order[field] = customer_id
-    order.pop('completedAt', None)
-    if order.get('status') == '已完成' and (previous or {}).get('status') != '已完成':
-        order['completedAt'] = datetime.now(timezone.utc).isoformat()
-    elif (previous or {}).get('completedAt'):
-        order['completedAt'] = previous['completedAt']
+    for field, status in (('completedAt', '已完成'), ('shippedAt', '已送出')):
+        order.pop(field, None)
+        if order.get('status') == status and previous.get('status') != status:
+            order[field] = datetime.now(timezone.utc).isoformat()
+        elif previous.get(field):
+            order[field] = previous[field]
     writes = [('orders', record_id, order)]
     linked_writes, linked_deletes, guards = order_receivable_changes(order, record_id, previous, receivables, orders)
     writes.extend(linked_writes)
@@ -56,7 +60,8 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
                              ('sheetCount','計算張數'), ('sheetCountText','數量'), ('sizeLength','天'), ('sizeWidth','地'),
                              ('sizeUnit','單位'), ('glossType','上光'), ('address','送貨地址'), ('orderNumber','工單編號'),
                              ('orderDate','交貨日期'), ('billingCustomer','客戶'), ('upstream','上游'), ('downstream','下游'),
-                             ('itemName','品名')):
+                             ('itemName','品名'), ('unitPrice','單價'), ('pricingMode','計價方式'),
+                             ('machineType','尺寸級距'), ('note','備註')):
             if previous.get(field) == order.get(field):
                 continue
             audit_id = str(uuid.uuid4())
@@ -64,7 +69,7 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
                 'id': audit_id, 'recordId': record_id, 'orderNumber': order.get('orderNumber') or previous.get('orderNumber'),
                 'field': label, 'before': previous.get(field), 'after': order.get(field),
                 'changedAt': datetime.now(timezone.utc).isoformat(),
-                'user': account.get('display') or account.get('username'), 'device': '工單 API',
+                'actorId': account.get('id'), 'user': account.get('display') or account.get('username'), 'device': '工單 API',
             }))
     return writes, linked_deletes, guards
 
