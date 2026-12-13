@@ -385,6 +385,22 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(records.get_record('orders', 'o2')['status'], '未完成')
         self.assertFalse(records.all_records('receivables'))
 
+    def test_inactive_customer_blocks_new_order_without_blocking_old_order(self):
+        records.upsert_record('customers','fixture-customer',{'name':'fixture company','active':True})
+        self.save(self.order(upstream='fixture company'))
+        original = records.get_record('orders','o1')
+        self.assertEqual(original['billingCustomerId'],'fixture-customer')
+        records.upsert_record('customers','fixture-customer',{'name':'fixture company','active':False})
+        self.save({**original,'note':'historical edit'})
+        current = records.get_record('orders','o1')
+        self.assertEqual(current['billingCustomerId'],'fixture-customer')
+        self.assertEqual(current['note'],'historical edit')
+        with self.assertRaises(service.ApiError) as caught:
+            self.save(self.order('o2','WO-2',upstream='fixture company'))
+        self.assertEqual(caught.exception.status,409)
+        self.assertIsNone(records.get_record('orders','o2'))
+        self.assertEqual(len(records.all_records('receivables')),1)
+
     def test_inventory_history_tracks_mutations_not_unchanged_notes(self):
         self.upsert_inventory_history_fixture()
         row = records.get_record('inventory','i-history')

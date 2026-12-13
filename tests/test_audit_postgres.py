@@ -54,6 +54,19 @@ class PostgresAuditTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 self.assertCountEqual(pool.map(update, range(2,6)), [200,409,409,409])
 
+    def test_order_customer_guard_rejects_concurrent_deactivation(self):
+        records.upsert_record('customers','fixture-customer',{'name':'fixture company','active':True})
+        original = service.write_record_batch
+        def deactivate_then_write(*args, **kwargs):
+            records.upsert_record('customers','fixture-customer',{'name':'fixture company','active':False})
+            return original(*args, **kwargs)
+        with patch.object(service,'write_record_batch',side_effect=deactivate_then_write):
+            with self.assertRaises(service.ApiError) as caught:
+                self.save('fixture-order',upstream='fixture company')
+        self.assertEqual(caught.exception.status,409)
+        self.assertIsNone(records.get_record('orders','fixture-order'))
+        self.assertFalse(records.all_records('receivables'))
+
     def test_inventory_history_only_records_winning_transaction(self):
         service.upsert_entity_payload('fixture','inventory','fixture-stock',
             {'material':'fixture stock','stock':4,'safetyStock':1,'unit':'kg'})

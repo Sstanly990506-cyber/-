@@ -7,7 +7,7 @@ from api import storage
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal
-from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entity
+from api.records import customer_candidates_by_name, orders_by_number, related_receivables, snapshot_entity
 
 
 def _amount(value):
@@ -38,11 +38,20 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
         'downstreamCustomerId': (order.get('downstream'), previous.get('downstream')),
     }
     unmatched = [name for field, (name, old) in names.items() if name and (name != old or not previous.get(field))]
-    customers = customer_ids_by_name(unmatched)
+    customers = customer_candidates_by_name(unmatched, include_inactive=True)
+    customer_guards = {}
     for field, (name, old) in names.items():
         order.pop(field, None)
         customer_id = previous.get(field) if name and name == old else None
-        customer_id = customer_id or customers.get(str(name or '').strip().lower())
+        if not customer_id:
+            candidates = customers.get(str(name or '').strip().lower(), [])
+            active = [row for row in candidates if row['active']]
+            if candidates and not active and name != old:
+                raise ApiError('這個客戶已停用，請先核對或重新啟用客戶再建立交易。', 409, conflict=True)
+            if len(active) == 1:
+                selected = active[0]
+                customer_id = selected['id']
+                customer_guards[('customers', customer_id)] = int(selected['version'])
         if customer_id:
             order[field] = customer_id
     for field, status in (('completedAt', '已完成'), ('shippedAt', '已送出')):
@@ -54,6 +63,7 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
     writes = [('orders', record_id, order)]
     linked_writes, linked_deletes, guards = order_receivable_changes(order, record_id, previous, receivables, orders)
     writes.extend(linked_writes)
+    guards.update(customer_guards)
     guards[('orders', record_id)] = int((previous or {}).get('_updatedAt') or 0)
     if previous:
         for field, label in (('totalPrice', '總價'), ('status', '狀態'), ('actualCost', '實際成本'),

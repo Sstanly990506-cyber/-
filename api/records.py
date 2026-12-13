@@ -1002,14 +1002,15 @@ def line_order_page(customer, statuses, page, size, *, customer_id=''):
     return rows, rows[0]['total'] if rows else 0, rows[0]['legacy'] if rows else False
 
 
-def customer_ids_by_name(names, *, include_inactive=False):
+def customer_candidates_by_name(names, *, include_inactive=False):
     names = {str(name).strip().lower() for name in names if name}
     if not names:
         return {}
     ensure_record_storage()
     if storage.DATABASE_URL:
         with storage.get_read_connection() as conn, conn.cursor() as cur:
-            cur.execute("""SELECT lower(btrim(data_json->>'name')) AS name, record_id AS id
+            cur.execute("""SELECT lower(btrim(data_json->>'name')) AS name, record_id AS id,
+                    data_json->'active' IS DISTINCT FROM 'false'::jsonb AS active, updated_at AS version
                 FROM app_records WHERE entity='customers' AND NOT deleted
                   AND (%s OR data_json->'active' IS DISTINCT FROM 'false'::jsonb)
                   AND lower(btrim(data_json->>'name')) = ANY(%s)""", (include_inactive, sorted(names)))
@@ -1017,13 +1018,19 @@ def customer_ids_by_name(names, *, include_inactive=False):
     else:
         with RECORDS_LOCK:
             rows = _load_local().get('customers', {})
-        candidates = [{'name': str(row['data'].get('name') or '').strip().lower(), 'id': rid}
+        candidates = [{'name': str(row['data'].get('name') or '').strip().lower(), 'id': rid,
+                       'active': row['data'].get('active') is not False, 'version': row['updatedAt']}
                       for rid, row in rows.items() if not row.get('deleted') and (include_inactive or row['data'].get('active') is not False)]
     matched = {}
     for row in candidates:
         if row['name'] in names:
-            matched.setdefault(row['name'], []).append(row['id'])
-    return {name: ids[0] for name, ids in matched.items() if len(ids) == 1}
+            matched.setdefault(row['name'], []).append(row)
+    return matched
+
+
+def customer_ids_by_name(names, *, include_inactive=False):
+    matched = customer_candidates_by_name(names, include_inactive=include_inactive)
+    return {name: rows[0]['id'] for name, rows in matched.items() if len(rows) == 1}
 
 
 def _statement_orders(customer, month, statuses, customer_id, *, cur=None, local=None):
