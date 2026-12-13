@@ -7,6 +7,7 @@ export const PRESENCE_FIELDS = {
 };
 
 export function capturePresenceCursor(target, point) {
+  if (!target?.closest || !point) return null;
   const field=target.closest('input[id],select[id]');
   const row=target.closest('tr[data-edit]');
   const anchor=field && PRESENCE_FIELDS[field.id] ? field : row;
@@ -49,6 +50,7 @@ export function initializePresence({state,getView}) {
     return peer.orderNumber?`查看 ${peer.orderNumber}`:'查看工單列表';
   }
   function paint() {
+    if(stopped)return;
     clearMarkers();
     const banner=document.getElementById('orderPresence');
     const active=getView()==='ordersView' && !!state.authToken && !document.hidden;
@@ -84,12 +86,15 @@ export function initializePresence({state,getView}) {
       pointer.append(arrow,name);layer.append(pointer);
     }
   }
-  let lastSent = 0, lastBody = '', focusTimer;
+  let lastSent = 0, lastBody = '', focusTimer, activeRequest;
   async function heartbeat() {
     const active=getView()==='ordersView' && !!state.authToken && !document.hidden;
-    if(!active){peers=[];paint();}
-    if(busy || stopped)return;
-    if(!active && !wasActive){peers=[];paint();return;}
+    if(stopped)return;
+    if(!active){
+      if(wasActive || peers.length){peers=[];state.collaborating=false;paint();}
+      if(!wasActive)return;
+    }
+    if(busy)return;
     const token=state.authToken,version=generation;
     if(!token){wasActive=false;peers=[];paint();return;}
     wasActive=active;
@@ -105,7 +110,7 @@ export function initializePresence({state,getView}) {
     const body=JSON.stringify({clientId,active,orderId,orderNumber:number,field,editing:active && isForm(),moving:!!dragging,cursor:active?cursor:null});
     if(active && connected && !peers.length && body===lastBody && Date.now()-lastSent<6000)return;
     busy=true;lastSent=Date.now();lastBody=body;
-    const controller=new AbortController();
+    const controller=activeRequest=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),6000);
     try{
       const response=await fetch('/api/presence',{
@@ -114,15 +119,18 @@ export function initializePresence({state,getView}) {
       });
       if(!response.ok)throw new Error('presence unavailable');
       const data=await response.json();
-      if(version!==generation || state.authToken!==token || !active || getView()!=='ordersView' || document.hidden)return;
+      if(stopped || version!==generation || state.authToken!==token || !active || getView()!=='ordersView' || document.hidden)return;
       peers=(data.peers || []).filter(peer=>data.serverTime-peer.updatedAt<data.ttlMs);
       connected=true;paint();
     }catch{
-      if(version===generation){peers=[];connected=false;paint();}
-    }finally{clearTimeout(timeout);busy=false;state.collaborating=peers.length>0;}
+      if(!stopped && version===generation){peers=[];connected=false;paint();}
+    }finally{
+      clearTimeout(timeout);if(activeRequest===controller)activeRequest=null;
+      busy=false;if(!stopped && version===generation)state.collaborating=peers.length>0;
+    }
   }
   function sample(event) {
-    if(getView()!=='ordersView')return;
+    if(stopped || getView()!=='ordersView')return;
     const point=event.touches?.[0] || event;
     const target=event.touches ? document.elementFromPoint?.(point.clientX,point.clientY) || event.target : event.target;
     const next=capturePresenceCursor(target,point);
@@ -131,19 +139,40 @@ export function initializePresence({state,getView}) {
   document.addEventListener('pointermove',sample,{passive:true});
   document.addEventListener('touchstart',sample,{passive:true});
   document.addEventListener('touchmove',sample,{passive:true});
-  document.addEventListener('focusin',event=>{
+  const onFocus=event=>{
+    if(stopped)return;
     cursor=null;
     if(PRESENCE_FIELDS[event.target.id]){
       const rect=event.target.getBoundingClientRect();
       cursor=capturePresenceCursor(event.target,{clientX:rect.left+8,clientY:rect.top+rect.height/2});
     }
     clearTimeout(focusTimer);focusTimer=setTimeout(heartbeat,150);
-  });
+  };
+  const onVisibility=()=>{if(document.hidden){peers=[];state.collaborating=false;paint();}void heartbeat();};
+  const onAuth=()=>{
+    generation++;activeRequest?.abort();peers=[];state.collaborating=false;
+    connected=false;wasActive=false;cursor=null;lastBody='';paint();
+  };
+  document.addEventListener('focusin',onFocus);
   document.addEventListener('scroll',paint,{passive:true,capture:true});
   window.addEventListener('resize',paint);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){peers=[];paint();}void heartbeat();});
-  window.addEventListener('app:auth-changed',()=>{generation++;peers=[];connected=false;wasActive=false;cursor=null;paint();});
+  document.addEventListener('visibilitychange',onVisibility);
+  window.addEventListener('app:auth-changed',onAuth);
   function loop(){if(stopped)return;void heartbeat();timer=setTimeout(loop,1000);}
-  loop();
-  return ()=>{stopped=true;clearTimeout(timer);clearTimeout(focusTimer);peers=[];clearMarkers();layer.remove();};
+  paint();loop();
+  return ()=>{
+    if(stopped)return;
+    stopped=true;generation++;activeRequest?.abort();clearTimeout(timer);clearTimeout(focusTimer);
+    document.removeEventListener?.('pointermove',sample);
+    document.removeEventListener?.('touchstart',sample);
+    document.removeEventListener?.('touchmove',sample);
+    document.removeEventListener?.('focusin',onFocus);
+    document.removeEventListener?.('scroll',paint,true);
+    document.removeEventListener?.('visibilitychange',onVisibility);
+    window.removeEventListener?.('resize',paint);
+    window.removeEventListener?.('app:auth-changed',onAuth);
+    peers=[];state.collaborating=false;clearMarkers();layer.remove();
+    const banner=document.getElementById('orderPresence');
+    if(banner){banner.replaceChildren();banner.hidden=true;}
+  };
 }

@@ -31,6 +31,7 @@ function domHarness(fetch){
     children=[];listeners=new Map();isConnected=true;value='';hidden=false;
     classList={add(){},remove(){}};style={setProperty(){},removeProperty(){}};
     addEventListener(name,fn){const list=this.listeners.get(name)||[];list.push(fn);this.listeners.set(name,list);}
+    removeEventListener(name,fn){this.listeners.set(name,(this.listeners.get(name)||[]).filter(item=>item!==fn));}
     emit(name,event={}){for(const fn of this.listeners.get(name)||[])fn(event);}
     append(...items){this.children.push(...items);}replaceChildren(...items){this.children=items;}
     setAttribute(){}remove(){this.isConnected=false;}
@@ -71,4 +72,30 @@ test('no presence is sent while outside the orders module',async()=>{
   let calls=0;const h=domHarness(async()=>{calls++;return reply();});h.setView('dashboardView');
   const mod=await module(h.context);const stop=mod.initializePresence({state:h.state,getView:h.view});await settle();
   assert.equal(calls,0);stop();
+});
+
+test('stopping presence aborts pending work, removes listeners and prevents late painting',async()=>{
+  let release,signal;const h=domHarness(async(url,options)=>{
+    signal=options.signal;
+    await new Promise(resolve=>{release=resolve;});return reply();
+  });
+  const mod=await module(h.context);const stop=mod.initializePresence({state:h.state,getView:h.view});
+  await settle();
+  const layer=h.document.body.children[0];
+  stop();stop();
+  assert.equal(signal.aborted,true);
+  assert.equal(h.state.collaborating,false);
+  assert.equal([...h.document.listeners.values(),...h.window.listeners.values()].flat().length,0);
+  release();await settle();
+  assert.equal(layer.children.length,0);
+  assert.equal(h.elements.get('orderPresence').hidden,true);
+});
+test('changing accounts and hiding the tab immediately clear collaboration state',async()=>{
+  const h=domHarness(async()=>reply());
+  const mod=await module(h.context);const stop=mod.initializePresence({state:h.state,getView:h.view});await settle();
+  assert.equal(h.state.collaborating,true);
+  h.state.authToken='B';h.window.emit('app:auth-changed');
+  assert.equal(h.state.collaborating,false);
+  h.document.hidden=true;h.document.emit('visibilitychange');
+  assert.equal(h.state.collaborating,false);stop();
 });
