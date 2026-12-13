@@ -1,3 +1,4 @@
+import { batchProgress, confirmPrintSelection } from './order-batch.js';
 import { createBusyAction } from './busy-action.js';
 import {
   fillPriceMatrixFromCustomer,
@@ -797,13 +798,15 @@ export function bindOrderEvents(state, saveState, renderAll) {
   window.addEventListener('app:auth-changed', () => setBatch(false));
   run.onclick = async () => {
     if (run.disabled) return;
-    const rows = [...document.querySelectorAll('#ordersTbody.selecting .batch-select:checked')]
-      .map(el => state.orders.find(r => r.id === el.closest('tr').dataset.edit)).filter(Boolean);
+    const selected = [...document.querySelectorAll('#ordersTbody.selecting .batch-select:checked')];
+    const rows = selected.map(el => state.orders.find(r => r.id === el.closest('tr').dataset.edit));
+    if (rows.some(row => !row)) return alert('勾選的工單清單已變動，請重新選取。');
     if (!rows.length) return alert('請先勾選工單。');
     const status = action.value;
     const settings = getOrderModuleSettings(state);
     if (status === '列印') {
       if (settings.showExport === false) return alert('目前停用列印。');
+      if (!confirmPrintSelection(rows, id => state.outbox?.has('orders',id), confirm, alert)) return;
       return openOrderExportWindowFromModule(rows);
     }
     if (settings.quickActions?.[status] === false || !getEnabledOrderStatuses(state).includes(status)) return alert('目前停用這項操作。');
@@ -818,10 +821,15 @@ export function bindOrderEvents(state, saveState, renderAll) {
         if (token !== state.authToken) return;
         await saveOrderConfirmed({...order,status,updatedAt:new Date().toISOString()},order._updatedAt);
         if (token !== state.authToken) return;
-        report.textContent = '已確認 ' + (++done) + ' / ' + rows.length;
+        selected[done].checked = false;
+        done += 1;
+        report.textContent = done === rows.length ? batchProgress(rows, done) : '已確認 ' + done + ' / ' + rows.length;
       }
     } catch (error) {
-      if (token === state.authToken) report.textContent = '已確認 ' + done + ' 筆，已停止，請核對 ' + rows[done].orderNumber + '。' + error.message;
+      if (token === state.authToken) {
+        selected[done].checked = false;
+        report.textContent = batchProgress(rows, done, error);
+      }
     } finally { run.disabled = batch.disabled = action.disabled = false; }
   };
   $('orderHelpers').onclick = () => { $('entryHelpers').hidden = !$('entryHelpers').hidden; };
