@@ -787,7 +787,24 @@ async function pushChanges() {
   if ([...changedEntities].some(entity => dashboardEntities.has(entity))) refreshDashboardInBackground();
 }
 
+const pendingRecords = new Set();
 export async function saveRecordConfirmed(key, record, expectedVersion) {
+  const id = JSON.stringify([sessionVersion,key,record.id]);
+  if (pendingRecords.has(id)) throw new Error('這筆資料正在儲存中。');
+  pendingRecords.add(id);
+  const started = globalThis.performance?.now?.();
+  try {
+    return await sendConfirmedRecord(key, record, expectedVersion);
+  } finally {
+    pendingRecords.delete(id);
+    if (started != null) {
+      globalThis.performance.clearMeasures?.('sanqing:record');
+      globalThis.performance.measure?.('sanqing:record',{start:started});
+    }
+  }
+}
+
+async function sendConfirmedRecord(key, record, expectedVersion) {
   const version = sessionVersion;
   const result = await requestWithTimeout(`/api/data/${ENTITY_MAP[key]}/${encodeURIComponent(record.id)}`, {
     method: 'PUT', headers: headers(true),
@@ -808,6 +825,7 @@ export async function saveRecordConfirmed(key, record, expectedVersion) {
     snapshots[key].set(record.id, JSON.stringify(saved));
   }
   if (key === 'customers') state.customerRevision++;
+  try { orderChannel?.postMessage('changed'); } catch { /* polling remains active */ }
   if (!record._operationId) refresh(new Set([key]));
   if (dashboardEntities.has(ENTITY_MAP[key])) refreshDashboardInBackground();
   return true;
@@ -1244,6 +1262,7 @@ async function pullServerChanges() {
 }
 
 // Polling remains active for writes outside the batch API and missed events.
+let lastLiveSignal = 0;
 function startLiveUpdates() {
   if (typeof window === 'undefined' || !window.TextDecoderStream) return;
   let active, retry, pending;
@@ -1251,6 +1270,7 @@ function startLiveUpdates() {
     clearTimeout(retry);
     clearTimeout(pending);
     active?.abort();
+    lastLiveSignal = 0;
     const token = state.authToken;
     if (!token || document.hidden || !navigator.onLine) return;
     const controller = active = new AbortController();
@@ -1262,10 +1282,13 @@ function startLiveUpdates() {
       if ([204,401,403,404].includes(res.status)) { delay = 0; return; }
       if (!res.ok || !res.headers.get('Content-Type')?.includes('text/event-stream')) return;
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = '';
+      let buffer = '', connected = false;
       while (controller === active) {
         const {value,done} = await reader.read();
         if (done) break;
+        if (controller !== active) break;
+        connected = true;
+        lastLiveSignal = Date.now();
         buffer += value;
         const events = buffer.split('\n\n');
         buffer = events.pop();
@@ -1276,10 +1299,11 @@ function startLiveUpdates() {
           }, 100);
         }
       }
-      delay = 1500;
+      if (connected) delay = 1500;
     } catch { /* normal on disconnect */ }
     finally {
       clearTimeout(timeout);
+      if (active === controller) lastLiveSignal = 0;
       if (delay && active === controller) retry = setTimeout(connect, delay);
     }
   }
@@ -1307,7 +1331,7 @@ export function startStoreSync() {
   }
   // Foreground tabs check sooner; one in-flight pull per session prevents a
   // slow connection from accumulating overlapping requests. Hidden tabs rest.
-  let skippedIdleTick = false;
+  let skippedIdleTick = false, lastCheck = 0;
   let lastActivity = Date.now();
   const active = () => { lastActivity = Date.now(); };
   document.addEventListener?.('pointerdown', active, { passive: true });
@@ -1316,8 +1340,11 @@ export function startStoreSync() {
     const now = Date.now();
     const idle = quietPulls && now - lastActivity >= 3000 && !state.collaborating;
     if (document.hidden) return;
-    if (idle && !skippedIdleTick) { skippedIdleTick = true; return; }
+    if (idle && lastLiveSignal && now - lastLiveSignal < 12000) {
+      if (now - lastCheck < 11500) return;
+    } else if (idle && !skippedIdleTick) { skippedIdleTick = true; return; }
     skippedIdleTick = false;
+    lastCheck = now;
     void pullServerState();
   }, 3000);
   document.addEventListener?.('visibilitychange', () => {

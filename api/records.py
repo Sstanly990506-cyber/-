@@ -1787,3 +1787,54 @@ def order_history(rid):
             return [(r['version'], r['snapshot']) for r in cur.fetchall()]
     with RECORDS_LOCK:
         return _load_local().get('orders', {}).get(rid, {}).get('history', [])[-30:][::-1]
+
+
+def suggest_companies(query):
+    """Rank suggestions only. Never use approximate matches for customer IDs."""
+    ensure_record_storage()
+    key = ''.join(str(query or '').lower().split())
+    if not key or len(key) > 100:
+        return []
+    fuzzy = 2 <= len(key) <= 12 and key.isalpha()
+    if storage.DATABASE_URL:
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute(r"""
+                WITH candidates AS MATERIALIZED (
+                    SELECT record_id, data_json,
+                      lower(regexp_replace(data_json->>'name','[[:space:]]+','','g')) AS n,
+                      lower(regexp_replace(data_json->>'aliases','[[:space:]]+','','g')) AS a,
+                      regexp_replace(data_json->>'phone','[^0-9]','','g') AS tel
+                    FROM app_records WHERE entity='customers' AND NOT deleted
+                ), ranked AS (
+                    SELECT *, CASE WHEN n=%(key)s THEN 0 WHEN a=%(key)s THEN 1
+                      WHEN strpos(n,%(key)s)>0 OR strpos(a,%(key)s)>0 OR strpos(tel,%(key)s)>0
+                        OR strpos(lower(data_json->>'address'),%(key)s)>0
+                        OR strpos(data_json->>'taxId',%(key)s)>0 THEN 2
+                      WHEN %(fuzzy)s AND length(n)>=length(%(key)s) AND
+                        (SELECT count(*) FROM generate_series(1,length(%(key)s)) i
+                         WHERE substr(n,i,1)<>substr(%(key)s,i,1))=1 THEN 3 END AS score
+                    FROM candidates WHERE n<>''
+                ) SELECT data_json, score FROM ranked WHERE score IS NOT NULL
+                  ORDER BY score, length(n), record_id LIMIT 5
+                """,dict(key=key,fuzzy=fuzzy))
+            rows = [(r['score'],r['data_json']) for r in cur.fetchall()]
+    else:
+        rows = []
+        for row in snapshot_entity('customers'):
+            name, alias = (''.join(str(row.get(k) or '').lower().split()) for k in ('name','aliases'))
+            if not name:
+                continue
+            phone = ''.join(c for c in str(row.get('phone') or '') if c.isdigit())
+            if name == key:
+                rank = 0
+            elif alias == key:
+                rank = 1
+            elif any(key in v for v in (name,alias,phone,str(row.get('address') or '').lower(),str(row.get('taxId') or ''))):
+                rank = 2
+            elif fuzzy and len(name)>=len(key) and sum(a!=b for a,b in zip(key,name))==1:
+                rank = 3
+            else:
+                continue
+            rows.append((rank,row))
+        rows.sort(key=lambda x:(x[0],len(x[1]['name']),x[1]['id']))
+    return [dict(name=row.get('name'),address=row.get('address'),similar=rank==3) for rank,row in rows[:5]]

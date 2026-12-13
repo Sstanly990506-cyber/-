@@ -1128,3 +1128,9 @@ def revert_version(token, payload):
         return write_record_batch(writes,deletes,expected_versions=guards,unique_orders=True,unique_receivable_links=True)
     except (DuplicateOrderNumber,RecordConflict) as err:
         raise ApiError(str(err),409,conflict=True) from err
+
+
+def company_suggestions(token, query):
+    require_entity_access(token, 'customers')
+    from api.records import suggest_companies
+    return {'ok':True, 'items':suggest_companies(query)}

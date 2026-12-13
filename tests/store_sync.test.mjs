@@ -899,3 +899,25 @@ test('recording login does not trigger another dashboard calculation', async () 
   await store.saveState();
   assert.deepEqual(requests, ['/api/data/events/login']);
 });
+
+test('confirmed customer save rejects duplicate in flight and releases after failure', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let writes = 0;
+  const store = await harness(async (url, options) => {
+    if (options?.method === 'PUT') {
+      writes++;
+      await gate;
+      if (writes === 1) return {ok:false,status:409,json:async()=>({error:'conflict'})};
+    }
+    return {ok:true,status:200,json:async()=>({ok:true,id:'c1',updatedAt:3})};
+  });
+  const save = () => store.saveRecordConfirmed('customers',{id:'c1',name:'fixture'},2);
+  const first = save();
+  await assert.rejects(save(),/正在儲存/);
+  assert.equal(writes,1);
+  release();
+  await assert.rejects(first,/conflict/);
+  assert.equal(await save(),true);
+  assert.equal(writes,2);
+});

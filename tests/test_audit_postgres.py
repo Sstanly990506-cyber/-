@@ -86,6 +86,15 @@ class PostgresAuditTests(unittest.TestCase):
                 self.save('event',number='TEST-E',status='未完成')
                 self.assertEqual(next(events).payload,'')
 
+    def test_ranked_customer_suggestions_do_not_change_exact_lookup(self):
+        for rid,name in [('1','三青'),('2','三青印刷'),('3','三清實業')]:
+            records.upsert_record('customers',rid,dict(id=rid,name=name,phone='02-5555-6789'))
+        result = service.company_suggestions('fixture','三 青')['items']
+        self.assertEqual([row['name'] for row in result],['三青','三青印刷','三清實業'])
+        self.assertTrue(result[-1]['similar'])
+        self.assertEqual(len(records.suggest_companies('6789')),3)
+        self.assertEqual(records.list_records('customers',query='三青',exact_name=True)['total'],1)
+
     def test_recover_completed_order_once(self):
         self.save('rec', number='ZZ-101', billingCustomer='虛構紙業', _expectedVersion=0)
         self.assertEqual(records.list_records('orders', query='ZZ-101 紙業')['total'], 1)

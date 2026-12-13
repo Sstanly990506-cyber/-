@@ -6,7 +6,7 @@ from api.order_draft_key import line_push_key_payload, order_draft_key_payload
 from api.local_ai import public_config, demo_session, chat_payload, preview_payload, confirm_payload, stop_payload, session_payload, ticket_payload
 
 from api.service import (
-    order_versions, revert_version, check_save_payload, customer_activity, recycle_page, restore_deleted_order,
+    company_suggestions, order_versions, revert_version, check_save_payload, customer_activity, recycle_page, restore_deleted_order,
     backup_payload,
     bootstrap_payload,
     capacity_payload,
@@ -69,6 +69,7 @@ def log_filters(query):
 
 
 GET_ROUTES = {
+    "/api/company-suggestions": lambda token, query: (company_suggestions, (token,query_value(query,"q"))),
     '/api/customer-activity': lambda token, query: (customer_activity, (token, query_value(query, 'customerId'))),
     '/api/admin/order-versions': lambda token, query: (order_versions, (token, query_value(query,'number'))),
     '/api/admin/deleted-orders': lambda token, query: (recycle_page, (token,*cursor_values(query))),

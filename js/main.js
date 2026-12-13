@@ -244,6 +244,39 @@ async function restoreRememberedSession() {
   }
 }
 
+let shortcutsDirty = true;
+function viewCounts(visit) {
+  if (!state.accountId || !state.authToken) return {};
+  try {
+    const key = 'sanqing.favorites.' + state.accountId;
+    const counts = JSON.parse(localStorage.getItem(key) || '{}');
+    if (visit) {
+      counts[visit] = (Number(counts[visit]) || 0) + 1;
+      localStorage.setItem(key,JSON.stringify(counts));
+      shortcutsDirty = true;
+    }
+    return counts || {};
+  } catch { return {}; }
+}
+
+function renderShortcuts() {
+  const visibleModules = MODULE_DEFINITIONS.filter(module =>
+    !['loginView','dashboardView','settingsView'].includes(module.id) && hasViewPermission(module.id));
+  const counts = viewCounts();
+  const shortcuts = $('frequentViews');
+  const favorites = visibleModules.filter(m => counts[m.id] >= 2)
+    .sort((a,b) => counts[b.id] - counts[a.id]).slice(0,3);
+  shortcuts.hidden = !favorites.length;
+  shortcuts.replaceChildren(...favorites.map(module => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn small';
+    button.textContent = '常用 · ' + (state.settings?.moduleLabels?.[module.id] || module.label);
+    button.onclick = () => { if (hasViewPermission(module.id)) openDashboardTarget(module.id); };
+    return button;
+  }));
+}
+
 function renderDashboardNavCards() {
   const grid = $('dashboardNavGrid');
   if (!grid) return;
@@ -271,6 +304,7 @@ function renderDashboardNavCards() {
 
 function applyRoleUi() {
   renderDashboardNavCards();
+  shortcutsDirty = true;
   $('settingsBtn')?.classList.toggle('hidden', state.userRole !== 'admin');
   $('dashboardPriorities')?.classList.toggle('hidden', state.userRole === 'driver');
   document.querySelectorAll('.nav-card').forEach((card) => {
@@ -481,6 +515,7 @@ function renderAll(changedKeys = null) {
   if (changedKeys instanceof Set && !viewRecords[activeViewId]?.some(key => changedKeys.has(key))) return;
   switch (activeViewId) {
     case 'dashboardView':
+      if (shortcutsDirty) { renderShortcuts(); shortcutsDirty = false; }
       renderDashboard();
       break;
     case 'customersView':
@@ -546,13 +581,21 @@ function showView(id) {
   }
   if (id !== 'loginView') mountInternalViews();
   if (activeViewId === 'ordersView' && id !== 'ordersView') cancelOrderRecognition();
+  const started = performance.now();
+  if (activeViewId !== id && !['loginView','dashboardView','settingsView'].includes(id)) viewCounts(id);
   activeViewId = id;
+  if (id === 'dashboardView') shortcutsDirty = true;
   views.forEach((v) => $(v)?.classList.add('hidden'));
   const panel = $(id);
   panel?.classList.remove('hidden');
   panel?.classList.remove('view-entering');
   if (panel && id !== 'loginView') {
-    window.requestAnimationFrame(() => panel.classList.add('view-entering'));
+    window.requestAnimationFrame(() => {
+      if (activeViewId !== id) return;
+      panel.classList.add('view-entering');
+      performance.clearMeasures('sanqing:page');
+      performance.measure('sanqing:page',{start:started});
+    });
   }
   if (id === 'ordersView') {
     state.orderScreen = 'list';

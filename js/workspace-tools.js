@@ -23,11 +23,26 @@ export function bindWorkspaceTools(state, allowed, navigate, pull) {
     });
     observer.observe({entryTypes:['resource']});
   }
+  if (globalThis.PerformanceObserver) {
+    const labels = {'sanqing:login-to-view':'登入至首頁','sanqing:draft-wait':'本機草稿',
+      'sanqing:order-save':'工單儲存','sanqing:page':'切換頁面','sanqing:record':'資料儲存','sanqing:confirmed-orders':'工單背景確認','sanqing:confirmed-customers':'客戶背景確認'};
+    new PerformanceObserver(list => {
+      if (!state.authToken) return;
+      for (const e of list.getEntries()) {
+        if (!Object.hasOwn(labels,e.name)) continue;
+        samples.push({name:labels[e.name],ms:Math.round(e.duration),operation:true});
+        if (samples.length > 200) samples.shift();
+      }
+    }).observe({entryTypes:['measure']});
+  }
   $('showTiming').onclick = () => {
     const slow = samples.filter(row => row.ms >= 1000);
     timingReport.textContent = [
       navigator.onLine ? '瀏覽器在線' : '目前離線',
-      '本次登入最近 ' + samples.length + ' 次 API 請求，超過一秒 ' + slow.length + ' 次',
+      '本次登入最近 ' + samples.length + ' 筆操作及請求，達一秒 ' + slow.length + ' 次',
+      ...slow.slice(-5).map(row => row.name + ' ' + row.ms + ' ms · ' + (row.operation ? '操作總時間' :
+        row.server == null ? '缺少伺服器計時' : row.server >= row.ms * 0.6 ? '伺服器處理占多數' : '請檢查連線、排隊及傳輸')),
+      '耗時最長的紀錄',
       ...[...samples].sort((a,b) => b.ms-a.ms).slice(0,8).map(({name,ms,server}) =>
         name + '　' + ms + ' ms' + (server == null ? '' : '　其中伺服器處理 ' + Math.round(server) + ' ms'))
     ].join('\n');
@@ -142,11 +157,12 @@ export function bindWorkspaceTools(state, allowed, navigate, pull) {
         const view = entity + 'View';
         if (!allowed(view)) return;
         try {
-          const data = await readApiJson('/api/data/' + entity + '?pageSize=5&q=' + encodeURIComponent(query), token,{signal});
+          const path = entity === 'customers' ? '/api/company-suggestions?q=' : '/api/data/' + entity + '?pageSize=5&q=';
+          const data = await readApiJson(path + encodeURIComponent(query), token,{signal});
           if (signal.aborted || token !== state.authToken || !allowed(view)) return;
           for (const row of data.items) {
             const name = row.orderNumber || row.name || row.material || '';
-            add([title,name,row.itemName,row.billingCustomer,row.address,row.category].filter(Boolean).join(' · '), () => {
+            add([row.similar ? '相似客戶，請核對' : title,name,row.itemName,row.billingCustomer,row.address,row.category].filter(Boolean).join(' · '), () => {
               if (state.authToken !== token || !allowed(view)) return;
               if (entity === 'orders') window.dispatchEvent(new CustomEvent('app:open-order-detail',{detail:{orderId:row.id}}));
               else {
@@ -170,6 +186,9 @@ export function bindWorkspaceTools(state, allowed, navigate, pull) {
   }
   $('quickFind').onclick = open;
   input.oninput = search;
+  input.onkeydown = event => {
+    if (event.key === "Escape") { event.preventDefault(); dialog.close(); }
+  };
   dialog.onclose = () => { cancel(); input.hidden = false; };
   window.addEventListener('app:customer-activity', async event => {
     const customer = event.detail;
