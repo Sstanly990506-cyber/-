@@ -3,7 +3,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
+from api.records import customer_price_rules, DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
 from api import backup_service, finance_service, recognition_jobs, storage
 from api.errors import ApiError
 from api._common import record_stage, unexpected_error_response
@@ -1019,7 +1019,7 @@ def pricing_quote_payload(token,payload):
     try:
         settings=(read_state().get('settings') or {}).get('moduleInternals',{}).get('orders',{}).get('pricingRules')
         customer=str(payload.get('customer') or '').strip().lower()
-        prices = _all_records('priceRules') if customer else ()
+        prices = customer_price_rules(customer) if customer else ()
         return {'ok': True, **calculate_customer_quote(payload, settings, customer, prices)}
     except ValueError as err:raise ApiError(str(err),400) from err
 def recognize_order_payload(token,payload):

@@ -710,7 +710,7 @@ class ServiceTests(unittest.TestCase):
     def test_pricing_quote_uses_customer_override(self):
         payload = {'width': 26, 'height': 18, 'quantity': 1000, 'coatingType': 'PVB', 'machineType': 'BIG', 'customer': '三青'}
         rules = [{'id': 'p1', 'customer': '三青', 'glossType': 'PVB光/油', 'pricingMode': 'formula', 'sizeWidthTai': 26, 'sizeLengthTai': 18, 'unitPrice': 800}]
-        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={'settings': None}), patch('api.service._all_records', return_value=rules):
+        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={'settings': None}), patch('api.service.customer_price_rules', return_value=rules):
             result = pricing_quote_payload('token', payload)
         self.assertEqual(result['unitPrice'], 800)
         self.assertEqual(result['calculatedPrice'], 800)
@@ -719,7 +719,7 @@ class ServiceTests(unittest.TestCase):
     def test_pricing_quote_uses_customer_tier_matrix_price(self):
         payload = {'width': 30, 'height': 20, 'quantity': 1000, 'coatingType': 'PVA', 'machineType': 'REGULAR', 'customer': '三青'}
         rules = [{'id': 'p1', 'customer': '三青', 'glossType': 'PVA光', 'machineType': 'REGULAR', 'pricingMode': 'formula', 'priceScope': 'customer-tier', 'unitPrice': 760}]
-        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={'settings': None}), patch('api.service._all_records', return_value=rules):
+        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={'settings': None}), patch('api.service.customer_price_rules', return_value=rules):
             result = pricing_quote_payload('token', payload)
         self.assertEqual(result['unitPrice'], 760)
         self.assertEqual(result['pricingTier'], 'REGULAR')
@@ -731,7 +731,7 @@ class ServiceTests(unittest.TestCase):
             {'id': 'p1', 'customer': '三青', 'glossType': 'PVA光', 'machineType': 'REGULAR', 'pricingMode': 'formula', 'priceScope': 'customer-tier', 'unitPrice': 760},
             {'id': 'p2', 'customer': '三青', 'glossType': 'PVA光', 'machineType': 'BIG', 'pricingMode': 'formula', 'priceScope': 'customer-tier', 'unitPrice': 990},
         ]
-        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={'settings': None}), patch('api.service._all_records', return_value=rules):
+        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.read_state', return_value={'settings': None}), patch('api.service.customer_price_rules', return_value=rules):
             result = pricing_quote_payload('token', payload)
         self.assertEqual(result['pricingTier'], 'REGULAR')
         self.assertEqual(result['unitPrice'], 760)
@@ -818,7 +818,7 @@ class ServiceTests(unittest.TestCase):
                    'width': 26, 'height': 18, 'quantity': 1000}
         with (patch('api.service.verify_session_token', return_value={'role': 'admin'}),
               patch('api.service.read_state', return_value={}),
-              patch('api.service._all_records', return_value=[rule])):
+              patch('api.service.customer_price_rules', return_value=[rule])):
             result = pricing_quote_payload('fixture', payload)
         self.assertEqual((result['finalPrice'], result['pricingMode']), (3000, 'sheet'))
 

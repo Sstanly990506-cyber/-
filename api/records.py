@@ -49,6 +49,24 @@ def snapshot_entity(entity):
     return snapshot_entities((entity,))[entity]
 
 
+def customer_price_rules(customer):
+    """Preserve newest-first precedence for exact normalized customer matches."""
+    key = customer.strip().lower()
+    if not key:
+        return []
+    if not storage.DATABASE_URL:
+        return [row for row in snapshot_entity('priceRules')
+                if str(row.get('customer') or '').strip().lower() == key]
+    ensure_record_storage()
+    with storage.get_read_connection() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT record_id, data_json, updated_at FROM app_records
+                       WHERE entity='priceRules' AND NOT deleted
+                       AND lower(btrim(data_json->>'customer', %s))=%s
+                       ORDER BY updated_at DESC, record_id""", (' \r\n\t\u3000\xa0', key))
+        return [{**row['data_json'], 'id':row['record_id'], '_updatedAt':row['updated_at']}
+                for row in cur.fetchall()]
+
+
 def finance_entry_records(number):
     ensure_record_storage()
     if not number:

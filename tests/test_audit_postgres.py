@@ -66,6 +66,13 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(records.get_record('orders','o')['shippedAt'],row['shippedAt'])
         self.assertTrue({'單價','計價方式','尺寸級距','備註'} <= {x['field'] for x in records.all_records('audits')})
 
+    def test_quote_scope_and_priority(self):
+        for rid, customer in [('1',' A甲　'), ('2','a甲乙'), ('3','a甲'), ('4','A甲')]:
+            records.upsert_record('priceRules',rid,dict(customer=customer,unitPrice=int(rid)))
+        records.delete_record('priceRules','4')
+        self.assertEqual([x['id'] for x in records.customer_price_rules('a甲')], ['3','1'])
+        self.assertEqual(records.customer_price_rules(''), [])
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:
