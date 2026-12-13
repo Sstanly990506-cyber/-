@@ -181,6 +181,19 @@ class TripTests(unittest.TestCase):
     factory={'id':'factory','address':'新北市中和區立言街53號'}
     stops=[{'id':'p','address':'台北市中正區重慶南路一段122號','type':'pickup'}, {'id':'d','address':'台北市信義區市府路1號','type':'delivery'}]
 
+    def test_duplicate_addresses_reduce_elements_and_preserve_visits(self):
+        stops = [dict(id='d',address='Test B',type='delivery'),dict(id='p',address='test b ',type='pickup')]
+        data = dict(factory=dict(id='f',address='Test A'),stops=stops,preserveOrder=True)
+        matrix = [[(0,0),(1,10)],[(2,20),(0,0)]]
+        with patch.dict('os.environ',{'GOOGLE_MAPS_API_KEY':'fixture'}), patch.object(trip_optimizer,'road_matrix',return_value=matrix) as read:
+            route = trip_optimizer.optimize_trip(data)['bestRoute']
+            read.assert_called_once_with(['Test A','Test B'],'fixture')
+            self.assertEqual(route['pointIds'],['f','d','p','f'])
+            self.assertEqual(route['totalDistanceM'],30)
+            with self.assertRaises(ValueError):
+                trip_optimizer.optimize_trip(dict(data,stops=stops[::-1]))
+            self.assertEqual(read.call_count,1)
+
     def test_no_key_returns_addresses_and_unknown_metrics(self):
         with patch.dict('os.environ',{'GOOGLE_MAPS_API_KEY':''}),patch('api.trip_optimizer.urlopen') as fetch:
             result=trip_optimizer.optimize_trip({'factory':self.factory,'stops':self.stops})

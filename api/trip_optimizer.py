@@ -96,18 +96,30 @@ def optimize_trip(payload):
     if len(stops) > MAX_STOPS:raise ValueError(f'每趟最多 {MAX_STOPS} 個站點，請拆分車趟')
     points = [dict(factory), *[dict(stop) for stop in stops if isinstance(stop,dict)]]
     if len(points) != len(stops)+1:raise ValueError('站點資料格式錯誤')
-    for point in points:normalize_location_key(point)
+    locations = {}
+    indices_by_stop = []
+    for point in points:
+        location = normalize_location_key(point)
+        if location not in locations:
+            locations[location] = (len(locations), point['address'].strip())
+        indices_by_stop.append(locations[location][0])
     if any(stop.get('type') not in {'delivery','pickup'} for stop in stops):raise ValueError('站點必須是送貨或取貨')
     # Remove legacy, fabricated lat/lng values; the provider receives addresses.
     for point in points:
         point.pop('lat',None);point.pop('lng',None)
     key = os.environ.get('GOOGLE_MAPS_API_KEY','').strip()
-    matrix = road_matrix([point['address'] for point in points],key) if key else None
+    if payload.get('preserveOrder') and not validate_business_route(stops):
+        raise ValueError('路線必須先送貨再取貨')
+    matrix = None
+    if key:
+        addresses = [address for _,address in locations.values()]
+        compact = road_matrix(addresses,key) if len(addresses)>1 else [[(0,0)]]
+        # Expand distances, never collapse separate work orders or pickup instructions.
+        matrix = [[compact[a][b] for b in indices_by_stop] for a in indices_by_stop]
     indices = list(range(1,len(points)))
     candidates = 0
     if payload.get('preserveOrder'):
         ordered = indices
-        if not validate_business_route([points[i] for i in ordered]):raise ValueError('路線必須先送貨再取貨')
     elif matrix and len(stops) <= 7:
         valid = (order for order in itertools.permutations(indices) if validate_business_route([points[i] for i in order]))
         best = None
