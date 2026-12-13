@@ -1,6 +1,7 @@
 from contextvars import ContextVar
 from pathlib import Path
 import json
+import math
 import logging
 import time
 import uuid
@@ -11,12 +12,23 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def _reject_json_constant(value):
+    raise ValueError('Non-standard JSON constant')
+
+
+def _finite_json_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError('JSON number out of range')
+    return number
+
+
 def parse_json_body(raw, content_type):
     mimetype = (content_type or '').split(';', 1)[0].strip().lower()
     if mimetype != 'application/json' and not (mimetype.startswith('application/') and mimetype.endswith('+json')):
         return None
     try:
-        return json.loads(raw)
+        return json.loads(raw, parse_constant=_reject_json_constant, parse_float=_finite_json_float)
     except (UnicodeError, ValueError, RecursionError):
         return None
 
