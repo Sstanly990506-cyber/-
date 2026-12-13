@@ -684,7 +684,132 @@ export function renderFinance(state) {
   renderFinanceQuickActions(concernData);
 }
 
+// Search actual saved accounts, including fully settled rows, rather than only the
+// eight unpaid records shown in the concerns overview.
+function openPaymentHistory(state, onChanged) {
+  const token=state.authToken, owner=state.accountId;
+  if (!token || Date.now() >= state.financeUntil) return;
+  const dialog=document.createElement('dialog');
+  dialog.className='order-actions-dialog';dialog.style.width='min(780px, calc(100% - 32px))';
+  dialog.style.maxHeight='85vh';dialog.style.overflow='auto';
+  dialog.setAttribute('aria-label','收付款流水帳');
+  const current=()=>dialog.open && token===state.authToken && owner===state.accountId && Date.now()<state.financeUntil;
+  const make=(tag,text)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;return el;};
+  const button=(text)=>{const el=make('button',text);el.type='button';el.className='btn';return el;};
+  const heading=make('h3','收付款流水帳');
+  const intro=make('p','查詢已儲存款項（含已結清）。舊帳只顯示原有累計金額，不補造歷史收款日期。');
+  const searchForm=make('form');searchForm.className='filter-row';
+  const kind=make('select');kind.setAttribute('aria-label','款項類型');
+  kind.append(new Option('應收款','receivables'),new Option('應付款','payables'));
+  const keyword=make('input');keyword.placeholder='客戶／供應商／工單／項目';keyword.setAttribute('aria-label','款項搜尋');
+  const search=button('查詢');search.type='submit';searchForm.append(kind,keyword,search);
+  const status=make('p');status.setAttribute('role','status');
+  const list=make('div');list.className='stack-list';
+  const more=button('下一頁');more.hidden=true;
+  const detail=make('div');
+  const close=button('關閉');
+  dialog.append(heading,intro,searchForm,status,list,more,detail,close);
+  document.body.append(dialog);
+  let generation=0, selected=null, loading=false, cursor=null, selectionGeneration=0;
+  let applied=null, writing=false, uncertain=false;
+  const onAuth=()=>{if(!current())dialog.close();};
+  window.addEventListener('app:auth-changed',onAuth);
+  window.addEventListener('app:finance-locked',onAuth);
+  dialog.addEventListener('close',()=>{
+    generation++;selectionGeneration++;
+    window.removeEventListener('app:auth-changed',onAuth);
+    window.removeEventListener('app:finance-locked',onAuth);
+    dialog.remove();
+  },{once:true});
+  close.addEventListener('click',()=>dialog.close());
+  const run=createBusyAction();
+  const reset=()=>{selected=null;selectionGeneration++;detail.replaceChildren();};
+  async function load(append=false) {
+    if(!current()||writing||(append&&loading))return;
+    if(!append){generation++;cursor=null;list.replaceChildren();reset();applied={entity:kind.value,q:keyword.value.trim()};}
+    if(!applied)return;
+    const id=generation, filter=applied;
+    loading=true;more.disabled=true;status.textContent='讀取款項…';
+    try {
+      const args=new URLSearchParams({q:filter.q,pageSize:'50'});
+      if(append&&cursor){args.set('afterTick',cursor[0]);args.set('afterId',cursor[1]);}
+      const data=await readApiJson('/api/data/'+filter.entity+'?'+args,token);
+      if(!current()||id!==generation)return;
+      for(const row of data.items||[]){
+        const choose=button([row.customer||row.vendor,row.orderNumber||row.item,'帳款 '+money(row.amount),'累計 '+money(row.received??row.paid)].filter(Boolean).join('｜'));
+        choose.addEventListener('click',()=>{if(!writing)void show(filter.entity,row);});
+        list.append(choose);
+      }
+      cursor=data.nextCursor;more.hidden=!cursor;
+      status.textContent=list.children.length?'請選擇款項。':'找不到款項。';
+    }catch(error){if(current()&&id===generation)status.textContent=error.message;}
+    finally{if(id===generation){loading=false;more.disabled=false;}}
+  }
+  async function show(entity,row) {
+    if(!current()||writing)return;
+    const selection=++selectionGeneration;
+    selected={entity,row};uncertain=false;
+    detail.replaceChildren();
+    const total=make('p','帳款 '+money(row.amount)+'｜目前累計 '+money(row.received??row.paid));
+    const form=make('form');form.className='form-grid compact';
+    const action=make('select');action.setAttribute('aria-label','收付款操作');
+    action.append(new Option(entity==='receivables'?'本次收款':'本次付款','payment'),new Option('退款／退回款項','refund'));
+    const amount=make('input');amount.type='number';amount.min='0.01';amount.step='0.01';amount.required=true;amount.setAttribute('aria-label','本次金額');
+    const reason=make('input');reason.required=true;reason.maxLength=500;reason.placeholder='原因／匯款參考';reason.setAttribute('aria-label','收付款原因');
+    const submit=button('確認收付款');submit.type='submit';
+    form.append(action,amount,reason,submit);
+    const feedback=make('p');feedback.setAttribute('role','status');
+    const history=make('ul');const earlier=button('載入較早紀錄');earlier.hidden=true;
+    detail.append(make('h4',row.customer||row.vendor||row.id),total,form,feedback,history,earlier);
+    let historyCursor=null, reading=false;
+    const same=()=>current()&&selection===selectionGeneration;
+    async function readHistory(){
+      if(reading||!same())return;
+      reading=true;earlier.disabled=true;
+      try{
+        const args=new URLSearchParams({entity,id:row.id});
+        if(historyCursor){args.set('afterTick',historyCursor[0]);args.set('afterId',historyCursor[1]);}
+        const data=await readApiJson('/api/finance/movements?'+args,token);
+        if(!same())return;
+        const labels={payment:'分次收付款',refund:'退款',complete:'結清',adjustment:'累計調整',legacyCorrection:'舊帳更正',link:'關聯'};
+        for(const entry of data.items||[])history.append(make('li',[formatBusinessTimestamp(entry.recordedAt),labels[entry.action]||entry.action,(entry.before??'待核對')+' → '+entry.after,entry.reason,entry.user].filter(Boolean).join('｜')));
+        historyCursor=data.nextCursor;earlier.hidden=!historyCursor;
+        if(!history.children.length)feedback.textContent='尚無新流水紀錄；舊帳不補造交易明細。';
+      }catch(error){if(same()){feedback.textContent=error.message;earlier.hidden=false;}}
+      finally{reading=false;earlier.disabled=false;}
+    }
+    earlier.addEventListener('click',()=>void readHistory());void readHistory();
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      if(!same()||writing||uncertain)return;
+      const paid=Number(row.received??row.paid??0),value=Number(amount.value);
+      if(!Number.isFinite(value)||value<=0)return;
+      if(action.value==='payment'&&paid+value>Number(row.amount)&&!window.confirm('本次將造成溢收或溢付，是否確認？'))return;
+      writing=true;
+      void run({button:submit,controls:[action,amount,reason,search,kind,keyword,more],task:async()=>{
+        try{
+          const result=await writeApiJson('/api/finance/action',token,{entity,id:row.id,expectedVersion:row._updatedAt,action:action.value,amount:amount.value,reason:reason.value});
+          if(!same())return;
+          feedback.textContent='已確認收付款。'+(result.warnings||[]).join('；');
+          onChanged?.();
+          uncertain=true;
+        }catch(error){if(same()){feedback.textContent='未確認結果：'+error.message+'。請重新查詢最新款項再操作。';uncertain=true;}}
+      }}).finally(()=>{
+        writing=false;
+        if(same()&&uncertain)submit.disabled=true;
+      });
+    });
+  }
+  searchForm.addEventListener('submit',event=>{event.preventDefault();void load();});
+  more.addEventListener('click',()=>void load(true));
+  dialog.showModal();void load();
+}
+
 export function bindFinanceEvents(state) {
+  $('financePaymentHistoryBtn')?.addEventListener('click',()=>openPaymentHistory(state,()=>{
+    financeConcerns=null;
+    renderFinance(state);
+  }));
   const saveFinanceForm = createBusyAction();
   let formOwner = state.accountId;
   let invoiceRecords;

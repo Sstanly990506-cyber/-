@@ -21,3 +21,5 @@
 - 報價共用 fixtures：`tests/fixtures/pricing_parity.json` 同時由 Python 與 JavaScript 測試讀取。變更計價時同時維護兩端。
 
 - 庫存異動：`api/inventory_history.py` 計算品項換算、進出料、盤點與低庫存事件；`api/service.py` 負責授權、版本及原子提交；`js/inventory.js` 提供品項異動及歷史視窗。先測 `tests/test_audit_fixes.py`、`tests/test_audit_postgres.py`，再測庫存瀏覽器流程。
+
+- 財務流水帳：`api/finance_movements.py` 保存已觀察到的累計變更與分次收付款；`api/finance_service.py` 負責版本驗證；`js/finance.js` 流水帳視窗可查找已結清款項並退款。測試 `tests/test_audit_fixes.py`、`tests/test_audit_postgres.py`、`tests/finance_browser_smoke.py`。

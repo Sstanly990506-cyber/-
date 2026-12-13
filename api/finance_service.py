@@ -122,6 +122,7 @@ def action_payload(payload, account=None):
             return write_record_batch([], [(entity, rid)], expected_versions=guards)
         reason = ''
         if operation == 'complete':
+            validate_finance_amounts(entity,item)
             field = 'received' if entity == 'receivables' else 'paid'
             if money_decimal(item.get(field)) > money_decimal(item.get('amount')):
                 raise ApiError('款項已溢收或溢付，請先核對，不可用結清覆蓋。',409,conflict=True)

@@ -1,6 +1,7 @@
 """Verify receivable selection, invoice isolation, and LINE click locking."""
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -160,6 +161,28 @@ def verify(page, base):
     assert entry['received'] == 40 and entry['date'] == '2026-11-20'
     verify_receipt_draft(page, base, headers, dialogs)
     assert detail_reads == []
+
+    page.locator('#financePaymentHistoryBtn').click()
+    ledger=page.get_by_role('dialog',name='收付款流水帳')
+    ledger.get_by_label('款項搜尋').fill('ABC01')
+    ledger.get_by_role('button',name='查詢',exact=True).click()
+    ledger.get_by_role('button',name=re.compile(r'ABC01.*累計')).click()
+    ledger.get_by_label('本次金額').fill('1.25')
+    ledger.get_by_label('收付款原因').fill('fixture partial')
+    with page.expect_response(lambda response: response.url.endswith('/api/finance/action')) as payment:
+        ledger.get_by_role('button',name='確認收付款').click()
+    assert payment.value.ok, payment.value.text()
+    expect(ledger.get_by_text('已確認收付款。',exact=True)).to_be_visible()
+    ledger.get_by_role('button',name='查詢',exact=True).click()
+    ledger.get_by_role('button',name=re.compile(r'ABC01.*累計')).click()
+    expect(ledger).to_contain_text('fixture partial')
+    ledger.get_by_label('收付款操作').select_option('refund')
+    ledger.get_by_label('本次金額').fill('1.25')
+    ledger.get_by_label('收付款原因').fill('fixture refund')
+    with page.expect_response(lambda response: response.url.endswith('/api/finance/action')) as refund:
+        ledger.get_by_role('button',name='確認收付款').click()
+    assert refund.value.ok, refund.value.text()
+    ledger.get_by_role('button',name='關閉',exact=True).click()
 
     with page.expect_response(lambda response: '/api/finance/reports?' in response.url) as reports:
         finance.locator('[data-finance-screen="workspace"]').first.click()

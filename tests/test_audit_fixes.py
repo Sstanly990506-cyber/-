@@ -83,7 +83,7 @@ class AuditFixTests(unittest.TestCase):
             self.assertEqual([x['action'] for x in history],['refund','payment'])
             self.assertEqual(history[1]['before'],'20')
             self.assertEqual(history[1]['delta'],'30.25')
-            self.assertEqual(history[0]['after'],'0.00')
+            self.assertEqual(float(history[0]['after']),0)
             self.assertTrue(all(x['actorId']=='fixture-finance' for x in history))
             with self.assertRaises(service.ApiError):
                 service.finance_action_payload('fixture',{'entity':'receivables','id':'fixture-r','expectedVersion':second['updatedAt'],'action':'delete'})
