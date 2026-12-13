@@ -1,3 +1,4 @@
+import { writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
 import { calculateOrderQuote, coatingTypeCode, toTaiInch } from './pricing.js?v=20261203-code-improvements-4';
 import { $ } from './shared.js?v=20261203-code-improvements-4';
 import { saveOrderConfirmed, verifyOrderSave, readOrderForReview, acceptReviewedOrder } from './store.js?v=20261203-code-improvements-4';
@@ -5,6 +6,20 @@ import { createOrderDraftVault } from './order-drafts.js?v=20261126-workflow-1';
 import { renderOrderReview, selectedOrderFields, fillReviewedFields } from './order-review.js?v=20261126-workflow-1';
 
 let activeReview = null;
+let candidate = null;
+
+function hintSpec(row) {
+  const fields = ['billingCustomer','orderDate','glossType','sizeUnit','sheetCount','sizeLength','sizeWidth'];
+  return Object.fromEntries(fields.map(key => [key, row[key]]));
+}
+
+function clearCandidate() {
+  clearTimeout(candidate?.timer);
+  candidate?.controller.abort();
+  candidate = null;
+  const hint = $('orderDuplicateHint');
+  if (hint) { hint.hidden = true; hint.textContent = ''; }
+}
 
 function closeOrderReview() {
   activeReview = null;
@@ -78,6 +93,7 @@ export async function prepareOrderLogout() {
 export function openOrderFormVersion(version = 0) {
   closeOrderReview();
   orderDraftVault?.detach();
+  clearCandidate();
   orderFormGeneration += 1;
   const { dataset } = $('orderForm');
   delete dataset.reviewedFields;
@@ -119,6 +135,44 @@ export function bindOrderPersistence(state, {
     });
   };
   const form = $('orderForm');
+  const hintInputs = ['billingCustomerInput','orderDate','glossType','sizeUnit','sheetCount','sizeLength','sizeWidth'];
+  function formHint() {
+    return hintSpec({billingCustomer: $('billingCustomerInput').value.trim(), orderDate: $('orderDate').value,
+      glossType: $('glossType').value, sizeUnit: $('sizeUnit').value || 'mm', sheetCount: Number($('sheetCount').value),
+      sizeLength: Number($('sizeLength').value), sizeWidth: Number($('sizeWidth').value)});
+  }
+  function suggestDuplicate() {
+    if ($('orderId').value || !state.authToken || state.orderScreen !== 'form') return clearCandidate();
+    const spec = formHint();
+    const key = JSON.stringify(spec);
+    if (candidate?.key === key && candidate.token === state.authToken) return;
+    clearCandidate();
+    if (!Object.values(spec).every(Boolean)) return;
+    const request = { key, token: state.authToken, controller: new AbortController() };
+    candidate = request;
+    request.timer = setTimeout(async () => {
+      try {
+        const result = await writeApiJson('/api/orders/hint', request.token, spec,
+          { signal: request.controller.signal, timeout: 4000 });
+        if (candidate !== request || state.authToken !== request.token || !result.number ||
+            key !== JSON.stringify(formHint())) return;
+        request.orderNumber = result.number;
+        const hint = $('orderDuplicateHint');
+        hint.textContent = '有相同規格與交期的未完成工單 ' + result.number + '，請核對。';
+        hint.hidden = false;
+      } catch {
+        // Optional hint only. Offline entry and the authoritative number check still work.
+        if (candidate === request) clearCandidate();
+      }
+    }, 400);
+  }
+  for (const event of ['input', 'change', 'order:draft-restored']) {
+    form?.addEventListener(event, e => {
+      if (event !== 'input' || hintInputs.includes(e.target.id) || e.target.id === 'sheetCountText') {
+        queueMicrotask(suggestDuplicate);
+      }
+    });
+  }
   form?.addEventListener('input', (event) => {
     if (event.target.id) trackDraftProtection();
   });
@@ -165,7 +219,9 @@ export function bindOrderPersistence(state, {
         && row.sizeUnit === payload.sizeUnit && Number(row.sizeLength) === payload.sizeLength
         && Number(row.sizeWidth) === payload.sizeWidth);
       const warnings = [];
-      const duplicate = similar.find(row => row.orderDate === payload.orderDate && row.status === '未完成');
+      const remote = candidate?.orderNumber && candidate.token === state.authToken &&
+        candidate.key === JSON.stringify(hintSpec(payload)) ? candidate : null;
+      const duplicate = remote || similar.find(row => row.orderDate === payload.orderDate && row.status === '未完成');
       if (duplicate) warnings.push('與未完成工單 ' + duplicate.orderNumber + ' 的客戶、交期、上光、尺寸與張數相同。');
       const prices = similar.map(row=>Number(row.totalPrice)).filter(value=>value>0).sort((a,b)=>a-b);
       if (prices.length >= 3 && payload.totalPrice > 0 && payload.totalPrice < prices[Math.floor(prices.length/2)] * 0.8)
@@ -380,7 +436,8 @@ export function bindOrderPersistence(state, {
   });
   $('orderForm')?.addEventListener('order:draft-restored', () => {
     closeOrderReview();
-    orderFormGeneration += 1;
+    clearCandidate();
+  orderFormGeneration += 1;
     updateTaiInchPreview();
     updateOrderSaveStatus();
     trackDraftProtection();

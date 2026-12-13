@@ -260,6 +260,15 @@ def resolve_line_task_payload(token, payload):
         raise ApiError('提醒已更新，請核對最新內容。', 409, conflict=True) from err
 
 
+def order_hint_payload(token, payload):
+    from api.records import matching_pending_order
+    if not account_can_view(require_account(token), 'ordersView'):
+        raise ApiError('permission denied',403)
+    if not isinstance(payload,dict):
+        raise ApiError('invalid json',400)
+    return {'ok':True,'number':matching_pending_order(payload)}
+
+
 def get_order_payload(token,record_id):
     """Read one authorized order by its exact id for save reconciliation."""
     account=require_entity_access(token,'orders')

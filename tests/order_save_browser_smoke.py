@@ -179,6 +179,28 @@ def verify_rapid_entry(browser, base):
     ctx.close()
 
 
+def verify_duplicate_hint(browser, base):
+    ctx, page, _ = new_page(browser, base)
+    try:
+        new_order(page, 'HINT-1')
+        page.route('**/api/orders/hint', lambda route: route.fulfill(json={'ok':True,'number':'OLD-123'}))
+        page.fill('#billingCustomerInput','虛構公司')
+        page.fill('#orderDate','2026-10-07')
+        page.fill('#sizeLength','20')
+        page.fill('#sizeWidth','19')
+        if not page.input_value('#glossType'):
+            page.select_option('#glossType',index=1)
+        hint = page.locator('#orderDuplicateHint')
+        hint.wait_for(state='visible', timeout=5000)
+        assert 'OLD-123' in hint.inner_text()
+        page.fill('#sizeWidth','')
+        hint.wait_for(state='hidden', timeout=2000)
+        assert count_requests(page)==0
+        print('Cross-page hint clears on spec change without saving: OK',flush=True)
+    finally:
+        ctx.close()
+
+
 def verify_compact_entry(browser, base):
     ctx, page, dialogs = new_page(browser, base)
     page.set_viewport_size({'width': 1366, 'height': 768})
@@ -314,6 +336,7 @@ def main():
                         if os.environ.get('ORDER_SAVE_STRESS') == '1':
                             verify_rapid_entry(browser, base)
                             return
+                        verify_duplicate_hint(browser, base)
                         verify_compact_entry(browser, base)
                         ctx, page, dialogs = new_page(browser, base)
                         gate(page)

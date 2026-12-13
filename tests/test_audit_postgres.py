@@ -116,6 +116,17 @@ class PostgresAuditTests(unittest.TestCase):
             self.assertTrue(auth_attempts.verify('login','one','peer',lambda:True))
             self.assertFalse(attempt(None))
 
+    def test_order_hint_looks_beyond_page_and_limits_projection(self):
+        spec = dict(billingCustomer='fixture',orderDate='2026-10-01',glossType='PVA光',
+                    sizeUnit='tai',sizeLength=20.4,sizeWidth=24,sheetCount=100)
+        self.save('old', number='OLD',status='未完成',**spec)
+        records.write_record_batch([('orders',str(i),dict(spec,orderNumber=str(i),status='已完成')) for i in range(120)])
+        self.assertEqual(service.order_hint_payload('fixture',dict(spec,sizeWidth='24.00')),{'ok':True,'number':'OLD'})
+        self.assertIsNone(service.order_hint_payload('fixture',dict(spec,sheetCount=101))['number'])
+        with patch.object(service,'verify_session_token',return_value={'role':'driver','allowedViews':['tripsView']}):
+            with self.assertRaises(service.ApiError):
+                service.order_hint_payload('fixture',spec)
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:

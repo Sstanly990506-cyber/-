@@ -1901,3 +1901,33 @@ def suggest_companies(query):
             rows.append((rank,row))
         rows.sort(key=lambda x:(x[0],len(x[1]['name']),x[1]['id']))
     return [dict(name=row.get('name'),address=row.get('address'),similar=rank==3) for rank,row in rows[:5]]
+
+
+def matching_pending_order(spec):
+    """Return one number only. A hint never reserves an order or changes the price."""
+    ensure_record_storage()
+    text_fields = ('billingCustomer','orderDate','glossType','sizeUnit')
+    number_fields = ('sheetCount','sizeLength','sizeWidth')
+    text = [spec.get(k) for k in text_fields]
+    if not all(isinstance(v,str) and v.strip() for v in text):
+        return None
+    raw = [spec.get(k) for k in number_fields]
+    if not all(nonnegative_number(v) and float(v)>0 for v in raw):
+        return None
+    numbers = [Decimal(str(v)) for v in raw]
+    if storage.DATABASE_URL:
+        checks = [f"data_json->>'{k}'=%s" for k in text_fields]
+        for k in number_fields:
+            value = f"data_json->>'{k}'"
+            checks.append(f"CASE WHEN {value} ~ '^[0-9]{{1,24}}([.][0-9]{{1,16}})?$' THEN ({value})::numeric END=%s")
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT data_json->>'orderNumber' AS number FROM app_records
+                WHERE entity='orders' AND NOT deleted AND data_json->>'status'='未完成' AND """
+                + ' AND '.join(checks) + ' ORDER BY updated_at DESC, record_id LIMIT 1', text+numbers)
+            return (cur.fetchone() or {}).get('number')
+    for row in snapshot_entity('orders'):
+        if row.get('status') != '未完成' or [row.get(k) for k in text_fields] != text:
+            continue
+        if all(nonnegative_number(row.get(k)) and Decimal(str(row[k])) == n for k,n in zip(number_fields,numbers)):
+            return row.get('orderNumber')
+    return None
