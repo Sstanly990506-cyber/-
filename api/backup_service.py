@@ -56,6 +56,7 @@ def preview_restore(payload, actor):
     counts = {key: len(rows) for key, rows in backup['records'].items()}
     if 'events' in counts:
         counts.setdefault('lineTaskHistory', 0)
+        counts.setdefault('financeMovements', 0)
     prefix = f'{uuid.uuid4()}.{int(time.time())+600}.{records.restore_version()}'
     approval = prefix + '.' + _signature(backup, actor, prefix)
     return {'ok': True, 'requestId': approval, 'exportedAt': backup.get('exportedAt'),

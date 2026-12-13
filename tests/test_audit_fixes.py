@@ -63,6 +63,52 @@ class AuditFixTests(unittest.TestCase):
         self.save({**original, 'note':'valid', '_expectedVersion':str(tick)})
         self.assertEqual(records.get_record('orders','o1')['note'],'valid')
 
+    def test_payment_history_and_refunds_preserve_legacy_balance_and_permissions(self):
+        records.upsert_record('receivables','fixture-r',{'amount':100,'received':20})
+        account={'id':'fixture-finance','username':'fixture','role':'admin','financeUntil':10**20}
+        with patch.object(service,'verify_session_token',return_value=account):
+            original=records.get_record('receivables','fixture-r')
+            body={'entity':'receivables','id':'fixture-r','expectedVersion':original['_updatedAt'],
+                  'action':'payment','amount':'30.25','reason':'fixture transfer'}
+            first=service.finance_action_payload('fixture',body)
+            self.assertEqual(records.get_record('receivables','fixture-r')['received'],50.25)
+            self.assertEqual(first['updatedAt'],records.get_record('receivables','fixture-r')['_updatedAt'])
+            with self.assertRaises(service.ApiError) as stale:
+                service.finance_action_payload('fixture',body)
+            self.assertEqual(stale.exception.status,409)
+            body.update(action='refund',amount='50.25',expectedVersion=first['updatedAt'],reason='fixture refund')
+            second=service.finance_action_payload('fixture',body)
+            self.assertEqual(records.get_record('receivables','fixture-r')['received'],0)
+            history=service.finance_movements_payload('fixture','receivables','fixture-r')['items']
+            self.assertEqual([x['action'] for x in history],['refund','payment'])
+            self.assertEqual(history[1]['before'],'20')
+            self.assertEqual(history[1]['delta'],'30.25')
+            self.assertEqual(history[0]['after'],'0.00')
+            self.assertTrue(all(x['actorId']=='fixture-finance' for x in history))
+            with self.assertRaises(service.ApiError):
+                service.finance_action_payload('fixture',{'entity':'receivables','id':'fixture-r','expectedVersion':second['updatedAt'],'action':'delete'})
+            with self.assertRaises(service.ApiError):
+                service.delete_entity_payload('fixture','receivables','fixture-r',second['updatedAt'],True)
+            with self.assertRaises(service.ApiError):
+                service.upsert_entity_payload('fixture','financeMovements',history[0]['id'],{})
+            self.assertFalse(service.changes_payload('fixture',0)['changes'] and any(x['entity']=='financeMovements' for x in service.changes_payload('fixture',0)['changes']))
+        with patch.object(service,'verify_session_token',return_value={'role':'admin'}):
+            with self.assertRaises(service.ApiError):
+                service.finance_movements_payload('fixture','receivables','fixture-r')
+
+    def test_cumulative_payment_edits_capture_history_without_retroactive_dates(self):
+        service.save_entity_record({'username':'fixture'},'payables','p',{'amount':100,'paid':20})
+        row=records.get_record('payables','p')
+        service.save_entity_record({},'payables','p',{'_updatedAt':row['_updatedAt'],'note':'note only'})
+        self.assertEqual(len(records.all_records('financeMovements')),1)
+        row=records.get_record('payables','p')
+        service.save_entity_record({},'payables','p',{'_updatedAt':row['_updatedAt'],'paid':0,'_paymentHistory':False})
+        row=records.get_record('payables','p')
+        self.assertTrue(row['_paymentHistory'])
+        self.assertEqual(len(records.all_records('financeMovements')),2)
+        self.assertTrue(all(x['recordedAt'] for x in records.all_records('financeMovements')))
+        self.assertEqual(len(service.finance_service.payment_warnings('payables',{'amount':100,'paid':110})),1)
+
     def test_finance_actions_reject_coerced_versions_without_mutating_data(self):
         records.upsert_record('receivables','r',{'amount':100,'received':0})
         original = records.get_record('receivables','r')

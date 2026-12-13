@@ -569,6 +569,25 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in second['orders']], ['o50'])
         self.assertIsNone(second['nextCursor'])
 
+    def test_partial_payment_and_history_commit_once_in_postgres(self):
+        from api.finance_service import action_payload
+        records.upsert_record('payables','fixture-p',{'amount':100,'paid':10})
+        row=records.get_record('payables','fixture-p')
+        body={'entity':'payables','id':'fixture-p','expectedVersion':row['_updatedAt'],
+              'action':'payment','amount':'10.25','reason':'fixture'}
+        def save(_):
+            try:
+                action_payload(body,{'username':'fixture'})
+                return 200
+            except service.ApiError as err:
+                return err.status
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(save,range(2)),[200,409])
+        self.assertEqual(records.get_record('payables','fixture-p')['paid'],20.25)
+        movements=records.list_records('financeMovements',movement_entity='payables',movement_record_id='fixture-p')['items']
+        self.assertEqual(len(movements),1)
+        self.assertEqual(movements[0]['delta'],'10.25')
+
     def test_finance_completion_rejects_stale_versions_and_survives_order_edits(self):
         from api.errors import ApiError
         from api.finance_service import action_payload

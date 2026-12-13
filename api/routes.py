@@ -42,6 +42,7 @@ from api.service import (
     finance_invoice_payload,
     finance_concerns_payload,
     finance_action_payload,
+    finance_movements_payload,
     finance_overview_payload,
     finance_statement_orders_payload,
     restore_backup_payload,
@@ -113,6 +114,7 @@ GET_ROUTES = {
         (token, query_value(query, 'customerId'), query_value(query, 'month'), query_value(query, 'includePending')),
     ),
     '/api/finance/data': lambda token, query: (finance_data_payload, (token,)),
+    '/api/finance/movements': lambda token, query: (finance_movements_payload,(token,query_value(query,'entity'),query_value(query,'id'),*cursor_values(query))),
     '/api/finance/entry': lambda token, query: (finance_entry_payload, (token, query_value(query, 'number'))),
     '/api/finance/reports': lambda token, query: (finance_reports_payload, (
         token, query_value(query, 'start', None), query_value(query, 'end', None), query_value(query, 'month'),

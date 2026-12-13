@@ -102,7 +102,7 @@ def adjusted_receivable_terms(receipt, previous):
 
 def keep_receivable(receipt, adjusted):
     return bool(receipt.get('source') != 'auto-order' or money_decimal(receipt.get('received'))
-                or adjusted or receipt.get('financeReviewed') or receipt.get('note') or receipt.get('dueDate'))
+                or adjusted or receipt.get('financeReviewed') or receipt.get('_paymentHistory') or receipt.get('note') or receipt.get('dueDate'))
 
 
 def order_receivable_changes(order, record_id, previous=None, receivables=None, orders=None):

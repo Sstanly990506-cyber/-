@@ -6,6 +6,7 @@ from api._common import parse_record_version
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
+from api.finance_movements import explicit_payment, has_payment_history, payment_change, payment_warnings
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
 from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
@@ -63,11 +64,11 @@ def concerns_payload(start, end):
                                   money_decimal(settings.get('payableWarningDays')) or 14)}
 
 
-def action_payload(payload):
+def action_payload(payload, account=None):
     if not isinstance(payload, dict):
         raise ApiError('缺少款項資料。', 400)
     entity, operation = payload.get('entity'), payload.get('action')
-    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link') or (operation == 'link' and entity != 'receivables'):
+    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link', 'payment', 'refund') or (operation == 'link' and entity != 'receivables'):
         raise ApiError('款項操作無效。', 400)
     rid = str(payload.get('id') or '')
     try:
@@ -75,6 +76,7 @@ def action_payload(payload):
     except (ValueError, TypeError, OverflowError):
         raise ApiError('請先核對款項版本。', 400) from None
     item = get_record(entity, rid) if rid else None
+    previous = item
     guards = {}
     if not rid and entity == 'receivables' and operation == 'complete':
         order_id = str(payload.get('orderId') or '')
@@ -96,6 +98,8 @@ def action_payload(payload):
         version = 0
     elif not item:
         raise ApiError('找不到這筆款項。', 404)
+    if previous is not None and previous['_updatedAt'] != version:
+        raise ApiError('款項已更新，請重新核對。',409,conflict=True)
     if operation == 'link':
         try:
             order_version = parse_record_version(payload.get('expectedOrderVersion'))
@@ -113,13 +117,23 @@ def action_payload(payload):
     guards[(entity, rid)] = version
     try:
         if operation == 'delete':
+            if has_payment_history(entity,item):
+                raise ApiError('此款項已有收付款紀錄，不可直接刪除。請核對退款或沖銷。',409,conflict=True)
             return write_record_batch([], [(entity, rid)], expected_versions=guards)
+        reason = ''
         if operation == 'complete':
             field = 'received' if entity == 'receivables' else 'paid'
+            if money_decimal(item.get(field)) > money_decimal(item.get('amount')):
+                raise ApiError('款項已溢收或溢付，請先核對，不可用結清覆蓋。',409,conflict=True)
             item = {**item, field: item.get('amount') or 0}
+        elif operation in ('payment','refund'):
+            item, reason = explicit_payment(entity,item,payload)
         validate_finance_amounts(entity, item)
         item.pop('_updatedAt', None)
-        return write_record_batch([(entity, rid, item)], expected_versions=guards, unique_receivable_links=entity == 'receivables')
+        writes = payment_change(account or {},entity,rid,previous,item,action=operation,reason=reason)
+        writes.append((entity,rid,item))
+        result = write_record_batch(writes, expected_versions=guards, unique_receivable_links=entity == 'receivables')
+        return {**result,'id':rid,'warnings':payment_warnings(entity,item)}
     except RecordConflict as err:
         raise ApiError(str(err), 409, conflict=True) from err
     except ValueError as err:

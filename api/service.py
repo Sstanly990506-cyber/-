@@ -10,6 +10,7 @@ from api.errors import ApiError
 from api._common import parse_record_version, record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
 from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
+from api.finance_movements import has_payment_history, payment_change, payment_warnings
 from api.operations_summary import summarize_operations
 from api.inventory_history import inventory_audit, low_stock_notice, prepare_inventory_conversion, prepare_movement, protected_history
 from api.records import customer_ids_by_name, snapshot_entity
@@ -330,6 +331,9 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             raise ApiError('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。',409,conflict=True)
     if require_version and entity == 'orders' and previous and 'sortOrder' in payload and payload['sortOrder'] != previous.get('sortOrder'):
         raise ApiError('排序必須整批儲存，請重新整理網站後再拖移排序。',409,conflict=True)
+    if entity in FINANCE_FIELDS:
+        payload = dict(payload)
+        payload.pop('_paymentHistory', None)
     if (entity == 'orders' or entity in FINANCE_FIELDS) and previous:
         payload={**previous,**payload}
     if entity == 'orders':
@@ -377,6 +381,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             record_stage('save_prepare', started)
             write_started = time.perf_counter()
             writes = [(entity,record_id,payload)]
+            if entity in FINANCE_FIELDS:
+                writes = payment_change(account,entity,record_id,previous,payload) + writes
             if entity == 'inventory':
                 # Inventory must be last so the returned version is its own, not the audit's.
                 writes = inventory_audit(account, record_id, previous, payload, 'update' if previous else 'create') + low_stock_notice(account, record_id, previous, payload) + writes
@@ -392,7 +398,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             result=write_record_batch(writes,expected_versions=guards,
                 **({'unique_inventory':True} if entity == 'inventory' else {'unique_receivable_links':True} if entity == 'receivables' else {}))
             record_stage('save_transaction', write_started)
-            return {**result,'id':record_id}
+            return {**result,'id':record_id, **({'warnings':payment_warnings(entity,payload)} if entity in FINANCE_FIELDS else {})}
         writes, linked_deletes, guards = prepare_order_write(account, record_id, payload, previous)
         options = {}
         if not previous and not payload.get('orderNumber'):
@@ -587,6 +593,13 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
                                       expected_versions=guards, deleting_order_link=(record_id, order_number))
         except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
         return {**result,'id':record_id,'deletedLinkedReceivables':len(linked)}
+    if entity in FINANCE_FIELDS:
+        current = get_record(entity,record_id)
+        if current and has_payment_history(entity,current):
+            raise ApiError('此款項已有收付款紀錄，請先核對並使用退款或沖銷流程，不可直接刪除。',409,conflict=True)
+        # Bind even legacy deletion calls to the checked row, not a later payment.
+        if current and expected_version is None and not require_version:
+            expected_version = current['_updatedAt']
     if expected_version is None:
         if require_version:
             raise ApiError('刪除前必須核對資料版本，請重新整理後再試。', 409, conflict=True)
@@ -839,8 +852,19 @@ def finance_concerns_payload(token, start, end):
 
 
 def finance_action_payload(token, payload):
+    account = require_account(token)
+    require_finance(account)
+    return finance_service.action_payload(payload, account)
+
+
+def finance_movements_payload(token, entity, record_id, after_tick='', after_id=''):
     require_finance(require_account(token))
-    return finance_service.action_payload(payload)
+    if entity not in FINANCE_FIELDS or not isinstance(record_id,str) or not record_id or len(record_id)>128:
+        raise ApiError('請選擇有效的款項。',400)
+    try:
+        return list_records('financeMovements',1,50,movement_record_id=record_id,movement_entity=entity,**_cursor_options(after_tick,after_id))
+    except ValueError as err:
+        raise ApiError(str(err),400) from err
 
 
 def finance_statement_orders_payload(token, customer_id, month, include_pending):

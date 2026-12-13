@@ -25,6 +25,7 @@ ENTITY_FIELDS = {
     'aiCorrections': 'aiCorrections',
     'lineDestinations': 'lineDestinations',
     'lineTaskHistory': 'lineTaskHistory',
+    'financeMovements': 'financeMovements',
 }
 RECORDS_PATH = storage.DATA_DIR / 'records.json'
 RECORDS_LOCK = Lock()
@@ -491,9 +492,9 @@ def _inventory_cursor(after, sort):
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
                  task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role='', exact_name=False, billing_id='',
-                 audit_record_id='', audit_entity=''):
+                 audit_record_id='', audit_entity='', movement_record_id='', movement_entity=''):
     ensure_record_storage()
-    if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory') or ((audit_record_id or audit_entity) and entity != 'audits'):
+    if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory') or ((audit_record_id or audit_entity) and entity != 'audits') or ((movement_record_id or movement_entity) and entity != 'financeMovements'):
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     # The offset is a PostgreSQL bigint and must be representable in both modes.
@@ -538,6 +539,7 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
         'aiCorrections': ('orderNumber', 'field', 'note', 'status', 'createdAt'),
         'lineDestinations': ('label', 'customerName', 'type', 'accessMode'),
         'lineTaskHistory': ('taskId', 'action', 'handledBy', 'createdAt'),
+        'financeMovements': ('recordId','recordEntity','action','party','orderNumber','recordedAt'),
     }[entity]
     if for_dispatch:
         search_fields = ('orderNumber', 'upstream', 'downstream', 'address', 'status')
@@ -554,6 +556,12 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             with conn.cursor() as cur:
                 params = [entity]
                 where = 'entity = %s AND deleted = FALSE'
+                if movement_record_id:
+                    where += " AND data_json->>'recordId'=%s"
+                    params.append(movement_record_id)
+                if movement_entity:
+                    where += " AND data_json->>'recordEntity'=%s"
+                    params.append(movement_entity)
                 if audit_record_id:
                     where += " AND data_json->>'recordId'=%s"
                     params.append(audit_record_id)
@@ -628,6 +636,10 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             source = _load_local().get(entity, {})
         def matches(row):
             data = row.get('data') or {}
+            if movement_record_id and data.get('recordId') != movement_record_id:
+                return False
+            if movement_entity and data.get('recordEntity') != movement_entity:
+                return False
             if audit_record_id and data.get('recordId') != audit_record_id:
                 return False
             if audit_entity and data.get('entity') != audit_entity:
@@ -1651,7 +1663,7 @@ def validate_backup_fields(entity, row):
 
 def validate_backup_records(records_by_entity, *, adjustments=None):
     # Older version 1 backups may predate these categories.
-    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory'}
+    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory', 'financeMovements'}
     if not isinstance(records_by_entity, dict) or not required.issubset(records_by_entity):
         raise ValueError('備份缺少資料分類，請使用完整匯出的備份檔。')
     if set(records_by_entity) - set(ENTITY_FIELDS):
@@ -1749,6 +1761,8 @@ def restore_records(records_by_entity, state_updates=None, request_id=None, expe
     ensure_record_storage()
     if isinstance(records_by_entity, dict) and 'events' in records_by_entity and 'lineTaskHistory' not in records_by_entity:
         records_by_entity = {**records_by_entity, 'lineTaskHistory': []}
+    if isinstance(records_by_entity, dict) and 'financeMovements' not in records_by_entity:
+        records_by_entity = {**records_by_entity, 'financeMovements': []}
     prepared = validate_backup_records(records_by_entity)
     if state_updates is not None:
         json.dumps(state_updates, allow_nan=False)
