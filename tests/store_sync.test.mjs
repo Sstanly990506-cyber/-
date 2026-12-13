@@ -1057,3 +1057,58 @@ test('shared-device UI cache keeps branding without carrying module settings to 
   assert.equal(store.state.settingsVersion,null);
   assert.equal(store.state.settingsFieldVersions,null);
 });
+
+test('failed inventory summary refresh hides stale totals and retries on a quiet poll', async () => {
+  const items = Array.from({length:100}, (_,i)=>({id:'i'+i,stock:1,_updatedAt:1}));
+  let reads=0,pulls=0;
+  const document = {getElementById:id=>id==='inventoryView'?{classList:{contains:()=>false}}:
+    id==='inventorySort'?{value:'stock-asc'}:null};
+  const store = await harness(async url=>{
+    if (url.startsWith('/api/data/inventory?')) {
+      if (++reads===2) throw new Error('offline');
+      return response({items,page:1,pages:2,total:101,summary:{units:[['kg',reads===1?101:105]],low:0}});
+    }
+    if (url.startsWith('/api/changes?')) return response({cursor:2,changes:++pulls===1?
+      [{entity:'inventory',id:'off-page',data:{stock:5},updatedAt:2}]:[]});
+    return response({summary:{}});
+  },[],{document});
+  store.state.allowedViews=['inventoryView'];
+  await store.loadEntityPage('inventoryItems');
+  await store.pullServerState();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,2);
+  assert.equal(store.state.pagination.inventoryItems.summary,undefined);
+  assert.equal(store.state.pagination.inventoryItems.summaryStale,true);
+  await store.pullServerState();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,3);
+  assert.equal(store.state.pagination.inventoryItems.summary.units[0][1],105);
+  assert.equal(store.state.pagination.inventoryItems.summaryStale,undefined);
+});
+
+test('off-page change during an inventory page read cannot restore a stale summary or start a duplicate read', async () => {
+  const items=Array.from({length:100},(_,i)=>({id:'i'+i,stock:1,_updatedAt:1}));
+  let reads=0,pulls=0,release;
+  const document={getElementById:id=>id==='inventoryView'?{classList:{contains:()=>false}}:
+    id==='inventorySort'?{value:'stock-asc'}:null};
+  const store=await harness(async url=>{
+    if(url.startsWith('/api/data/inventory?')){
+      const number=++reads;
+      if(number===2)await new Promise(resolve=>{release=resolve;});
+      return response({items,page:1,pages:2,total:101,summary:{units:[['kg',number===3?105:101]],low:0}});
+    }
+    if(url.startsWith('/api/changes?'))return response({cursor:2,changes:++pulls===1?
+      [{entity:'inventory',id:'off-page',data:{stock:5},updatedAt:2}]:[]});
+    return response({summary:{}});
+  },[],{document});
+  store.state.allowedViews=['inventoryView'];
+  await store.loadEntityPage('inventoryItems');
+  const pending=store.loadEntityPage('inventoryItems');
+  while(!release)await new Promise(resolve=>setImmediate(resolve));
+  await store.pullServerState();
+  assert.equal(reads,2);
+  assert.equal(store.state.pagination.inventoryItems.summary,undefined);
+  release();await pending;
+  assert.equal(store.state.pagination.inventoryItems.summary,undefined);
+  await store.pullServerState();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,3);
+  assert.equal(store.state.pagination.inventoryItems.summary.units[0][1],105);
+});

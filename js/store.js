@@ -109,6 +109,8 @@ let dashboardRevision = 0;
 const dashboardEntities = new Set(['orders', 'inventory', 'receivables', 'payables', 'audits']);
 let quietPulls = 0;
 let initialOrderDeletes = null;
+let inventoryRevision = 0;
+let inventoryPageRequest = null;
 
 const snapshots = {};
 const pageRequests = {};
@@ -479,6 +481,8 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
     return;
   }
   const current = () => version === sessionVersion && pageRequests[stateKey] === request;
+  const inventoryRead = stateKey === 'inventoryItems' ? {version, revision: inventoryRevision} : null;
+  if (inventoryRead) inventoryPageRequest = inventoryRead;
   let data;
   if (firstOrders) {
     state.orderPageStatus = 'loading';
@@ -517,6 +521,7 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
     throw error;
   } finally {
     if (firstOrders && current()) initialOrderDeletes = null;
+    if (inventoryRead && inventoryPageRequest === inventoryRead) inventoryPageRequest = null;
   }
   if (firstOrders) state.orderPageStatus = '';
 
@@ -534,7 +539,8 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
     pageCursors,
     status,
     sort: inventorySort,
-    ...(data.summary && { summary: data.summary }),
+    ...(data.summary && (inventoryRead && inventoryRead.revision !== inventoryRevision
+      ? {summaryStale: true} : {summary: data.summary})),
   };
 
   normalizeStateData();
@@ -1258,6 +1264,14 @@ async function pullServerChanges() {
       expireFinanceData();
     }
     if (version !== sessionVersion) return;
+    if ((data.changes || []).some(change => change.entity === 'inventory')) {
+      inventoryRevision++;
+      const page = state.pagination.inventoryItems;
+      if (page?.summary || page?.summaryStale) {
+        delete page.summary;
+        page.summaryStale = true;
+      }
+    }
     if (data.changes?.length) {
       timing?.measure?.('sanqing:sync-merge', { start: mergeStart, end: timing.now(), detail: { records: data.changes.length } });
       const entities = new Set(data.changes.map(change => change.entity));
@@ -1273,16 +1287,21 @@ async function pullServerChanges() {
       }
     }
     const inventoryPage = state.pagination.inventoryItems;
-    // Changes outside the loaded page still affect the server-wide inventory summary.
-    if (inventoryPage?.summary && (data.changes || []).some(change => change.entity === 'inventory')) {
+    // Retry a failed summary read on a later poll. Never show stale totals or
+    // supersede a user's in-flight search, sort or unsaved local changes.
+    if (inventoryPage?.summaryStale && inventoryPageRequest?.version !== version) {
       const inventory = document.getElementById('inventoryView');
-      if (inventory && !inventory.classList.contains('hidden')) {
-        void loadEntityPage('inventoryItems', inventoryPage.page, inventoryPage.query, true,
+      const query = document.getElementById('inventorySearch')?.value || '';
+      const sort = document.getElementById('inventorySort')?.value;
+      const baseline = snapshots.inventoryItems || new Map();
+      const clean = state.inventoryItems.length === baseline.size &&
+        state.inventoryItems.every(row => !isRecordDirty('inventoryItems', row));
+      if (inventory && !inventory.classList.contains('hidden') && clean &&
+          inventoryPage.query === query && inventoryPage.sort === sort) {
+        void loadEntityPage('inventoryItems', inventoryPage.page, query, true,
           inventoryPage.pageCursors?.[inventoryPage.page]).catch(error => {
           if (version === sessionVersion) setUi('庫存摘要更新失敗', error.message, false);
         });
-      } else {
-        delete inventoryPage.summary;
       }
     }
     setIdleSyncUi('增量同步');
