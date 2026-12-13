@@ -31,6 +31,8 @@ class Element {
   querySelector(selector) { return selector === 'button[type="submit"]' ? this.button : null; }
   querySelectorAll() { return this.children; }
   reset() { this.resetCount++; }
+  append(...children) { this.children.push(...children); }
+  focus() {}
 }
 
 async function busyModule(context = vm.createContext({})) {
@@ -113,11 +115,39 @@ async function settingsHarness(request, initialState = { userRole: 'admin', auth
   financeForm.children = [financeForm.button, elements.get('newFinancePassword'), elements.get('newFinancePasswordConfirm')];
   const clear = add('clearTestDataBtn', '清空測試資料');
   const requests = [], alerts = [];
-  const document = { querySelectorAll: () => [permissionButton, role, checked, otherDraft, refresh, ...form.children] };
+  let adminDialog;
+  const windowEvents = new Map();
+  const document = {
+    querySelectorAll: () => [permissionButton, role, checked, otherDraft, refresh, ...form.children],
+    body: { append: dialog => { adminDialog = dialog; } },
+    createElement: tag => {
+      const el = new Element();
+      el.tagName = tag;
+      el.style = {};
+      el.showModal = () => { el.open = true; };
+      el.close = () => { el.open = false; el.emit('close'); };
+      el.remove = () => { if (adminDialog === el) adminDialog = null; };
+      return el;
+    },
+  };
+  function confirmAdmin(password = 'fixture-confirmation') {
+    assert.ok(adminDialog?.open, 'administrator confirmation dialog is open');
+    const confirmation = adminDialog.children[0];
+    const input = confirmation.children[1].children[0];
+    assert.equal(input.type, 'password');
+    input.value = password;
+    confirmation.emit('submit');
+    assert.equal(input.value, '');
+    assert.equal(adminDialog, null);
+  }
+  function cancelAdmin() {
+    assert.ok(adminDialog?.open);
+    adminDialog.children[0].children[3].emit('click');
+  }
   const context = vm.createContext({
     console, document, AbortSignal,
     alert: message => alerts.push(message),
-    window: { prompt: () => null },
+    window: { prompt: () => null, addEventListener: (name, fn) => windowEvents.set(name, fn), removeEventListener: name => windowEvents.delete(name) },
     fetch: async (url, options) => {
       const body = JSON.parse(options.body);
       requests.push(body);
@@ -136,7 +166,7 @@ async function settingsHarness(request, initialState = { userRole: 'admin', auth
   await settings.evaluate();
   settings.namespace.bindSettingsEvents(initialState, () => {}, () => {});
   await settle(); // Finish the initial account list request before user interaction.
-  return { elements, list, refresh, settingsButton, permissionButton, row, role, checked, otherDraft, form, financeForm, clear, requests, alerts };
+  return { elements, list, refresh, settingsButton, permissionButton, row, role, checked, otherDraft, form, financeForm, clear, requests, alerts, confirmAdmin, cancelAdmin, changeAuth: () => windowEvents.get('app:auth-changed')?.() };
 }
 
 test('first opening settings after login loads accounts once, preserving drafts on later visits', async () => {
@@ -158,12 +188,16 @@ test('permission save sends once while slow, blocks refresh races, and preserves
   const pending = h.list.emit('click', { target: h.permissionButton });
   assert.equal(h.permissionButton.textContent, '處理中…');
   assert.equal(h.role.disabled, true);
+  assert.equal(h.requests.length, 1);
+  h.confirmAdmin();
+  await settle();
   for (let i = 0; i < 10; i++) await h.list.emit('click', { target: h.permissionButton });
   await h.refresh.emit('click');
   await h.form.emit('submit'); // Enter/submit events cannot bypass the shared guard.
   assert.equal(h.requests.length, 2); // initial load + one save
   assert.equal(h.requests[1].action, 'update_account_permissions');
   assert.equal(h.requests[1].expectedVersion, 'version-1');
+  assert.equal(h.requests[1].adminPassword, 'fixture-confirmation');
   assert.deepEqual([...h.requests[1].allowedViews], ['ordersView']);
   gate.resolve({ ok: true, json: async () => ({ ok: true, account: { id: 'user-1', username: 'user', role: 'ops', allowedViews: ['ordersView'], accountVersion: 'version-2' } }) });
   await pending;
@@ -178,14 +212,16 @@ test('permission save sends once while slow, blocks refresh races, and preserves
 
 test('permission error keeps selections, restores controls, and allows a deliberate retry', async () => {
   const h = await settingsHarness(async () => ({ ok: false, status: 503, json: async () => ({ error: '暫時離線' }) }));
-  await h.list.emit('click', { target: h.permissionButton });
+  let pending = h.list.emit('click', { target: h.permissionButton });
+  h.confirmAdmin(); await pending;
   assert.equal(h.permissionButton.disabled, false);
   assert.equal(h.permissionButton.textContent, '儲存權限');
   assert.equal(h.role.value, 'ops');
   assert.equal(h.checked.checked, true);
   assert.equal(h.row.outerHTML, '');
   assert.match(h.alerts[0], /更新帳號權限失敗：暫時離線/);
-  await h.list.emit('click', { target: h.permissionButton });
+  pending = h.list.emit('click', { target: h.permissionButton });
+  h.confirmAdmin(); await pending;
   assert.equal(h.requests.filter(row => row.action === 'update_account_permissions').length, 2);
 });
 
@@ -194,6 +230,8 @@ test('new account Enter submissions cannot duplicate a pending request', async (
   const h = await settingsHarness(() => gate.promise);
   h.list.insertAdjacentHTML = () => {};
   const pending = h.form.emit('submit');
+  assert.equal(h.requests.filter(row => row.action === 'create_account').length, 0);
+  h.confirmAdmin(); await settle();
   for (let i = 0; i < 10; i++) await h.form.emit('submit');
   assert.equal(h.requests.filter(row => row.action === 'create_account').length, 1);
   assert.equal(h.form.button.textContent, '處理中…');
@@ -208,6 +246,8 @@ test('password changes show processing through the response and permit retry aft
   const gate = deferred();
   const h = await settingsHarness(() => gate.promise);
   const pending = h.financeForm.emit('submit');
+  assert.equal(h.requests.filter(row => row.action === 'change_finance_password').length, 0);
+  h.confirmAdmin(); await settle();
   await h.financeForm.emit('submit');
   assert.equal(h.financeForm.button.textContent, '處理中…');
   assert.equal(h.requests.filter(row => row.action === 'change_finance_password').length, 1);
@@ -225,4 +265,20 @@ test('canceling clear-data confirmation restores button without an error or writ
   assert.equal(h.requests.length, 1);
   assert.equal(h.alerts.length, 0);
   assert.equal(h.clear.disabled, false);
+});
+
+test('canceling the masked confirmation or switching accounts cannot submit a privileged write', async () => {
+  const state = {userRole:'admin',authToken:'token'};
+  const h = await settingsHarness(() => { throw new Error('unexpected write'); },state);
+  let pending=h.list.emit('click',{target:h.permissionButton});
+  h.cancelAdmin();
+  await pending;
+  assert.equal(h.requests.length,1);
+  assert.equal(h.permissionButton.disabled,false);
+  pending=h.list.emit('click',{target:h.permissionButton});
+  state.authToken='second-account';
+  h.changeAuth();
+  await pending;
+  assert.equal(h.requests.length,1);
+  assert.equal(h.permissionButton.disabled,false);
 });
