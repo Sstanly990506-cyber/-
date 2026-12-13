@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const context = vm.createContext({ Map, Number, String, URLSearchParams, AbortSignal });
+const context = vm.createContext({ Map, Number, String, URLSearchParams, AbortSignal: {}, AbortController, setTimeout, clearTimeout, DOMException });
 const module = new vm.SourceTextModule(fs.readFileSync(new URL('../js/monthly-statement.js', import.meta.url), 'utf8'), { context });
 const shared = new vm.SourceTextModule(fs.readFileSync(new URL('../js/shared.js', import.meta.url), 'utf8'), { context });
 const monetary = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url), 'utf8'), { context });
-await module.link(specifier => specifier.startsWith('./money.js') ? monetary : shared);
+const transport = new vm.SourceTextModule(fs.readFileSync(new URL('../js/api-read.js', import.meta.url), 'utf8'), { context });
+await module.link(specifier => specifier.startsWith('./money.js') ? monetary : specifier.startsWith('./api-read.js') ? transport : shared);
 await module.evaluate();
 const { buildMonthlyStatement, statementPrintHtml, fetchStatementRecords } = module.namespace;
 const customer = { id: 'c1', name: '甲公司', phone: '2223-4568', fax: '2223-5678', taxId: '12345678', address: '地址' };
@@ -77,4 +78,14 @@ test('monthly bill uses the Taipei date for UTC timestamps at month boundaries',
   const bill = buildMonthlyStatement(state, { customerId: 'c1', month: '2026-09' });
   assert.equal(bill.rows.length, 1);
   assert.equal(bill.rows[0].date, '2026-09-01');
+});
+
+test('statement pagination supports browsers without newer AbortSignal methods', async () => {
+  let calls = 0;
+  const rows = await fetchStatementRecords('orders','token','',async (_url,options) => {
+    assert.ok(options.signal instanceof AbortSignal);
+    calls++;
+    return {ok:true,json:async()=>({pages:2,items:[{id:String(calls)}]})};
+  });
+  assert.equal(rows.length,2);
 });

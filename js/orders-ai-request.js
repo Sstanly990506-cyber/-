@@ -38,7 +38,7 @@ export async function requestOrderRecognition(state, image, onProgress = () => {
   const token = state.authToken;
   const deadline = Date.now() + 120000;
   const checkCurrent = () => {
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw signal.reason ?? new DOMException('辨識已取消', 'AbortError');
     if (token !== state.authToken) throw new DOMException('辨識已取消', 'AbortError');
     if (Date.now() >= deadline) throw new Error('AI 辨識逾時，可稍後按「繼續辨識」查詢。');
   };

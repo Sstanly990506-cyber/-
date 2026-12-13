@@ -1,5 +1,6 @@
 import { decimalParts, roundInteger } from './money.js?v=20261203-code-improvements-4';
 import { businessDateText, escapeHtml } from './shared.js?v=20261203-code-improvements-4';
+import { requestDeadline } from './api-read.js?v=20261203-code-improvements-6';
 
 const number = value => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0;
 const key = value => String(value || '').trim().toLocaleLowerCase();
@@ -24,12 +25,17 @@ export async function fetchStatementRecords(entity, token, query = '', request =
       params.set('afterTick', cursor[0]);
       params.set('afterId', cursor[1]);
     }
-    const response = await request(`/api/data/${entity}?${params}`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
-      ...(typeof AbortSignal !== 'undefined' ? { signal: AbortSignal.timeout(20000) } : {}),
-    });
-    if (!response.ok) throw new Error(`月帳單資料讀取失敗（HTTP ${response.status}），請重新登入或稍後再試。`);
-    const data = await response.json();
+    const deadline = requestDeadline(20000);
+    let data;
+    try {
+      const response = await request(`/api/data/${entity}?${params}`, {
+        headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`月帳單資料讀取失敗（HTTP ${response.status}），請重新登入或稍後再試。`);
+      data = await response.json();
+    } finally {
+      deadline.dispose();
+    }
     for (const row of data.items || []) rows.set(row.id, row);
     cursor = data.nextCursor;
     if ('nextCursor' in data ? !cursor : page >= (Number(data.pages) || 1)) break;

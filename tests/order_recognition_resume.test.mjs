@@ -25,8 +25,9 @@ test('recognition work can resume after network failures and is scoped to the ac
   assert.equal(job.recognitionId, 'resp_test');
   assert.equal(module.namespace.getPendingRecognition({ accountId: 'b' }), null);
   fail = false;
-  const result = await module.namespace.requestOrderRecognition(state, null, () => {}, null, '', { pending: true, recognitionId: job.recognitionId });
+  const result = await module.namespace.requestOrderRecognition(state, null, () => {}, {aborted:false}, '', { pending: true, recognitionId: job.recognitionId });
   assert.equal(result.itemName, '測試品名');
+  await assert.rejects(module.namespace.requestOrderRecognition(state, 'image', () => {}, {aborted:true}), {name:'AbortError'});
   assert.ok(module.namespace.getPendingRecognition(state));
   module.namespace.clearRecognition(state, job.recognitionId);
   assert.equal(module.namespace.getPendingRecognition(state), null);

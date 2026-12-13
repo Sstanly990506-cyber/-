@@ -1,5 +1,5 @@
 // Older browsers may support AbortController without AbortSignal.any/timeout.
-function requestDeadline(timeout, signal) {
+export function requestDeadline(timeout, signal) {
   if (typeof AbortSignal.timeout === 'function' && (!signal || typeof AbortSignal.any === 'function')) {
     const deadline = AbortSignal.timeout(timeout);
     return { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, dispose() {} };
