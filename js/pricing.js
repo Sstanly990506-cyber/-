@@ -21,13 +21,15 @@ export const DEFAULT_PRICING_RULES = {
 };
 
 export function toTaiInch(value, unit = 'mm') {
+  if (!['number', 'string'].includes(typeof value)) return 0;
   const num = Number(value || 0);
   if (!Number.isFinite(num) || num <= 0) return 0;
   const normalizedUnit = String(unit || 'mm').trim().toLowerCase();
   if (['tai-inch', 'tai-cun', '台吋', '台寸'].includes(normalizedUnit)) return num;
   const mm = normalizedUnit === 'cm' ? num * 10
     : ['inch', 'in', '英吋'].includes(normalizedUnit) ? num * 25.4 : num;
-  return mm / 30.3;
+  const tai = mm / 30.3;
+  return Number.isFinite(tai) ? tai : 0;
 }
 
 function normalizePresetName(value = '') {
@@ -264,7 +266,7 @@ export function findCustomerPriceRule(state, order = {}) {
 export function calculateOrderQuote(state, order = {}) {
   const width = toTaiInch(order.sizeWidth, order.sizeUnit);
   const height = toTaiInch(order.sizeLength, order.sizeUnit);
-  const quantity = Number(order.sheetCount || 0);
+  const quantity = ['number', 'string'].includes(typeof order.sheetCount) ? Number(order.sheetCount || 0) : 0;
   const coatingType = coatingTypeCode(order.glossType);
   if (!width || !height || !Number.isFinite(quantity) || quantity <= 0 || !coatingType) return null;
 

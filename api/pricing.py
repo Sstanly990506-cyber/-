@@ -24,9 +24,11 @@ DEFAULT_PRICING_RULES = {
 
 
 def _positive_number(value, fallback):
+    if isinstance(value, bool):
+        return float(fallback)
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return float(fallback)
     return number if math.isfinite(number) and number > 0 else float(fallback)
 
@@ -238,7 +240,9 @@ def calculate_customer_quote(payload, settings, customer, price_rules):
     quote_payload=dict(payload)
     selected = None
     if customer:
-        width, height = float(payload.get('width') or 0), float(payload.get('height') or 0)
+        width, height = _positive_number(payload.get('width'), 0), _positive_number(payload.get('height'), 0)
+        if not width or not height:
+            raise ValueError('width, height and quantity must be greater than zero')
         rules = [rule for rule in price_rules
                  if str(rule.get('customer') or '').strip().lower() == customer]
         bounds = next((rule for rule in rules if rule.get('priceScope') == 'customer-tier-bounds'), None)
