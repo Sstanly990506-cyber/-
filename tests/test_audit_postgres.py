@@ -85,6 +85,15 @@ class PostgresAuditTests(unittest.TestCase):
         service.restore_backup_payload('fixture',body)
         self.assertIsNone(records.get_record('orders','late'))
 
+    def test_webhook_claim_is_atomic_across_workers(self):
+        from api.line_event_receipts import claim
+        def receive(_):
+            with claim('event-1') as acquired:
+                return acquired
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sum(pool.map(receive,range(4))),1)
+        self.assertFalse(receive(None))
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:

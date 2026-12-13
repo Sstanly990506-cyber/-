@@ -47,6 +47,15 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         sig = base64.b64encode(hmac.new(b'fixture-secret', body, hashlib.sha256).digest()).decode()
         line_bot.handle_line_webhook(body, sig)
 
+    def test_redelivery_replies_once_and_failed_attempt_can_retry(self):
+        self.send('@三青 我的工單好了嗎？', 'repeat')
+        self.send('@三青 我的工單好了嗎？', 'repeat')
+        self.assertEqual(len(self.posts), 1)
+        with patch.object(line_bot, '_handle_event', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.send('@三青 我的工單好了嗎？', 'retry')
+        self.send('@三青 我的工單好了嗎？', 'retry')
+        self.assertEqual(len(self.posts), 2)
+
     def test_group_query_and_task_lifecycle_without_external_line_requests(self):
         self.send('我的工單好了嗎？', 'no-mention')
         self.assertEqual(self.posts, [])

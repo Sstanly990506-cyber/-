@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore
 
-from api import line_order_choices, line_push_operations, line_reads
+from api import line_event_receipts, line_order_choices, line_push_operations, line_reads
 from api.line_commands import (
     _extract_customer_order_keyword,
     _item_key,
@@ -169,9 +169,13 @@ _WEBHOOK_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix='line-w
 
 
 def _handle_chat_events(events):
+    handled = 0
     for event in events:
-        _handle_event(event)
-    return len(events)
+        with line_event_receipts.claim(event.get('webhookEventId')) as acquired:
+            if acquired:
+                _handle_event(event)
+                handled += 1
+    return handled
 
 
 def handle_line_webhook(raw_body, signature):
