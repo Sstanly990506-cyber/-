@@ -20,6 +20,11 @@ export function parseCsv(text) {
   }
   if (quoted) throw new Error('CSV 引號未閉合。');
   if (cell || row.length || closed) { row.push(cell); rows.push(row); }
+  for (const cells of rows) {
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i].startsWith("'\u200b")) cells[i] = cells[i].slice(2);
+    }
+  }
   return rows.filter(cells => cells.some(value => value.trim() !== ''));
 }
 
@@ -27,7 +32,8 @@ export function parseInventoryCsv(text) {
   const rows = parseCsv(text);
   const expected = ['品項', '分類', '庫存', '單位', '安全庫存', '備註'];
   const header = rows.shift();
-  if (!header || ![6, 7].includes(header.length) || expected.some((name, i) => header[i].trim() !== name)) {
+  if (rows.length > 10000) throw new Error('單次最多匯入 10,000 筆庫存。');
+  if (!header || ![6, 7].includes(header.length) || (header.length === 7 && header[6].trim() !== '更新時間') || expected.some((name, i) => header[i].trim() !== name)) {
     throw new Error('庫存 CSV 欄位不符，請使用網站匯出的檔案格式。');
   }
   const names = new Set();

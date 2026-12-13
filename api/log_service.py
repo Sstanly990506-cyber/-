@@ -235,6 +235,8 @@ def import_audits_payload(token, payload):
     rows = payload.get('rows') if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:
         raise ApiError('CSV 沒有可匯入的稽核紀錄。', 400)
+    if len(rows) > 10000:
+        raise ApiError('單次最多匯入 10,000 筆稽核紀錄。', 400)
     digest = sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     items = []

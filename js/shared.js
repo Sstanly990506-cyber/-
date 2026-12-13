@@ -170,7 +170,13 @@ export function mergeSettings(raw = {}) {
 }
 
 export function toCsv(rows) {
-  return rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(',')).join('\n');
+  function quote(cell) {
+    const text = String(cell);
+    // Distinguish our spreadsheet guard from a literal leading apostrophe.
+    const guarded = typeof cell === 'string' && /^(?:'\u200b|[\s\x00-\x1f]*[=+\-@＝＋－＠]|[\t\r\n])/.test(text);
+    return '"' + (guarded ? "'\u200b" : '') + text.replaceAll('"', '""') + '"';
+  }
+  return rows.map(row => row.map(quote).join(',')).join('\n');
 }
 
 export function downloadCsv(filename, rows) {

@@ -261,6 +261,7 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     if (!file || working) return;
     run(null, async (token, current) => {
       try {
+        if (file.size > 4_490_000) throw new Error('檔案過大，請分批匯入。');
         const rows = parseInventoryCsv(await file.text());
         if (!current()) return;
         if (!rows.length) throw new Error('檔案沒有庫存資料。');

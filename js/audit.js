@@ -22,6 +22,11 @@ export function parseAuditCsv(text) {
   }
   if (quoted) throw new Error('CSV 引號未閉合，請確認匯入檔案。');
   if (cell || row.length) { row.push(cell); rows.push(row); }
+  for (const cells of rows) {
+    for (let i = 0; i < cells.length; i++) {
+      if (cells[i].startsWith("'\u200b")) cells[i] = cells[i].slice(2);
+    }
+  }
   return rows.filter((cells) => cells.some((value) => value !== ''));
 }
 
@@ -89,8 +94,10 @@ export function bindAuditEvents(state) {
     input.disabled = true;
     const token = state.authToken;
     try {
+      if (file.size > 4_490_000) throw new Error('檔案過大，請分批匯入。');
       const [titles, ...rows] = parseAuditCsv(await file.text());
       if (token !== state.authToken) return;
+      if (rows.length > 10000) throw new Error('單次最多匯入 10,000 筆稽核紀錄。');
       if (!titles || titles.length !== columns.length || !rows.length) throw new Error('請使用含七個欄位標題及資料的稽核 CSV。');
       const result = await writeApiJson('/api/logs/audits/import', token, { rows }, { timeout: 60000 });
       if (token !== state.authToken) return;
