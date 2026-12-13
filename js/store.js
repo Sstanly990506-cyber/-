@@ -449,6 +449,12 @@ export async function loadEntityPage(key, page = 1, query = '', refreshUi = true
   const afterQuery = cursor ? `&afterTick=${encodeURIComponent(cursor[0])}&afterId=${encodeURIComponent(cursor[1])}` : '';
   const url = `/api/data/${entity}?page=${page}&pageSize=100&q=${encodeURIComponent(query)}${statusQuery}${sortQuery}${afterQuery}`;
   const firstOrders = stateKey === 'orders' && !state.pagination.orders;
+  // A failed save may have left local edits before this request even starts.
+  const baseline = snapshots[stateKey] || new Map();
+  if (!firstOrders && (state[stateKey].length !== baseline.size || state[stateKey].some(row => isRecordDirty(stateKey, row)))) {
+    setUi('保留本機變更', '請先儲存或備份修改，再重新搜尋', false);
+    return;
+  }
   const current = () => version === sessionVersion && pageRequests[stateKey] === request;
   let data;
   if (firstOrders) {

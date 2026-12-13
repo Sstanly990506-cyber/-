@@ -1009,3 +1009,26 @@ test('finance reads work without AbortSignal.timeout and AbortSignal.any', async
   assert.ok(store.state.financeRecords);
   assert.equal((await store.loadFinanceOverview('','')).count,1);
 });
+
+test('page reload preserves edits and deletions left by a failed save', async () => {
+  let reads = 0;
+  const ui = [];
+  const store = await harness(async () => {
+    reads++;
+    return response({items:[{id:'server',name:'server'}],page:1,pages:1,total:1});
+  }, [], {syncUiFn: status => ui.push(status)});
+  const original = {...store.state.customers[0]};
+  store.state.customers[0].name = 'unsaved';
+  await store.loadEntityPage('customers');
+  assert.equal(reads,0);
+  assert.equal(store.state.customers[0].name,'unsaved');
+  assert.equal(ui.at(-1).ok,false);
+  store.state.customers.splice(0,1);
+  await store.loadEntityPage('customers');
+  assert.equal(reads,0);
+  assert.equal(store.state.customers.length,0);
+  store.state.customers.push(original);
+  await store.loadEntityPage('customers');
+  assert.equal(reads,1);
+  assert.equal(store.state.customers[0].id,'server');
+});
