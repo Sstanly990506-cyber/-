@@ -1005,6 +1005,10 @@
             <button class="btn settings-category-section" data-settings-section="company modules accounts" type="submit" hidden>立即儲存／重試</button>
           </div>
           <div class="card settings-category-section" data-settings-section="maintenance" hidden>
+            <h3>工單版本復原</h3>
+            <label>目前工單編號<input id="historyNumber" autocomplete="off"></label>
+            <button class="btn" id="checkHistory" type="button">比對最近 30 個版本</button>
+            <div id="historyDiff" role="status"></div>
             <h3>工單回收桶</h3>
             <button id="deletedOrders" class="btn" type="button">查詢近 30 天刪除的工單</button>
             <div id="recycleRows" role="status"></div>

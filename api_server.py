@@ -64,6 +64,19 @@ if app is not None:
         response.headers['Server-Timing'] = timing
         return response, status
 
+    @app.get('/api/live')
+    def live_changes():
+        from api import realtime
+        from api.service import require_account
+        if not realtime.enabled():
+            return '', 204
+        try:
+            require_account(bearer_token())
+        except ApiError as err:
+            return jsonify(err.payload), err.status
+        return app.response_class(realtime.stream(), mimetype='text/event-stream',
+                                  headers={'X-Accel-Buffering':'no','Cache-Control':'no-store'})
+
     @app.post('/api/session/remember')
     def remember_browser_session():
         try:

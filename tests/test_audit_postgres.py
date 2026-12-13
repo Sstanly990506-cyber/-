@@ -48,6 +48,44 @@ class PostgresAuditTests(unittest.TestCase):
         with self.assertRaises(service.ApiError):
             service.customer_activity('fixture','')
 
+    def test_history_revert_checks_version_and_linked_money(self):
+        self.save('h', number='TEST-H', status='未完成', address='虛構地址甲')
+        first = records.get_record('orders','h')['_updatedAt']
+        self.save('h', number='TEST-H', address='虛構地址乙', _expectedVersion=first)
+        page = service.order_versions('fixture','TEST-H')
+        self.assertEqual(page['items'][0]['version'],first)
+        body = dict(id='h', expected=page['expected'], version=first)
+        with patch.object(service,'verify_session_token',return_value={'role':'ops'}):
+            with self.assertRaises(service.ApiError):
+                service.revert_version('fixture',body)
+        self.assertEqual(len(records.all_records('receivables')),1)
+        service.revert_version('fixture', body)
+        self.assertEqual(records.get_record('orders','h')['address'],'虛構地址甲')
+        self.assertEqual(records.all_records('receivables'),[])
+        with self.assertRaises(service.ApiError):
+            service.revert_version('fixture',body)
+        self.assertEqual(len(records.order_history('h')),2)
+
+    def test_revert_preserves_collected_amount(self):
+        self.save('paid', number='TEST-P', status='未完成')
+        first = records.get_record('orders','paid')['_updatedAt']
+        self.save('paid', number='TEST-P', _expectedVersion=first)
+        receipt, = records.all_records('receivables')
+        records.upsert_record('receivables',receipt['id'],dict(receipt,received=500))
+        with self.assertRaises(service.ApiError):
+            service.revert_version('fixture',dict(id='paid',expected=records.get_record('orders','paid')['_updatedAt'],version=first))
+        self.assertEqual(records.all_records('receivables')[0]['received'],500)
+        self.assertEqual(records.get_record('orders','paid')['status'],'已完成')
+
+    def test_change_events_arrive_on_independent_pg_connection(self):
+        from api import realtime
+        with patch.dict(os.environ, SANQING_SSE='1'), storage.connect(self.url,autocommit=True) as listener:
+            listener.execute('LISTEN sanqing_change')
+            from contextlib import closing
+            with closing(listener.notifies(timeout=2,stop_after=1)) as events:
+                self.save('event',number='TEST-E',status='未完成')
+                self.assertEqual(next(events).payload,'')
+
     def test_recover_completed_order_once(self):
         self.save('rec', number='ZZ-101', billingCustomer='虛構紙業', _expectedVersion=0)
         self.assertEqual(records.list_records('orders', query='ZZ-101 紙業')['total'], 1)

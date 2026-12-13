@@ -293,7 +293,7 @@ def ensure_record_storage():
         RECORD_STORAGE_READY = True
 
 
-RECORD_SCHEMA_VERSION = 7
+RECORD_SCHEMA_VERSION = 8
 
 
 def _record_schema_version(cur):
@@ -313,7 +313,10 @@ def migrate_record_schema():
         version = _record_schema_version(cur)
         if version >= RECORD_SCHEMA_VERSION:
             return
-        if version == 6:
+        cur.execute('''CREATE TABLE IF NOT EXISTS app_order_history (
+            order_id TEXT NOT NULL, version BIGINT NOT NULL, snapshot JSONB NOT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE,
+            PRIMARY KEY(order_id,version))''')
+        if version in (6, 7):
             line_push_operations.ensure_table(cur)
             cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
             return
@@ -1329,11 +1332,21 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                             current[('inventory', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
                     validate(current)
                     tick = allocate_record_tick(cur)
+                    edited = [rid for entity, rid, _ in prepared if entity == 'orders'
+                              and expected_versions.get((entity, rid)) != 0]
+                    if edited:
+                        cur.execute("""INSERT INTO app_order_history(order_id,version,snapshot)
+                            SELECT record_id, updated_at, data_json FROM app_records
+                            WHERE entity='orders' AND NOT deleted AND record_id=ANY(%s)
+                            ON CONFLICT DO NOTHING""", (edited,))
                     versions = []
                     for entity, record_id, data in prepared:
                         if (unique_inventory or customer_writes) and len(prepared) > 1:
                             tick += 1
                         versions.append((entity, record_id, storage.Jsonb(data), tick))
+                    if versions or deletes:
+                        from api.realtime import notify
+                        notify(cur)
                     if versions:
                         cur.executemany("""INSERT INTO app_records(entity,record_id,data_json,updated_at,deleted)
                             VALUES (%s,%s,%s,%s,FALSE) ON CONFLICT(entity,record_id) DO UPDATE
@@ -1354,13 +1367,21 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             for entity, record_id, data in prepared:
                 if (unique_inventory or customer_writes) and len(prepared) > 1:
                     tick += 1
-                records.setdefault(entity,{})[record_id]={'data':data,'updatedAt':tick,'deleted':False}
+                old = records.setdefault(entity, {}).get(record_id, {})
+                saved = {'data':data,'updatedAt':tick,'deleted':False}
+                if entity == 'orders':
+                    history = saved['history'] = old.get('history', [])
+                    if old and not old.get('deleted'):
+                        history.append([old['updatedAt'], old['data']])
+                records[entity][record_id] = saved
             for entity, record_id in deletes:
                 row=records.setdefault(entity,{}).setdefault(record_id,{'data':{}})
                 if entity == 'orders' and not row.get('deleted'):
                     row['data']['_recycledAt'] = tick
                 row.update({'updatedAt':tick,'deleted':True})
             _write_local(records)
+            from api.realtime import notify
+            notify()
     return {'ok': True, 'updatedAt': tick, **({'orderNumber': assigned_number} if assigned_number else {})}
 
 
@@ -1663,6 +1684,8 @@ def restore_records(records_by_entity, state_updates=None, request_id=None):
                     lock_record_entities(cur, ENTITY_FIELDS)
                     cur.execute('SELECT state_json, updated_at FROM app_state WHERE id=1 FOR UPDATE')
                     previous = cur.fetchone()
+                    if 'orders' in selected:
+                        cur.execute('UPDATE app_order_history SET archived=TRUE WHERE NOT archived')
                     point_id = backup_archive.save(_snapshot_postgres(cur, previous['state_json']), cur, request_id)
                     cur.execute('SELECT entity, record_id FROM app_records WHERE entity = ANY(%s)', (selected,))
                     old_rows = cur.fetchall()
@@ -1754,3 +1777,13 @@ def report_summary():
         'payableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('paid') or 0)) for row in payables),
         'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),
     }}
+
+
+def order_history(rid):
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute('SELECT version,snapshot FROM app_order_history WHERE order_id=%s AND NOT archived ORDER BY version DESC LIMIT 30', (rid,))
+            return [(r['version'], r['snapshot']) for r in cur.fetchall()]
+    with RECORDS_LOCK:
+        return _load_local().get('orders', {}).get(rid, {}).get('history', [])[-30:][::-1]

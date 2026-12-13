@@ -1243,9 +1243,56 @@ async function pullServerChanges() {
   }
 }
 
+// Polling remains active for writes outside the batch API and missed events.
+function startLiveUpdates() {
+  if (typeof window === 'undefined' || !window.TextDecoderStream) return;
+  let active, retry, pending;
+  async function connect() {
+    clearTimeout(retry);
+    clearTimeout(pending);
+    active?.abort();
+    const token = state.authToken;
+    if (!token || document.hidden || !navigator.onLine) return;
+    const controller = active = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 55000);
+    let delay = 15000;
+    try {
+      const res = await fetch('/api/live', {headers:{Authorization:'Bearer ' + token},
+        signal:controller.signal, cache:'no-store'});
+      if ([204,401,403,404].includes(res.status)) { delay = 0; return; }
+      if (!res.ok || !res.headers.get('Content-Type')?.includes('text/event-stream')) return;
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = '';
+      while (controller === active) {
+        const {value,done} = await reader.read();
+        if (done) break;
+        buffer += value;
+        const events = buffer.split('\n\n');
+        buffer = events.pop();
+        if (events.includes('data: changed') && controller === active) {
+          clearTimeout(pending);
+          pending = setTimeout(() => {
+            if (controller === active && token === state.authToken) void pullServerState();
+          }, 100);
+        }
+      }
+      delay = 1500;
+    } catch { /* normal on disconnect */ }
+    finally {
+      clearTimeout(timeout);
+      if (delay && active === controller) retry = setTimeout(connect, delay);
+    }
+  }
+  window.addEventListener('app:auth-changed', connect);
+  window.addEventListener('online', connect);
+  document.addEventListener('visibilitychange', connect);
+  void connect();
+}
+
 export function startStoreSync() {
   bindServerSearch();
   if (syncTimer) return;
+  startLiveUpdates();
   // Other tabs receive no record data and fetch under their own permissions.
   if (typeof window !== 'undefined' && window.BroadcastChannel) {
     try {

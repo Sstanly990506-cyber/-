@@ -639,7 +639,7 @@ function bindCoreEvents() {
   document.addEventListener('pointerover', warm);
   document.addEventListener('focusin', warm);
   state.canOpenOrders = () => hasViewPermission('ordersView');
-  bindWorkspaceTools(state, hasViewPermission, openDashboardTarget);
+  bindWorkspaceTools(state, hasViewPermission, openDashboardTarget, pullServerState);
   $('loginForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (loginInFlight) return;

@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypt and verify Sanqing PostgreSQL archive
+After=network-online.target
+[Service]
+Type=oneshot
+User=sanqing-backup
+EnvironmentFile=/etc/sanqing/backup.env
+ExecStart=/bin/bash /opt/sanqing/tools/backup_offsite.sh
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=2h

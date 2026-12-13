@@ -60,9 +60,18 @@ def wait_for_server(url, proc):
     raise RuntimeError('fixture server did not start')
 
 
-def new_page(browser, base, deny_draft_key=False):
+def new_page(browser, base, deny_draft_key=False, without_poll=False):
     ctx = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
     ctx.add_init_script('(' + GATE + ')()')
+    if without_poll:
+        ctx.add_init_script('''const originalInterval = window.setInterval;
+          window.setInterval = (action, delay, ...args) => delay === 3000 ? 0 : originalInterval(action, delay, ...args);
+          const originalFetch = window.fetch;
+          window.fetch = async (...args) => {
+            const res = await originalFetch(...args);
+            if (args[0] === '/api/live' && res.status === 200) window.streamReady = true;
+            return res;
+          };''')
     if deny_draft_key:
         ctx.add_init_script('window.__denyDraftKey = true')
     page = ctx.new_page()
@@ -253,6 +262,33 @@ def verify_workspace(browser, base):
     print('Template, quote comparison, batch status, global search: OK')
 
 
+def verify_live(browser, base):
+    ctx, page, _ = new_page(browser,base)
+    other, peer, _ = new_page(browser,base, without_poll=True)
+    peer.wait_for_function("window.streamReady === true", timeout=8000)
+    new_order(page,'LIVE-500')
+    page.fill('#orderAddress','虛構倉庫甲')
+    page.click('#saveOrderBtn')
+    page.locator('#ordersTbody tr[data-edit]').filter(has_text='LIVE-500').wait_for(timeout=8000)
+    peer.locator('#ordersTbody tr[data-edit]').filter(has_text='LIVE-500').wait_for(timeout=8000)
+    open_saved_order(page,'LIVE-500')
+    page.fill('#orderAddress','虛構倉庫乙')
+    page.click('#saveOrderBtn')
+    page.locator('#ordersListScreen:not(.hidden)').wait_for(timeout=8000)
+    page.locator('#pendingSaveBadge').wait_for(state='hidden',timeout=8000)
+    peer.evaluate("document.querySelector('#settingsBtn').click()")
+    peer.click('[data-settings-category-open="maintenance"]', timeout=8000)
+    peer.fill('#historyNumber','LIVE-500')
+    peer.click('#checkHistory')
+    peer.locator('#historyDiff summary').first.click(timeout=6000)
+    assert '虛構倉庫乙 → 虛構倉庫甲' in peer.inner_text('#historyDiff')
+    peer.click('#historyDiff button')
+    peer.wait_for_function("document.querySelector('#historyDiff').textContent.includes('已復原')",timeout=6000)
+    ctx.close()
+    other.close()
+    print('SSE without polling across browser contexts and admin version restore OK')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='sanqing-order-ui-') as data_dir:
         with socket.socket() as sock:
@@ -269,6 +305,9 @@ def main():
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True, executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                     try:
+                        if os.environ.get('SANQING_SSE') == '1':
+                            verify_live(browser, base)
+                            return
                         if os.environ.get('ORDER_WORKSPACE_TEST') == '1':
                             verify_workspace(browser, base)
                             return

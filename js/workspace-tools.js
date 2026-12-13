@@ -1,7 +1,7 @@
 import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
 
 // Retain aggregate durations only. Never store queries, IDs, tokens or request bodies.
-export function bindWorkspaceTools(state, allowed, navigate) {
+export function bindWorkspaceTools(state, allowed, navigate, pull) {
   const $ = id => document.getElementById(id);
   const samples = [], timingReport = $('timingReport');
   const groups = { users:'帳號', dashboard:'首頁', session:'登入裝置', data:'資料讀寫',
@@ -33,6 +33,46 @@ export function bindWorkspaceTools(state, allowed, navigate) {
     ].join('\n');
   };
 
+  const number = $('historyNumber'), diff = $('historyDiff'), check = $('checkHistory');
+  let generation = 0;
+  const clearHistory = () => { generation++; diff.replaceChildren(); };
+  number.oninput = clearHistory;
+  window.addEventListener('app:auth-changed', () => { clearHistory(); number.value = ''; });
+  check.onclick = async () => {
+    if (!number.value.trim() || state.userRole !== 'admin' || check.disabled) return;
+    clearHistory();
+    const owner = generation, token = state.authToken;
+    check.disabled = true;
+    diff.textContent = '正在比對…';
+    try {
+      const data = await readApiJson('/api/admin/order-versions?number=' + encodeURIComponent(number.value.trim()),token);
+      if (owner !== generation) return;
+      diff.textContent = data.items.length ? '目前值 → 復原值' : '沒有可復原的差異';
+      for (const item of data.items) {
+        const section = document.createElement('details'), label = document.createElement('summary');
+        label.textContent = new Date(item.version).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}) + '（台北）';
+        section.append(label);
+        for (const [field,a,b] of item.changes) {
+          const line = document.createElement('p');
+          line.textContent = field + '　' + (a ?? '空白') + ' → ' + (b ?? '空白');
+          section.append(line);
+        }
+        const apply = document.createElement('button');
+        apply.type = 'button'; apply.className = 'btn'; apply.textContent = '復原此版本';
+        apply.onclick = async () => {
+          if (owner !== generation || check.disabled || !confirm('確認復原以上欄位？系統會重新核對關聯帳款。')) return;
+          check.disabled = number.disabled = true;
+          try {
+            await writeApiJson('/api/admin/revert-version',token,{id:data.id,expected:data.expected,version:item.version});
+            if (owner === generation) { clearHistory(); diff.textContent = '已復原，請重新開啟工單核對。'; void pull(); }
+          } catch (err) { if (owner === generation) diff.textContent = err.message; }
+          finally { check.disabled = number.disabled = false; }
+        };
+        section.append(apply); diff.append(section);
+      }
+    } catch (err) { if (owner === generation) diff.textContent = err.message; }
+    finally { check.disabled = false; }
+  };
   const bin = $('recycleRows');
   let binRequest = 0;
   async function loadBin(last) {

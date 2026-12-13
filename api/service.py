@@ -572,6 +572,7 @@ def require_backup_admin(token):
     account = require_account(token)
     if account.get('role') != 'admin':
         raise ApiError('admin role required', 403)
+    return account
 
 
 def clear_test_data_payload(token, payload):
@@ -1062,3 +1063,68 @@ def report_order_correction_payload(token,payload):
                     'customerHint': str(payload.get('customerHint') or '').strip()[:200],
                     'reportedAt':int(time.time()*1000),'reportedBy':account.get('username') or account.get('display') or ''})
     return {'ok':True,'savedFields':len(changes)}
+
+
+# Reapply business fields only. IDs, ordering, transaction metadata and
+# completion timestamps remain under server control.
+VERSION_FIELDS = dict(orderNumber='工單編號', orderDate='交貨日期', itemName='品名',
+    billingCustomer='客戶', upstream='上游', downstream='下游', address='地址',
+    sheetCount='計算張數', sheetCountText='數量', sizeLength='天', sizeWidth='地',
+    sizeUnit='尺寸單位', sizeNotation='尺寸寫法', pricingMode='計價方式', glossType='上光', machineType='級距', unitPrice='單價',
+    totalPrice='總價', actualCost='成本', status='狀態', note='備註')
+
+
+def order_versions(token, number):
+    require_backup_admin(token)
+    from api.records import order_history
+    key = str(number or '').strip().lower()
+    if not key:
+        raise ApiError('請輸入完整工單編號', 400)
+    ids = [r['id'] for r in _orders_by_number({key})
+           if str(r.get('orderNumber') or '').strip().lower() == key]
+    current = get_record('orders', ids[0]) if len(ids) == 1 else None
+    if not current or current.get('orderNumber','').strip().lower() != key:
+        raise ApiError('找不到唯一的工單，請核對編號', 404)
+    items = []
+    for version, old in order_history(ids[0]):
+        changes = [[label,current.get(k),old.get(k)] for k,label in VERSION_FIELDS.items()
+                   if current.get(k) != old.get(k)]
+        if changes:
+            items.append(dict(version=version,changes=changes))
+    return dict(ok=True,id=ids[0],expected=current['_updatedAt'],items=items)
+
+
+def revert_version(token, payload):
+    account = require_backup_admin(token)
+    from api.records import order_history
+    if not isinstance(payload,dict) or not isinstance(payload.get('id'),str) or any(
+            type(payload.get(k)) is not int for k in ('version','expected')):
+        raise ApiError('請重新查詢工單版本',400)
+    rid = payload['id']
+    current = get_record('orders',rid)
+    if not current or current['_updatedAt'] != payload['expected']:
+        raise ApiError('工單已變更，請重新比對',409,conflict=True)
+    old = dict(order_history(rid)).get(payload['version'])
+    if not old or not str(old.get('orderNumber') or '').strip():
+        raise ApiError('版本不存在或缺少工單編號',409)
+    data = {**current, **{k:old.get(k) for k in VERSION_FIELDS}}
+    data.pop('_saveOperation',None)
+    data['updatedAt'] = datetime.now(timezone.utc).isoformat()
+    numbers = {str(row.get('orderNumber') or '').strip().lower() for row in (data, current)}
+    receipts = _related_receivables([rid], numbers)
+    if any(current.get(k) != data.get(k) for k in
+           ('orderNumber','billingCustomer','upstream','orderDate','status','totalPrice')):
+        linked = [row for row in receipts if not row.get('orderId') or row.get('orderId') == rid]
+        if len(linked) > 1 or any(keep_receivable(row, adjusted_receivable_terms(row, current)) for row in linked):
+            raise ApiError('此版本會影響已收款或人工調整的帳款，請先請財務核對。',409)
+    writes,deletes,guards = prepare_order_write(account,rid,data,current,receivables=receipts)
+    for field in ('billingCustomerId','upstreamCustomerId','downstreamCustomerId'):
+        if old.get(field) and data.get(field) != old[field]:
+            raise ApiError('歷史客戶關聯已變動，請人工核對',409)
+    writes.append(('audits',str(uuid.uuid4()),dict(recordId=rid,orderNumber=data['orderNumber'],
+        field='復原版本',before=current['_updatedAt'],after=payload['version'],
+        changedAt=data['updatedAt'],user=account.get('username'),device='版本管理')))
+    try:
+        return write_record_batch(writes,deletes,expected_versions=guards,unique_orders=True,unique_receivable_links=True)
+    except (DuplicateOrderNumber,RecordConflict) as err:
+        raise ApiError(str(err),409,conflict=True) from err
