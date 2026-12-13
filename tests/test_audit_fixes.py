@@ -405,6 +405,60 @@ class AuditFixTests(unittest.TestCase):
         self.assertIsNone(records.get_record('orders','o2'))
         self.assertEqual(len(records.all_records('receivables')),1)
 
+    def test_inventory_movement_conversion_history_and_low_stock_notice(self):
+        self.upsert_inventory_history_fixture()
+        row = records.get_record('inventory','i-history')
+        service.upsert_entity_payload('fixture','inventory','i-history',{**row,'unitConversions':{'桶':'2.5'}})
+        row = records.get_record('inventory','i-history')
+        body = {'id':'i-history','expectedVersion':row['_updatedAt'],'action':'receive',
+                'quantity':'2','unit':'桶','reason':'fixture delivery'}
+        result = service.inventory_movement_payload('fixture',body)
+        self.assertEqual(result['stock'],9)
+        self.assertEqual(result['updatedAt'],records.get_record('inventory','i-history')['_updatedAt'])
+        with self.assertRaises(service.ApiError) as stale:
+            service.inventory_movement_payload('fixture',body)
+        self.assertEqual(stale.exception.status,409)
+        body.update(expectedVersion=result['updatedAt'],action='issue',quantity='20',unit='kg')
+        with self.assertRaises(service.ApiError):
+            service.inventory_movement_payload('fixture',body)
+        body.update(quantity='8')
+        result = service.inventory_movement_payload('fixture',body)
+        self.assertEqual(result['stock'],1)
+        self.assertEqual(len([e for e in records.all_records('events') if e.get('kind')=='inventory_low']),1)
+        body.update(expectedVersion=result['updatedAt'],action='count',quantity='1',reason='fixture count')
+        result = service.inventory_movement_payload('fixture',body)
+        self.assertEqual(len([e for e in records.all_records('events') if e.get('kind')=='inventory_low']),1)
+        records.upsert_record('audits','unrelated',{'entity':'orders','recordId':'i-history'})
+        with patch.object(service,'verify_session_token',return_value={'role':'ops','allowedViews':['inventoryView']}):
+            history = service.inventory_history_payload('fixture','i-history')['items']
+            self.assertEqual(len(history),5)
+            self.assertTrue(all(row['recordId']=='i-history' for row in history))
+            self.assertEqual(history[0]['reason'],'fixture count')
+            with self.assertRaises(service.ApiError):
+                service.inventory_history_payload('fixture','')
+        audit = history[0]
+        with self.assertRaises(service.ApiError) as edit:
+            service.upsert_entity_payload('fixture','audits',audit['id'],{'before':'tamper'})
+        self.assertEqual(edit.exception.status,403)
+        with self.assertRaises(service.ApiError) as delete:
+            service.delete_entity_payload('fixture','audits',audit['id'])
+        self.assertEqual(delete.exception.status,403)
+
+    def test_inventory_conversion_validation_and_legacy_preservation(self):
+        self.upsert_inventory_history_fixture()
+        for bad in ({'kg':1},{'桶':0},{'桶':True},{'桶':'NaN'},{'桶':-1},[]):
+            row=records.get_record('inventory','i-history')
+            with self.assertRaises(service.ApiError):
+                service.upsert_entity_payload('fixture','inventory','i-history',{**row,'unitConversions':bad})
+        row=records.get_record('inventory','i-history')
+        service.upsert_entity_payload('fixture','inventory','i-history',{**row,'unitConversions':{'桶':2}})
+        row=records.get_record('inventory','i-history')
+        row.pop('unitConversions')
+        service.upsert_entity_payload('fixture','inventory','i-history',{**row,'note':'legacy client'})
+        self.assertEqual(records.get_record('inventory','i-history')['unitConversions'],{'桶':'2'})
+        service.inventory_import_payload('fixture',{'items':[{'material':'fixture material','stock':2,'safetyStock':1,'unit':'箱'}]})
+        self.assertNotIn('unitConversions',records.get_record('inventory','i-history'))
+
     def test_inventory_history_tracks_mutations_not_unchanged_notes(self):
         self.upsert_inventory_history_fixture()
         row = records.get_record('inventory','i-history')

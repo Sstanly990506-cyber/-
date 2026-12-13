@@ -19,6 +19,8 @@ from api.service import (
     execute_trip_payload,
     inventory_export_payload,
     inventory_import_payload,
+    inventory_movement_payload,
+    inventory_history_payload,
     trip_orders_payload,
     get_state_payload,
     health_payload,
@@ -70,6 +72,7 @@ def log_filters(query):
 
 
 GET_ROUTES = {
+    '/api/inventory/history': lambda token, query: (inventory_history_payload, (token,query_value(query,'id'),*cursor_values(query))),
     "/api/company-suggestions": lambda token, query: (company_suggestions, (token,query_value(query,"q"))),
     '/api/customer-activity': lambda token, query: (customer_activity, (token, query_value(query, 'customerId'))),
     '/api/admin/order-versions': lambda token, query: (order_versions, (token, query_value(query,'number'))),
@@ -140,6 +143,7 @@ GET_ROUTES = {
 
 
 POST_ROUTES = {
+    '/api/inventory/movement': lambda token, payload: (inventory_movement_payload,(token,payload)),
     '/api/admin/revert-version': lambda token, payload: (revert_version, (token,payload)),
     '/api/admin/recover-order': lambda token, payload: (restore_deleted_order, (token,payload)),
     '/api/logs/audits/import': lambda token, payload: (import_audits_payload, (token, payload)),

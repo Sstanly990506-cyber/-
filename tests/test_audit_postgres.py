@@ -67,6 +67,25 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertIsNone(records.get_record('orders','fixture-order'))
         self.assertFalse(records.all_records('receivables'))
 
+    def test_inventory_movement_atomic_and_scoped_history_in_postgres(self):
+        service.upsert_entity_payload('fixture','inventory','fixture-stock',
+            {'material':'fixture stock','stock':4,'safetyStock':1,'unit':'kg','unitConversions':{'桶':2}})
+        row=records.get_record('inventory','fixture-stock')
+        def issue(_):
+            try:
+                service.inventory_movement_payload('fixture',{'id':'fixture-stock','expectedVersion':row['_updatedAt'],
+                    'action':'issue','quantity':'1.5','unit':'桶','reason':'fixture usage'})
+                return 200
+            except service.ApiError as err:
+                return err.status
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(issue,range(2)),[200,409])
+        self.assertEqual(records.get_record('inventory','fixture-stock')['stock'],1)
+        history=service.inventory_history_payload('fixture','fixture-stock')['items']
+        self.assertEqual([row['action'] for row in history],['issue','create'])
+        self.assertEqual(history[0]['baseQuantity'],'3.0')
+        self.assertEqual(len([e for e in records.all_records('events') if e.get('kind')=='inventory_low']),1)
+
     def test_inventory_history_only_records_winning_transaction(self):
         service.upsert_entity_payload('fixture','inventory','fixture-stock',
             {'material':'fixture stock','stock':4,'safetyStock':1,'unit':'kg'})

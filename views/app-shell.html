@@ -480,6 +480,8 @@
               <label>庫存量<input id="inventoryStock" type="number" min="0" step="0.01" /></label>
               <label>單位<input id="inventoryUnit" placeholder="kg / 箱 / 捲" /></label>
               <label>安全庫存<input id="inventorySafetyStock" type="number" min="0" step="0.01" /></label>
+              <label>其他單位換算（選填）<textarea id="inventoryConversions" rows="2" placeholder="每行：箱=12（1 箱等於 12 基本單位）"></textarea></label>
+              <p class="sub">只使用此品項自行設定的換算比例。變更基本單位時請重新核對，舊庫存不會自動換算。</p>
               <label>備註<input id="inventoryNote" /></label>
               <div class="actions">
                 <button class="btn primary" type="submit">儲存品項</button>

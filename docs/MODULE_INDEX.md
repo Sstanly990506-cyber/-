@@ -19,3 +19,5 @@
 - 庫存同步：`js/store.js` 負責摘要失效與重讀；失敗或過期回應不得顯示為最新總量。回歸案例在 `tests/store_sync.test.mjs`。
 - 離線保存：`js/save-queue.js` 使用每筆記錄的共享鎖、操作 ID 及版本核對。先執行 `tests/save_queue_lock.test.mjs`，再以瀏覽器測試真實儲存與重新登入。
 - 報價共用 fixtures：`tests/fixtures/pricing_parity.json` 同時由 Python 與 JavaScript 測試讀取。變更計價時同時維護兩端。
+
+- 庫存異動：`api/inventory_history.py` 計算品項換算、進出料、盤點與低庫存事件；`api/service.py` 負責授權、版本及原子提交；`js/inventory.js` 提供品項異動及歷史視窗。先測 `tests/test_audit_fixes.py`、`tests/test_audit_postgres.py`，再測庫存瀏覽器流程。

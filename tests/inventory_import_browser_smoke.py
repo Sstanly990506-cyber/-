@@ -76,6 +76,21 @@ def main():
                     saved = json.loads(Path(directory, 'records.json').read_text())['inventory']
                     assert saved['paper']['data']['stock'] == 80
                     assert len(saved) == len(inventory) + 1
+                    paper = page.locator('#inventoryTbody tr').filter(has_text='新備註')
+                    paper.get_by_role('button',name='異動',exact=True).click()
+                    move = page.get_by_role('dialog',name='庫存異動',exact=True)
+                    move.get_by_label('異動類型').select_option('issue')
+                    move.get_by_label('異動數量').fill('5')
+                    move.get_by_label('異動原因').fill('fixture usage')
+                    move.get_by_role('button',name='確認異動').click()
+                    expect(move).not_to_be_visible()
+                    expect(page.locator('#inventoryOperationStatus')).to_contain_text('75')
+                    expect(paper).to_contain_text('75')
+                    paper.get_by_role('button',name='紀錄',exact=True).click()
+                    history = page.get_by_role('dialog',name='庫存異動紀錄',exact=True)
+                    expect(history).to_contain_text('fixture usage')
+                    expect(history).to_contain_text('領料')
+                    history.get_by_role('button',name='關閉').click()
                     browser.close()
             finally:
                 server.terminate()

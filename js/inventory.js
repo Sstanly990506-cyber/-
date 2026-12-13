@@ -4,6 +4,21 @@ import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { parseInventoryCsv } from './csv.js?v=20261015-audit-fixes-1';
 import { requestApiJson } from './api-read.js?v=20261203-code-improvements-5';
 
+function parseConversions(text, base) {
+  const entries = [];
+  const seen = new Set();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split('=');
+    const name = parts[0].trim(), factor = parts[1]?.trim();
+    if (parts.length !== 2 || !name || name === base || seen.has(name) || !factor
+        || !Number.isFinite(Number(factor)) || Number(factor) <= 0) throw new Error('換算格式錯誤，請輸入例如「箱=12」，不得重複基本單位。');
+    seen.add(name);
+    entries.push([name, factor]);
+  }
+  return Object.fromEntries(entries);
+}
+
 function buildItem(state) {
   return {
     id: $('inventoryItemId').value || crypto.randomUUID(),
@@ -11,6 +26,7 @@ function buildItem(state) {
     category: $('inventoryCategory').value.trim(),
     stock: Number($('inventoryStock').value || 0),
     unit: $('inventoryUnit').value.trim() || 'kg',
+    unitConversions: parseConversions($('inventoryConversions')?.value, $('inventoryUnit').value.trim() || 'kg'),
     safetyStock: Number($('inventorySafetyStock').value || state.settings?.inventoryLowStockDefault || 100),
     note: $('inventoryNote').value.trim(),
     updatedAt: new Date().toISOString(),
@@ -71,7 +87,7 @@ export function renderInventory(state) {
       <td><span class="tag ${danger ? 'danger' : low ? 'warn' : ''}">${danger ? '危險' : low ? '偏低' : '正常'}</span></td>
       <td>${escapeHtml(item.note || '-')}</td>
       <td>${escapeHtml(formatBusinessTimestamp(item.updatedAt) || '-')}</td>
-      <td>${byId.has(item.id) ? escapeHtml(byId.get(item.id).status) : `<button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button>`}</td>
+      <td>${byId.has(item.id) ? escapeHtml(byId.get(item.id).status) : `<button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button> <button class="btn" data-move-inventory="${escapeHtml(item.id)}">異動</button> <button class="btn" data-history-inventory="${escapeHtml(item.id)}">紀錄</button>`}</td>
     </tr>`;
   }).join('');
 }
@@ -213,7 +229,8 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
   form?.addEventListener('submit', event => {
     event.preventDefault();
     if (working) return;
-    const item = buildItem(state);
+    let item;
+    try { item = buildItem(state); } catch (error) { status.textContent = error.message; return; }
     if (!item.material) return alert('請輸入材料名稱。');
     if (!$('inventoryItemId').value) {
       newId ||= item.id;
@@ -288,8 +305,119 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     }, '正在檢查庫存檔案…');
   });
 
+  function openInventoryDialog(title, current) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'order-actions-dialog';
+    dialog.style.width = 'min(650px, calc(100% - 32px))';
+    dialog.style.maxHeight = '80vh';
+    dialog.style.overflow = 'auto';
+    dialog.setAttribute('aria-label', title);
+    const heading = document.createElement('h3'); heading.textContent = title;
+    const body = document.createElement('div');
+    const close = document.createElement('button');
+    close.type = 'button'; close.className = 'btn'; close.textContent = '關閉';
+    close.addEventListener('click', () => dialog.close());
+    const auth = () => { if (!current()) dialog.close(); };
+    window.addEventListener('app:auth-changed', auth);
+    dialog.addEventListener('close', () => {
+      window.removeEventListener('app:auth-changed', auth);
+      dialog.remove();
+    }, {once:true});
+    dialog.append(heading, body, close);
+    document.body.append(dialog);
+    dialog.showModal();
+    return {dialog, body, close};
+  }
+
+  function showMovement(item) {
+    const token = state.authToken;
+    const current = () => token === state.authToken;
+    const {dialog, body, close} = openInventoryDialog('庫存異動', current);
+    const form = document.createElement('form'); form.className='form-grid compact';
+    const summary = document.createElement('p');
+    summary.textContent = (item.material || item.name) + '｜目前 ' + item.stock + ' ' + (item.unit || 'kg');
+    const action = document.createElement('select'); action.setAttribute('aria-label','異動類型');
+    for (const [value,label] of [['receive','進料（增加）'],['issue','領料（減少）'],['count','盤點（輸入實際結餘）'],['adjust','調整（輸入新結餘）']]) action.append(new Option(label,value));
+    const amount = document.createElement('input'); amount.type='number'; amount.step='any'; amount.min='0'; amount.required=true; amount.setAttribute('aria-label','異動數量');
+    const unit = document.createElement('select'); unit.setAttribute('aria-label','異動單位');
+    const base = item.unit || 'kg';
+    unit.append(new Option(base,base));
+    for (const [name,factor] of Object.entries(item.unitConversions || {})) unit.append(new Option(name+'（1 = '+factor+' '+base+'）',name));
+    const reason = document.createElement('input'); reason.required=true; reason.maxLength=500; reason.placeholder='異動原因'; reason.setAttribute('aria-label','異動原因');
+    const submit = document.createElement('button'); submit.type='submit'; submit.className='btn primary'; submit.textContent='確認異動';
+    const message = document.createElement('p'); message.setAttribute('role','status');
+    form.append(summary,action,amount,unit,reason,submit,message); body.append(form);
+    const movementBusy = createBusyAction();
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!current()) return;
+      void movementBusy({button:submit,controls:[action,amount,unit,reason,close],task:async()=>{
+        try {
+          const data = await requestApiJson('/api/inventory/movement',{
+            method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+            body:JSON.stringify({id:item.id,expectedVersion:item._updatedAt,action:action.value,quantity:amount.value,unit:unit.value,reason:reason.value}),
+            requireOk:true,timeout:25000
+          });
+          if (!current()) return;
+          status.textContent = '異動已確認，最新庫存 ' + data.stock + ' ' + base;
+          dialog.close();
+          refreshList(current);
+        } catch(error) {
+          if (!current()) return;
+          message.textContent = '未確認異動：'+error.message+'。請關閉視窗核對最新庫存後再試。';
+          // Keep input for inspection, but never resend an uncertain delta.
+          refreshList(current);
+          queueMicrotask(()=>{submit.disabled=true;});
+        }
+      }});
+    });
+  }
+
+  function showHistory(item) {
+    const token=state.authToken;
+    const current=()=>token===state.authToken;
+    const {dialog,body}=openInventoryDialog('庫存異動紀錄',current);
+    const entries=document.createElement('ul');
+    const message=document.createElement('p');message.setAttribute('role','status');
+    const more=document.createElement('button');more.type='button';more.className='btn';more.textContent='載入較早紀錄';more.hidden=true;
+    body.append(entries,message,more);
+    let cursor, pending=false;
+    const labels={create:'新增',update:'修改',import:'匯入',delete:'刪除',receive:'進料',issue:'領料',count:'盤點',adjust:'調整'};
+    async function load() {
+      if(pending||!current()||!dialog.open)return;
+      pending=true;more.disabled=true;message.textContent='讀取中…';
+      try {
+        const query=new URLSearchParams({id:item.id});
+        if(cursor){query.set('afterTick',cursor[0]);query.set('afterId',cursor[1]);}
+        const data=await request('/api/inventory/history?'+query,token);
+        if(!current()||!dialog.open)return;
+        for(const row of data.items){
+          const li=document.createElement('li');
+          li.textContent=[formatBusinessTimestamp(row.changedAt),labels[row.action]||row.action,row.before+' → '+row.after,row.reason,row.user].filter(Boolean).join('｜');
+          entries.append(li);
+        }
+        cursor=data.nextCursor;more.hidden=!cursor;
+        message.textContent=entries.children.length?'':'尚無異動紀錄；不補造舊資料。';
+      } catch(error){if(current()&&dialog.open){message.textContent=error.message;more.hidden=false;}}
+      finally{pending=false;more.disabled=false;}
+    }
+    more.addEventListener('click',()=>void load());
+    void load();
+  }
+
   $('inventoryTbody')?.addEventListener('click', event => {
     if (working) return;
+    const move=event.target.closest('button[data-move-inventory]');
+    const history=event.target.closest('button[data-history-inventory]');
+    if(move||history){
+      const id=move?.dataset.moveInventory||history?.dataset.historyInventory;
+      const row=state.inventoryItems.find(item=>item.id===id);
+      if(row){
+        if(move)showMovement(row);
+        else showHistory(row);
+      }
+      return;
+    }
     const btn = event.target.closest('button[data-edit-inventory]');
     const item = state.inventoryItems.find(row => row.id === btn?.dataset.editInventory);
     if (!item) return;
@@ -299,6 +427,7 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     $('inventoryCategory').value = item.category || '';
     $('inventoryStock').value = item.stock ?? '';
     $('inventoryUnit').value = item.unit || '';
+    if ($('inventoryConversions')) $('inventoryConversions').value = Object.entries(item.unitConversions || {}).map(([unit,factor]) => unit + '=' + factor).join('\n');
     $('inventorySafetyStock').value = item.safetyStock ?? '';
     $('inventoryNote').value = item.note || '';
   });

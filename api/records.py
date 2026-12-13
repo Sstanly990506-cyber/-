@@ -490,9 +490,10 @@ def _inventory_cursor(after, sort):
 
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
-                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role='', exact_name=False, billing_id=''):
+                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role='', exact_name=False, billing_id='',
+                 audit_record_id='', audit_entity=''):
     ensure_record_storage()
-    if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory'):
+    if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory') or ((audit_record_id or audit_entity) and entity != 'audits'):
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
     # The offset is a PostgreSQL bigint and must be representable in both modes.
@@ -553,6 +554,12 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             with conn.cursor() as cur:
                 params = [entity]
                 where = 'entity = %s AND deleted = FALSE'
+                if audit_record_id:
+                    where += " AND data_json->>'recordId'=%s"
+                    params.append(audit_record_id)
+                if audit_entity:
+                    where += " AND data_json->>'entity'=%s"
+                    params.append(audit_entity)
                 if billing_id:
                     where += " AND data_json->>'billingCustomerId'=%s"
                     params.append(billing_id)
@@ -621,6 +628,10 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             source = _load_local().get(entity, {})
         def matches(row):
             data = row.get('data') or {}
+            if audit_record_id and data.get('recordId') != audit_record_id:
+                return False
+            if audit_entity and data.get('entity') != audit_entity:
+                return False
             if billing_id and data.get('billingCustomerId') != billing_id:
                 return False
             if inventory_sort == 'low-stock' and _finite_number(data.get('stock')) > _finite_number(data.get('safetyStock')):

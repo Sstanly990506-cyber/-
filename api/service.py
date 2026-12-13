@@ -11,7 +11,7 @@ from api._common import parse_record_version, record_stage, unexpected_error_res
 from api.business_dates import TAIPEI
 from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
 from api.operations_summary import summarize_operations
-from api.inventory_history import inventory_audit
+from api.inventory_history import inventory_audit, low_stock_notice, prepare_inventory_conversion, prepare_movement, protected_history
 from api.records import customer_ids_by_name, snapshot_entity
 from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
 from api.order_service import adjusted_receivable_terms, keep_receivable
@@ -321,6 +321,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
     # New orders already require an atomic version-zero check inside write_record_batch.
     creating_order = entity == 'orders' and require_version and expected == 0
     previous = None if creating_order else get_record(entity, record_id)
+    if entity == 'audits' and (protected_history(previous) or protected_history(payload)):
+        raise ApiError('庫存異動紀錄由伺服器建立，不可直接修改。', 403)
     if require_version and previous and expected is None:
         raise ApiError('畫面版本已過期；請先保留修改，再重新登入取得最新資料。',409,conflict=True)
     if expected is not None:
@@ -354,6 +356,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                 for field in ('stock', 'safetyStock'):
                     if field in payload and not _valid_inventory_quantity(payload[field]):
                         raise ApiError('庫存與安全庫存須為非負數字。', 400)
+                prepare_inventory_conversion(previous, payload)
             if entity in FINANCE_FIELDS:
                 validate_finance_amounts(entity, payload, previous)
             if entity == 'receivables':
@@ -376,7 +379,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             writes = [(entity,record_id,payload)]
             if entity == 'inventory':
                 # Inventory must be last so the returned version is its own, not the audit's.
-                writes = inventory_audit(account, record_id, previous, payload, 'update' if previous else 'create') + writes
+                writes = inventory_audit(account, record_id, previous, payload, 'update' if previous else 'create') + low_stock_notice(account, record_id, previous, payload) + writes
             if entity == 'priceRules':
                 for key, label in [('unitPrice','客戶單價'), ('tierBounds','尺寸級距')]:
                     if (previous or {}).get(key) == payload.get(key):
@@ -406,6 +409,47 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         raise ApiError(str(err), 409, conflict=True, duplicateOrderNumber=True) from err
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
     except ValueError as err:raise ApiError(str(err),400) from err
+
+def inventory_movement_payload(token, payload):
+    account = require_entity_access(token, 'inventory')
+    if not isinstance(payload, dict):
+        raise ApiError('缺少庫存異動資料。',400)
+    rid = payload.get('id')
+    if not isinstance(rid, str) or not rid or len(rid) > 128:
+        raise ApiError('庫存識別碼無效。',400)
+    try:
+        version = parse_record_version(payload.get('expectedVersion'))
+    except ValueError as err:
+        raise ApiError('請先核對庫存版本。',400) from err
+    previous = get_record('inventory', rid)
+    if not previous or previous['_updatedAt'] != version:
+        raise ApiError('庫存已變更，請重新核對後再異動。',409,conflict=True)
+    try:
+        data, details = prepare_movement(previous, payload)
+        writes = inventory_audit(account, rid, previous, data, payload['action'], details=details)
+        writes.extend(low_stock_notice(account, rid, previous, data))
+        writes.append(('inventory', rid, data))
+        result = write_record_batch(writes, expected_versions={('inventory',rid):version}, unique_inventory=True)
+        return {**result,'id':rid,'stock':data['stock']}
+    except RecordConflict as err:
+        raise ApiError(str(err),409,conflict=True) from err
+    except ValueError as err:
+        raise ApiError(str(err),400) from err
+
+
+def inventory_history_payload(token, record_id, after_tick='', after_id=''):
+    require_entity_read_access(token, 'inventory')
+    if not isinstance(record_id, str) or not record_id or len(record_id) > 128:
+        raise ApiError('庫存識別碼無效。',400)
+    try:
+        page = list_records('audits',1,50,audit_record_id=record_id,audit_entity='inventory',**_cursor_options(after_tick,after_id))
+    except ValueError as err:
+        raise ApiError(str(err),400) from err
+    fields = ('id','recordId','action','before','after','inventoryBefore','inventoryAfter',
+              'changedAt','user','reason','inputQuantity','inputUnit','baseQuantity','baseUnit','conversionFactor')
+    page['items'] = [{key: row[key] for key in fields if key in row} for row in page['items']]
+    return page
+
 
 def inventory_export_payload(token, query='', page=1, after_tick='', after_id='', snapshot='', inventory_sort=''):
     require_entity_read_access(token, 'inventory')
@@ -459,8 +503,11 @@ def inventory_import_payload(token, payload):
         data = {**previous, **values, 'material': name, 'stock': row['stock'],
                 'safetyStock': row['safetyStock'], 'updatedAt': changed_at}
         data.pop('_updatedAt', None)
+        if str(previous.get('unit') or 'kg').strip() != values['unit']:
+            data.pop('unitConversions', None)
         writes.append(('inventory', record_id, data))
         writes.extend(inventory_audit(account, record_id, previous or None, data, 'import'))
+        writes.extend(low_stock_notice(account, record_id, previous or None, data))
     try:
         write_record_batch(writes, expected_versions=guards, unique_inventory=True)
     except RecordConflict as err:
@@ -510,6 +557,8 @@ def move_order_payload(token, payload):
 
 def delete_entity_payload(token,entity,record_id,expected_version=None,require_version=False):
     account = require_entity_access(token,entity)
+    if entity == 'audits' and protected_history(get_record(entity, record_id)):
+        raise ApiError('庫存異動紀錄不可直接刪除。',403)
     if entity=='orders':
         order = get_record('orders', record_id)
         if require_version and expected_version is None:
