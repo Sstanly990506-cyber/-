@@ -761,7 +761,10 @@ function openPaymentHistory(state, onChanged) {
     const feedback=make('p');feedback.setAttribute('role','status');
     const history=make('ul');const earlier=button('載入較早紀錄');earlier.hidden=true;
     detail.append(make('h4',row.customer||row.vendor||row.id),total,form,feedback,history,earlier);
-    let historyCursor=null, reading=false;
+    let historyCursor=null, reading=false, reversing=null;
+    const reverseHint=make('p');form.prepend(reverseHint);
+    const cancelReverse=button('取消沖銷');cancelReverse.hidden=true;form.append(cancelReverse);
+    cancelReverse.addEventListener('click',()=>{reversing=null;action.disabled=false;amount.disabled=false;amount.value='';reverseHint.textContent='';cancelReverse.hidden=true;submit.textContent='確認收付款';});
     const same=()=>current()&&selection===selectionGeneration;
     async function readHistory(){
       if(reading||!same())return;
@@ -771,8 +774,22 @@ function openPaymentHistory(state, onChanged) {
         if(historyCursor){args.set('afterTick',historyCursor[0]);args.set('afterId',historyCursor[1]);}
         const data=await readApiJson('/api/finance/movements?'+args,token);
         if(!same())return;
-        const labels={payment:'分次收付款',refund:'退款',complete:'結清',adjustment:'累計調整',legacyCorrection:'舊帳更正',link:'關聯'};
-        for(const entry of data.items||[])history.append(make('li',[formatBusinessTimestamp(entry.recordedAt),labels[entry.action]||entry.action,(entry.before??'待核對')+' → '+entry.after,entry.reason,entry.user].filter(Boolean).join('｜')));
+        const labels={payment:'分次收付款',refund:'退款',complete:'結清',adjustment:'累計調整',legacyCorrection:'舊帳更正',link:'關聯',reverse:'沖銷'};
+        for(const entry of data.items||[]){
+          const line=make('li',[formatBusinessTimestamp(entry.recordedAt),labels[entry.action]||entry.action,(entry.before??'待核對')+' → '+entry.after,entry.reason,entry.user].filter(Boolean).join('｜'));
+          if(['payment','refund','complete'].includes(entry.action)&&Number(entry.delta)!==0){
+            const reverse=button('沖銷此筆');
+            reverse.addEventListener('click',()=>{
+              if(!same()||writing||uncertain)return;
+              reversing=entry;
+              action.disabled=true;amount.disabled=true;amount.value=String(Math.abs(Number(entry.delta)));
+              reverseHint.textContent='沖銷交易：'+entry.delta+'｜'+(entry.reason||labels[entry.action])+'（不代表實際退款）';
+              cancelReverse.hidden=false;submit.textContent='確認沖銷';reason.focus();
+            });
+            line.append(reverse);
+          }
+          history.append(line);
+        }
         historyCursor=data.nextCursor;earlier.hidden=!historyCursor;
         if(!history.children.length)feedback.textContent='尚無新流水紀錄；舊帳不補造交易明細。';
       }catch(error){if(same()){feedback.textContent=error.message;earlier.hidden=false;}}
@@ -784,19 +801,20 @@ function openPaymentHistory(state, onChanged) {
       if(!same()||writing||uncertain)return;
       const paid=Number(row.received??row.paid??0),value=Number(amount.value);
       if(!Number.isFinite(value)||value<=0)return;
-      if(action.value==='payment'&&paid+value>Number(row.amount)&&!window.confirm('本次將造成溢收或溢付，是否確認？'))return;
+      if(reversing&&!window.confirm('確認沖銷原交易？此操作只更正帳款紀錄，不會實際轉帳。'))return;
+      if(!reversing&&action.value==='payment'&&paid+value>Number(row.amount)&&!window.confirm('本次將造成溢收或溢付，是否確認？'))return;
       writing=true;
       void run({button:submit,controls:[action,amount,reason,search,kind,keyword,more],task:async()=>{
         try{
-          const result=await writeApiJson('/api/finance/action',token,{entity,id:row.id,expectedVersion:row._updatedAt,action:action.value,amount:amount.value,reason:reason.value});
+          const result=await writeApiJson('/api/finance/action',token,{entity,id:row.id,expectedVersion:row._updatedAt,action:reversing?'reverse':action.value,amount:amount.value,reason:reason.value,...(reversing&&{movementId:reversing.id})});
           if(!same())return;
-          feedback.textContent='已確認收付款。'+(result.warnings||[]).join('；');
+          feedback.textContent=(reversing?'已確認沖銷。':'已確認收付款。')+(result.warnings||[]).join('；');
           onChanged?.();
           uncertain=true;
         }catch(error){if(same()){feedback.textContent='未確認結果：'+error.message+'。請重新查詢最新款項再操作。';uncertain=true;}}
       }}).finally(()=>{
         writing=false;
-        if(same()&&uncertain)submit.disabled=true;
+        if(same()&&uncertain){submit.disabled=true;cancelReverse.disabled=true;}
       });
     });
   }

@@ -27,7 +27,7 @@ def has_payment_history(entity, row):
     return bool(row.get('_paymentHistory') or balance is None or balance != 0)
 
 
-def payment_change(account, entity, rid, previous, current, *, action='adjustment', reason=''):
+def payment_change(account, entity, rid, previous, current, *, action='adjustment', reason='', reversal_of=None):
     """Record the observed change, not a guessed historical payment date."""
     field = PAID_FIELDS[entity]
     if previous and type(previous.get(field)) is type(current.get(field)) and previous.get(field) == current.get(field):
@@ -41,7 +41,7 @@ def payment_change(account, entity, rid, previous, current, *, action='adjustmen
         context.prec = 800
         delta = after-before if before is not None else None
     now = datetime.now(timezone.utc).isoformat()
-    eid = str(uuid.uuid4())
+    eid = 'reverse-' + reversal_of if reversal_of else str(uuid.uuid4())
     current['_paymentHistory'] = True
     if current.get('source') == 'auto-order':
         current['financeReviewed'] = True
@@ -52,7 +52,8 @@ def payment_change(account, entity, rid, previous, current, *, action='adjustmen
         'recordedAt':now,'reason':reason,'actorId':account.get('id'),
         'user':account.get('display') or account.get('username') or '',
         'orderNumber':str(current.get('orderNumber') or ''),
-        'party':str(current.get('customer') or current.get('vendor') or '')})]
+        'party':str(current.get('customer') or current.get('vendor') or ''),
+        **({'reversalOf':reversal_of} if reversal_of else {})})]
 
 
 def explicit_payment(entity, row, payload):
@@ -69,13 +70,17 @@ def explicit_payment(entity, row, payload):
             raise ValueError()
     except (InvalidOperation,ValueError):
         raise ValueError('本次金額須大於零，最多兩位小數且不超過 999999999999.99。') from None
+    return apply_delta(entity,row,amount if action == 'payment' else -amount), reason.strip()
+
+
+def apply_delta(entity,row,delta):
     field = PAID_FIELDS[entity]
     before = _balance(row,field)
     if before is None:
         raise ValueError('既有累計金額無效，請先核對舊帳。')
     with localcontext() as context:
         context.prec = 800
-        after = before + amount if action == 'payment' else before - amount
+        after = before + delta
     if after < 0:
         raise ValueError('退款不可超過已收付款金額。')
     # Existing reports use JSON numbers. Reject an unrepresentable result instead of rounding it silently.
@@ -85,10 +90,26 @@ def explicit_payment(entity, row, payload):
             raise ValueError()
     except (ValueError,OverflowError,InvalidOperation):
         raise ValueError('金額超出精確儲存範圍，請先核對舊帳。') from None
-    return {**row,field:numeric}, reason.strip()
+    return {**row,field:numeric}
 
 
 def payment_warnings(entity,row):
     paid = _balance(row,PAID_FIELDS[entity])
     total = _balance(row,'amount')
     return ['累計收付款超過帳款金額，請核對溢收或溢付。'] if paid is not None and total is not None and paid > total else []
+
+def prepare_reversal(entity, row, original, payload):
+    reason = payload.get('reason')
+    if not isinstance(reason,str) or not reason.strip() or len(reason.strip())>500:
+        raise ValueError('請輸入沖銷原因（最多 500 字）。')
+    if (not original or original.get('recordId') != row.get('id')
+            or original.get('recordEntity') != entity
+            or original.get('action') not in ('payment','refund','complete')):
+        raise ValueError('只能沖銷同一款項的已記錄交易。')
+    try:
+        delta = Decimal(original['delta'])
+        if not delta.is_finite() or delta == 0:
+            raise ValueError()
+    except (InvalidOperation,ValueError,TypeError,KeyError):
+        raise ValueError('原交易金額無法確認，不可沖銷。') from None
+    return apply_delta(entity,row,delta.copy_negate()), reason.strip()

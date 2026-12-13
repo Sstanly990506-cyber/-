@@ -96,6 +96,39 @@ class AuditFixTests(unittest.TestCase):
             with self.assertRaises(service.ApiError):
                 service.finance_movements_payload('fixture','receivables','fixture-r')
 
+    def test_specific_reversal_is_scoped_and_cannot_be_applied_twice(self):
+        records.upsert_record('payables','p',{'amount':100,'paid':20})
+        row=records.get_record('payables','p')
+        body={'entity':'payables','id':'p','expectedVersion':row['_updatedAt'],'action':'payment','amount':'12.25','reason':'fixture'}
+        paid=service.finance_service.action_payload(body)
+        original=records.all_records('financeMovements')[0]
+        reversal={**body,'expectedVersion':paid['updatedAt'],'action':'reverse','movementId':original['id'],'reason':'wrong entry'}
+        records.upsert_record('payables','other',{'amount':100,'paid':50})
+        with self.assertRaises(service.ApiError):
+            service.finance_service.action_payload({**reversal,'id':'other','expectedVersion':records.get_record('payables','other')['_updatedAt']})
+        result=service.finance_service.action_payload(reversal)
+        self.assertEqual(records.get_record('payables','p')['paid'],20)
+        entries=records.all_records('financeMovements')
+        self.assertEqual(len(entries),2)
+        self.assertEqual(entries[0]['reversalOf'],original['id'])
+        self.assertEqual(float(entries[0]['delta']),-12.25)
+        self.assertEqual(records.get_record('financeMovements',original['id']),original)
+        with self.assertRaises(service.ApiError) as duplicate:
+            service.finance_service.action_payload({**reversal,'expectedVersion':result['updatedAt']})
+        self.assertEqual(duplicate.exception.status,409)
+        self.assertEqual(len(records.all_records('financeMovements')),2)
+
+    def test_duplicate_legacy_receivables_require_review_before_new_payment(self):
+        for rid in ('one','two'):
+            records.upsert_record('receivables',rid,{'orderNumber':'legacy','amount':100,'received':0})
+        row=records.get_record('receivables','one')
+        with self.assertRaises(service.ApiError) as error:
+            service.finance_service.action_payload({'entity':'receivables','id':'one','expectedVersion':row['_updatedAt'],
+                'action':'payment','amount':10,'reason':'fixture'})
+        self.assertEqual(error.exception.status,409)
+        self.assertEqual(records.get_record('receivables','one')['received'],0)
+        self.assertFalse(records.all_records('financeMovements'))
+
     def test_cumulative_payment_edits_capture_history_without_retroactive_dates(self):
         service.save_entity_record({'username':'fixture'},'payables','p',{'amount':100,'paid':20})
         row=records.get_record('payables','p')

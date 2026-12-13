@@ -1222,7 +1222,7 @@ def deleted_orders(record_id=None, before=None):
 
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
                        unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
-                       deleting_order_link=None, restore_order=None):
+                       deleting_order_link=None, restore_order=None, strict_receivable_links=False):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1289,9 +1289,13 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             old_data = old.get('data', {}) if not old.get('deleted') else {}
             oid, number = receipt_link(receipt)
             old_oid, old_number = receipt_link(old_data)
-            if old_data and ((oid and oid == old_oid) or (oid, number) == (old_oid, old_number)):
+            if not strict_receivable_links and old_data and ((oid and oid == old_oid) or (oid, number) == (old_oid, old_number)):
                 continue
             resolving = bool(oid and not old_oid and old_number and old_number == number)
+            if strict_receivable_links and not oid and number and sum(
+                    1 for (kind,_),entry in current.items() if kind=='orders' and not entry.get('deleted')
+                    and str(entry['data'].get('orderNumber') or '').strip().lower()==number)>1:
+                raise RecordConflict('有多張同工號工單，請先核對款項關聯。')
             for other_id, other in active_receipts.items():
                 if other_id == rid:
                     continue
@@ -1355,6 +1359,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                     # Guards without writes need a stable version, but can share
                     # their lock with other readers until this transaction ends.
                     guarded = {entity for entity, _ in expected_versions} - entities
+                    if strict_receivable_links and receipt_writes:
+                        guarded.update({'orders'} - entities)
                     # Queue locks and version checks in order on one connection. Separate
                     # statements preserve the post-lock READ COMMITTED snapshot.
                     current = {}
@@ -1395,6 +1401,12 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                         for row in cur.fetchall():
                             current[('receivables', row['record_id'])] = {
                                 'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
+                    if strict_receivable_links and receipt_writes:
+                        numbers = [number for oid,number in map(receipt_link,receipt_writes.values()) if number and not oid]
+                        if numbers:
+                            cur.execute("SELECT record_id,data_json,updated_at FROM app_records WHERE entity='orders' AND NOT deleted AND lower(btrim(data_json->>'orderNumber'))=ANY(%s)", (numbers,))
+                            for row in cur.fetchall():
+                                current[('orders',row['record_id'])] = {'data':row['data_json'],'updatedAt':row['updated_at'],'deleted':False}
                     if unique_inventory:
                         materials = [str(data.get('material') or data.get('name') or '').strip() for entity, _, data in prepared if entity == 'inventory']
                         cur.execute("SELECT record_id, data_json, updated_at FROM app_records WHERE entity='inventory' AND deleted=FALSE AND COALESCE(NULLIF(btrim(data_json->>'material'), ''), btrim(data_json->>'name'))=ANY(%s)", (materials,))

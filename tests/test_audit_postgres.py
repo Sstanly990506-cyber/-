@@ -587,6 +587,12 @@ class PostgresAuditTests(unittest.TestCase):
         movements=records.list_records('financeMovements',movement_entity='payables',movement_record_id='fixture-p')['items']
         self.assertEqual(len(movements),1)
         self.assertEqual(movements[0]['delta'],'10.25')
+        current=records.get_record('payables','fixture-p')
+        body.update(action='reverse',movementId=movements[0]['id'],expectedVersion=current['_updatedAt'])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(save,range(2)),[200,409])
+        self.assertEqual(records.get_record('payables','fixture-p')['paid'],10)
+        self.assertEqual(len(records.list_records('financeMovements',movement_entity='payables',movement_record_id='fixture-p')['items']),2)
 
     def test_finance_completion_rejects_stale_versions_and_survives_order_edits(self):
         from api.errors import ApiError

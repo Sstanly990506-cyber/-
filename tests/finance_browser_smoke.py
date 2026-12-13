@@ -182,6 +182,14 @@ def verify(page, base):
     with page.expect_response(lambda response: response.url.endswith('/api/finance/action')) as refund:
         ledger.get_by_role('button',name='確認收付款').click()
     assert refund.value.ok, refund.value.text()
+    ledger.get_by_role('button',name='查詢',exact=True).click()
+    ledger.get_by_role('button',name=re.compile(r'ABC01.*累計')).click()
+    original=ledger.locator('li').filter(has_text='fixture partial')
+    original.get_by_role('button',name='沖銷此筆').click()
+    ledger.get_by_label('收付款原因').fill('fixture correction')
+    with page.expect_response(lambda response: response.url.endswith('/api/finance/action')) as reversed_payment:
+        ledger.get_by_role('button',name='確認沖銷').click()
+    assert reversed_payment.value.ok, reversed_payment.value.text()
     ledger.get_by_role('button',name='關閉',exact=True).click()
 
     with page.expect_response(lambda response: '/api/finance/reports?' in response.url) as reports:

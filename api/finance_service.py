@@ -6,7 +6,7 @@ from api._common import parse_record_version
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
-from api.finance_movements import explicit_payment, has_payment_history, payment_change, payment_warnings
+from api.finance_movements import explicit_payment, has_payment_history, payment_change, payment_warnings, prepare_reversal
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
 from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
@@ -68,7 +68,7 @@ def action_payload(payload, account=None):
     if not isinstance(payload, dict):
         raise ApiError('缺少款項資料。', 400)
     entity, operation = payload.get('entity'), payload.get('action')
-    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link', 'payment', 'refund') or (operation == 'link' and entity != 'receivables'):
+    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link', 'payment', 'refund', 'reverse') or (operation == 'link' and entity != 'receivables'):
         raise ApiError('款項操作無效。', 400)
     rid = str(payload.get('id') or '')
     try:
@@ -121,6 +121,7 @@ def action_payload(payload, account=None):
                 raise ApiError('此款項已有收付款紀錄，不可直接刪除。請核對退款或沖銷。',409,conflict=True)
             return write_record_batch([], [(entity, rid)], expected_versions=guards)
         reason = ''
+        reversal_of = None
         if operation == 'complete':
             validate_finance_amounts(entity,item)
             field = 'received' if entity == 'receivables' else 'paid'
@@ -129,11 +130,20 @@ def action_payload(payload, account=None):
             item = {**item, field: item.get('amount') or 0}
         elif operation in ('payment','refund'):
             item, reason = explicit_payment(entity,item,payload)
+        elif operation == 'reverse':
+            reversal_of = payload.get('movementId')
+            if not isinstance(reversal_of,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',reversal_of):
+                raise ApiError('請選擇要沖銷的交易。',400)
+            original = get_record('financeMovements',reversal_of)
+            item, reason = prepare_reversal(entity,item,original,payload)
+            guards[('financeMovements',reversal_of)] = original['_updatedAt']
+            guards[('financeMovements','reverse-'+reversal_of)] = 0
         validate_finance_amounts(entity, item)
         item.pop('_updatedAt', None)
-        writes = payment_change(account or {},entity,rid,previous,item,action=operation,reason=reason)
+        writes = payment_change(account or {},entity,rid,previous,item,action=operation,reason=reason,reversal_of=reversal_of)
         writes.append((entity,rid,item))
-        result = write_record_batch(writes, expected_versions=guards, unique_receivable_links=entity == 'receivables')
+        result = write_record_batch(writes, expected_versions=guards, unique_receivable_links=entity == 'receivables',
+                                    strict_receivable_links=entity == 'receivables' and operation in ('payment','refund','reverse'))
         return {**result,'id':rid,'warnings':payment_warnings(entity,item)}
     except RecordConflict as err:
         raise ApiError(str(err), 409, conflict=True) from err
