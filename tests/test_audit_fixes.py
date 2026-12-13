@@ -233,6 +233,26 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(storage.LOCAL_STATE_PATH.read_bytes(),state_before)
         self.assertEqual(service.restore_points_payload('fixture')['points'], [])
 
+    def test_restore_approval_is_bound_to_data_actor_time_and_state(self):
+        self.save(self.order())
+        body = dict(confirm='還原備份', backup=service.backup_payload('fixture')['backup'])
+        with self.assertRaises(service.ApiError):
+            service.restore_backup_payload('fixture', body)
+        body['requestId'] = service.restore_preview_payload('fixture', body)['requestId']
+        altered = copy.deepcopy(body)
+        altered['backup']['records']['orders'][0]['note'] = 'changed'
+        with self.assertRaises(service.ApiError):
+            service.restore_backup_payload('fixture', altered)
+        with self.assertRaises(service.ApiError):
+            service.restore_backup_payload('other', body)
+        with patch('api.backup_service.time.time',return_value=9999999999), self.assertRaises(service.ApiError):
+            service.restore_backup_payload('fixture', body)
+        records.upsert_record('inventory','late',{'stock':7})
+        with self.assertRaisesRegex(service.ApiError, '資料已變動'):
+            service.restore_backup_payload('fixture',body)
+        self.assertEqual(records.get_record('inventory','late')['stock'],7)
+        self.assertEqual(service.restore_points_payload('fixture')['points'],[])
+
     def test_legacy_backup_preview_recovery_and_repeated_confirm(self):
         # The original version 1 exporter did not emit the two later categories.
         self.save(self.order())
@@ -260,7 +280,8 @@ class AuditFixTests(unittest.TestCase):
         with self.assertRaisesRegex(service.ApiError, '這次還原已完成'):
             service.restore_backup_payload('fixture', payload)
         self.assertEqual(len(service.restore_points_payload('fixture')['points']), 1)
-        service.restore_backup_payload('fixture', {'confirm': '還原備份', 'backup': snapshot})
+        approval = service.restore_preview_payload('fixture', {'backup':snapshot})
+        service.restore_backup_payload('fixture', {'confirm':'還原備份','backup':snapshot,'requestId':approval['requestId']})
         self.assertEqual(service.backup_payload('fixture')['backup']['records'], original['records'])
 
     def test_restore_points_and_preview_require_an_administrator(self):

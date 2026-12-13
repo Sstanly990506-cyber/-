@@ -1689,7 +1689,28 @@ def export_backup():
         return _snapshot_local(_load_local(), storage.load_local_state_file())
 
 
-def restore_records(records_by_entity, state_updates=None, request_id=None):
+def _local_restore_version(records, state):
+    latest = max((row.get('updatedAt', 0) for rows in records.values() for row in rows.values()), default=0)
+    return f"{latest}-{state.get('syncTick', 0)}"
+
+
+def _db_restore_version(cur):
+    cur.execute("""SELECT (SELECT COALESCE(MAX(updated_at),0) FROM app_records) AS latest,
+                          updated_at FROM app_state WHERE id=1""")
+    row = cur.fetchone()
+    return f"{row['latest']}-{row['updated_at']}"
+
+
+def restore_version():
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_db_connection() as conn, conn.cursor() as cur:
+            return _db_restore_version(cur)
+    with RECORDS_LOCK, storage.LOCAL_FILE_LOCK:
+        return _local_restore_version(_load_local(), storage.load_local_state_file())
+
+
+def restore_records(records_by_entity, state_updates=None, request_id=None, expected_version=None):
     ensure_record_storage()
     if isinstance(records_by_entity, dict) and 'events' in records_by_entity and 'lineTaskHistory' not in records_by_entity:
         records_by_entity = {**records_by_entity, 'lineTaskHistory': []}
@@ -1710,6 +1731,8 @@ def restore_records(records_by_entity, state_updates=None, request_id=None):
                     if 'orders' in selected:
                         cur.execute('UPDATE app_order_history SET archived=TRUE WHERE NOT archived')
                     point_id = backup_archive.save(_snapshot_postgres(cur, previous['state_json']), cur, request_id)
+                    if expected_version is not None and expected_version != _db_restore_version(cur):
+                        raise ValueError('資料已變動，請重新預覽。')
                     cur.execute('SELECT entity, record_id FROM app_records WHERE entity = ANY(%s)', (selected,))
                     old_rows = cur.fetchall()
                     tick = allocate_record_tick(cur)
@@ -1735,6 +1758,7 @@ def restore_records(records_by_entity, state_updates=None, request_id=None):
             records = _load_local()
             tick = local_record_tick(records)
             previous = storage.load_local_state_file()
+            version = _local_restore_version(records, previous)
             backup = _snapshot_local(records, previous)
             for entity in selected:
                 for row in records.setdefault(entity, {}).values():
@@ -1748,6 +1772,8 @@ def restore_records(records_by_entity, state_updates=None, request_id=None):
             originals = {path: path.read_bytes() if path.exists() else None for path in paths}
             try:
                 point_id = backup_archive.save(backup, request_id=request_id)
+                if expected_version is not None and expected_version != version:
+                    raise ValueError('資料已變動，請重新預覽。')
                 if state_updates is not None:
                     state_tick = max(tick, int(previous.get('syncTick') or 0) + 1)
                     storage.write_local_state_file({**previous, **state_updates, 'syncTick': state_tick, 'serverUpdatedAt': state_tick})

@@ -73,6 +73,18 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual([x['id'] for x in records.customer_price_rules('a甲')], ['3','1'])
         self.assertEqual(records.customer_price_rules(''), [])
 
+    def test_restore_version_guard_rolls_back_archive(self):
+        body = dict(confirm='還原備份', backup=service.backup_payload('fixture')['backup'])
+        body['requestId'] = service.restore_preview_payload('fixture', body)['requestId']
+        self.save('late')
+        with self.assertRaisesRegex(service.ApiError,'資料已變動'):
+            service.restore_backup_payload('fixture',body)
+        self.assertEqual(service.restore_points_payload('fixture')['points'],[])
+        self.assertIsNotNone(records.get_record('orders','late'))
+        body['requestId'] = service.restore_preview_payload('fixture', body)['requestId']
+        service.restore_backup_payload('fixture',body)
+        self.assertIsNone(records.get_record('orders','late'))
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:

@@ -597,8 +597,8 @@ def customer_links_payload(token, payload=None):
 
 
 def restore_preview_payload(token, payload):
-    require_backup_admin(token)
-    return backup_service.preview_restore(payload)
+    account = require_backup_admin(token)
+    return backup_service.preview_restore(payload, [account.get("id"), account.get("username"), token])
 
 
 def restore_points_payload(token, point_id=''):
@@ -607,8 +607,8 @@ def restore_points_payload(token, point_id=''):
 
 
 def restore_backup_payload(token, payload):
-    require_backup_admin(token)
-    return backup_service.restore_backup(payload)
+    account = require_backup_admin(token)
+    return backup_service.restore_backup(payload, [account.get("id"), account.get("username"), token])
 
 
 def changes_payload(token,since=0,limit=1000):

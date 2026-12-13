@@ -835,12 +835,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 400)
 
     def test_admin_can_restore_backup(self):
-        backup = {'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA'], 'records': {'orders': []}}
+        from api import service, records
+        backup = {'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA'], 'records': {k:[] for k in records.ENTITY_FIELDS}}
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.read_state', return_value={'syncTick': 1}), patch('api.service.write_state', return_value=(True, 10)) as write, patch('api.backup_service.restore_records', return_value={'restored': {'orders': 0}}) as restore:
-            result = restore_backup_payload('token', {'confirm': '還原備份', 'backup': backup})
+            approval = service.restore_preview_payload('token', {'backup':backup})['requestId']
+            result = restore_backup_payload('token', {'confirm': '還原備份', 'backup': backup,'requestId':approval})
         self.assertEqual(result['restored']['orders'], 0)
         write.assert_not_called()
-        restore.assert_called_once_with({'orders': []}, state_updates={'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA']})
+        restore.assert_called_once_with(backup['records'], state_updates={'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA']},
+                                        request_id=approval.split('.')[0], expected_version=approval.split('.')[2])
 
     def test_ops_can_list_ai_corrections(self):
         with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.list_records', return_value={'ok': True, 'items': [], 'total': 0}):

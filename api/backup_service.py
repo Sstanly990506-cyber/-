@@ -1,8 +1,11 @@
 """Business operations behind the administrator-only backup routes."""
+import hashlib
+import hmac
+import time
 import json
 import uuid
 
-from api import backup_archive
+from api import backup_archive, records, storage
 from api.errors import ApiError
 from api.records import BackupFieldError, clear_records, ensure_record_storage, export_backup, restore_records, validate_backup_records
 
@@ -34,7 +37,13 @@ def _backup_contents(payload):
     return backup, updates
 
 
-def preview_restore(payload):
+def _signature(backup, actor, prefix):
+    body = json.dumps(['restore-v1', actor, prefix, backup], sort_keys=True, allow_nan=False,
+                      ensure_ascii=False, separators=(',', ':')).encode()
+    return hmac.new(storage.SESSION_SECRET.encode(), body, hashlib.sha256).hexdigest()
+
+
+def preview_restore(payload, actor):
     backup, updates = _backup_contents(payload)
     adjustments = {}
     try:
@@ -47,7 +56,9 @@ def preview_restore(payload):
     counts = {key: len(rows) for key, rows in backup['records'].items()}
     if 'events' in counts:
         counts.setdefault('lineTaskHistory', 0)
-    return {'ok': True, 'requestId': str(uuid.uuid4()), 'exportedAt': backup.get('exportedAt'),
+    prefix = f'{uuid.uuid4()}.{int(time.time())+600}.{records.restore_version()}'
+    approval = prefix + '.' + _signature(backup, actor, prefix)
+    return {'ok': True, 'requestId': approval, 'exportedAt': backup.get('exportedAt'),
             'counts': counts, 'adjustments': adjustments,
             'settings': 'settings' in updates, 'glossOptions': 'glossOptions' in updates}
 
@@ -66,13 +77,22 @@ def restore_points(point_id=''):
     return {'ok': True, 'backup': backup}
 
 
-def restore_backup(payload):
+def restore_backup(payload, actor):
     if not isinstance(payload, dict) or payload.get('confirm') != '還原備份':
         raise ApiError('confirmation required', 400)
     backup, updates = _backup_contents(payload)
     try:
-        request = {'request_id': str(uuid.UUID(str(payload['requestId'])))} if 'requestId' in payload else {}
-        result = restore_records(backup['records'], state_updates=updates, **request)
+        approval = str(payload.get('requestId') or '')
+        if not approval:
+            validate_backup_records(backup['records'])
+            raise ApiError('請先預覽備份。', 400)
+        parts = approval.split('.')
+        if (len(parts) != 4 or not parts[1].isascii() or not parts[1].isdigit()
+                or not hmac.compare_digest(parts[3].encode(), _signature(backup, actor, '.'.join(parts[:3])).encode())
+                or int(parts[1]) <= time.time()):
+            raise ApiError('預覽失效，請重新預覽。', 409)
+        result = restore_records(backup['records'], state_updates=updates,
+                                 request_id=str(uuid.UUID(parts[0])), expected_version=parts[2])
     except BackupFieldError as err:
         raise ApiError(str(err), 400, issues=err.issues) from err
     except (ValueError, TypeError) as err:
