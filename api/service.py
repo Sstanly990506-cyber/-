@@ -5,7 +5,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from api.records import customer_price_rules, DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
-from api import backup_service, finance_service, recognition_jobs, storage
+from api import auth_attempts, backup_service, finance_service, recognition_jobs, storage
 from api.errors import ApiError
 from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
@@ -857,14 +857,15 @@ def import_customers_payload(token,payload):
         raise ApiError(str(err), 409, conflict=True) from err
     return {'ok':True,'count':len(results),'results':results}
 
-def user_action_payload(token,payload):
+def user_action_payload(token,payload,peer=None):
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     action=str(payload.get('action') or '').strip().lower()
     if action=='register':raise ApiError('public registration disabled',403)
     if action=='login':
         username=str(payload.get('username') or '').strip();password=str(payload.get('password') or '')
         if not username or not password:raise ApiError('missing login fields',400)
-        result=authenticate_user_with_session(username,password,include_state=True)
+        result=auth_attempts.verify('login',storage.normalize_username(username),peer,
+                                    lambda: authenticate_user_with_session(username,password,include_state=True))
         if not result:raise ApiError('invalid credentials',401)
         account,session,source_state=result
         return {'ok':True,'account':account,'token':session,'bootstrap':build_bootstrap_payload(account,include_pages=False,source_state=source_state)}
@@ -873,7 +874,9 @@ def user_action_payload(token,payload):
         if not account_can_view(account,'financeView'):raise ApiError('finance role required',403)
         password=str(payload.get('password') or '')
         if not password:raise ApiError('missing finance password',400)
-        if not verify_finance_module_password(password):raise ApiError('invalid finance password',401)
+        if not auth_attempts.verify('finance',account.get('id') or account.get('username'),peer,
+                                    lambda: verify_finance_module_password(password)):
+            raise ApiError('invalid finance password',401)
         return {'ok':True,'token':create_session_token(account,finance_unlocked=True),'financeUntil':int(time.time())+15*60}
     if action=='create_account':
         account=require_account(token)

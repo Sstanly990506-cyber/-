@@ -100,6 +100,22 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(status['revision'],'abcd1234')
         self.assertEqual(status['schemaVersion'], records.RECORD_SCHEMA_VERSION)
 
+    def test_auth_backoff_across_connections_is_scoped(self):
+        from api import auth_attempts
+        def attempt(_):
+            try:
+                return auth_attempts.verify('login','one','peer',lambda:False)
+            except service.ApiError as exc:
+                return exc.status
+        with patch('api.auth_attempts.time.time',return_value=100):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertCountEqual(pool.map(attempt,range(7)), [False]*5+[429]*2)
+            self.assertTrue(auth_attempts.verify('login','one','elsewhere',lambda:True))
+            self.assertTrue(auth_attempts.verify('finance','one','peer',lambda:True))
+        with patch('api.auth_attempts.time.time',return_value=102):
+            self.assertTrue(auth_attempts.verify('login','one','peer',lambda:True))
+            self.assertFalse(attempt(None))
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:

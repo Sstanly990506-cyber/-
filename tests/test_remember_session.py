@@ -21,6 +21,20 @@ class RememberSessionTests(unittest.TestCase):
         self.headers={'Origin':'https://localhost','Content-Type':'application/json','Authorization':'Bearer '+self.token,'Sec-Fetch-Site':'same-origin'}
     def post(self, path, headers=None):
         return self.client.post(path,headers=self.headers if headers is None else headers,json={})
+    def test_login_aliases_and_remember_share_peer_limit(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp, patch.object(storage, 'DATA_DIR', Path(tmp)), \
+                patch.object(storage, 'DATABASE_URL', ''), patch('api.auth_attempts.time.time',return_value=100):
+            for n in range(6):
+                path = ['/api/users','/users','/api/session/remember'][n%3]
+                resp = self.client.post(path, headers={**self.headers,'X-Forwarded-For':f'192.0.2.{n}'},
+                    json={'action':'login','remember':True,'username':'operator','password':'wrong'})
+                self.assertEqual(resp.status_code, 401 if n < 5 else 429)
+            saved = (Path(tmp)/'.auth-attempts.json').read_text()
+            for value in ('operator','wrong','127.0.0.1'):
+                self.assertNotIn(value,saved)
+
     def test_opt_in_login_issues_cookie_and_verifies_without_reloading_bootstrap(self):
         headers = {k:v for k,v in self.headers.items() if k != 'Authorization'}
         body = {'action':'login', 'username':'operator', 'password':'password', 'remember':True}
@@ -28,7 +42,7 @@ class RememberSessionTests(unittest.TestCase):
         with patch.object(remember_session, 'user_action_payload', return_value=session) as login:
             reply = self.client.post('/api/session/remember', headers=headers, json=body)
             self.assertEqual(reply.json, session)
-            login.assert_called_once_with('', body)
+            login.assert_called_once_with('', body, '127.0.0.1')
         checked = self.client.get('/api/session/restore?verify=1')
         self.assertEqual(checked.json, {'ok':True, 'token':self.token})
         remember_session.build_bootstrap_payload.assert_not_called()

@@ -84,7 +84,7 @@ if app is not None:
     def remember_browser_session():
         try:
             remember_session.validate_same_origin(request.headers)
-            result, cookie = remember_session.remember_request(bearer_token(), json_body())
+            result, cookie = remember_session.remember_request(bearer_token(), json_body(), request.remote_addr or 'unknown')
             response = jsonify(result)
             response.headers.add('Set-Cookie', cookie)
             response.headers['Cache-Control'] = 'no-store'
@@ -153,7 +153,7 @@ if app is not None:
             route_path,
             route_endpoint('post', route_path),
             lambda route_path=route_path: route_response(
-                resolve_post_route(route_path, bearer_token(), json_body())
+                resolve_post_route(route_path, bearer_token(), json_body(), request.remote_addr or 'unknown')
             ),
             methods=['POST'],
         )
