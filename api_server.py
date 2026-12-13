@@ -3,7 +3,7 @@ import errno
 import socket
 import os
 
-from api._common import api_response_headers, get_bearer_token, parse_json_body, run_service_operation, unexpected_error_response
+from api._common import body_limit, api_response_headers, get_bearer_token, parse_json_body, run_service_operation, unexpected_error_response
 from api.http_server import create_server, is_blocked_static_path
 from api.routes import GET_ROUTES, POST_ROUTES, resolve_get_route, resolve_post_route
 from api.line_bot import LineBotError, handle_line_webhook
@@ -39,6 +39,9 @@ def get_lan_ips():
 if app is not None:
     @app.before_request
     def protect_local_assistant():
+        request.max_content_length = body_limit(request.path)
+        if (request.content_length or 0) > request.max_content_length:
+            return jsonify(ok=False, error="請求內容過大"), 413
         if request.path.startswith('/api/local-ai/'):
             try:
                 local_ai.validate_request(request.remote_addr, request.host, request.headers.get('Origin', ''), int(request.environ.get('SERVER_PORT', 80)), request.method, request.content_type or '', request.content_length or 0)

@@ -111,3 +111,29 @@ def run_service_operation(operation, error_type, *args):
         logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
                                          getattr(operation, '__name__', 'unknown'), status, elapsed)
     return payload, status, ', '.join([f'app;dur={elapsed:.1f}', *stages])
+
+
+def body_limit(path):
+    if path in ('/api/admin/restore-preview', '/api/admin/restore'):
+        return 64 * 1024 * 1024
+    if path in ('/api/admin/import-customers', '/api/inventory/import', '/api/logs/audits/import'):
+        return 8 * 1024 * 1024
+    if path == '/api/orders/recognize':
+        return 4 * 1024 * 1024
+    return 2 * 1024 * 1024
+
+
+def accept_body(handler):
+    from urllib.parse import urlsplit
+    lengths = handler.headers.get_all('Content-Length') or ['0']
+    raw = lengths[0]
+    if handler.headers.get('Transfer-Encoding') or len(lengths) != 1 or not (
+            raw.isascii() and raw.isdigit() and len(raw) <= 16):
+        status = 400
+    elif int(raw) > body_limit(urlsplit(handler.path).path):
+        status = 413
+    else:
+        return True
+    handler.close_connection = True
+    json_response(handler, status, {'ok': False, 'error': '請求內容過大' if status == 413 else '無效的請求長度'})
+    return False
