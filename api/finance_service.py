@@ -2,6 +2,7 @@
 import re
 from datetime import date, datetime
 
+from api._common import parse_record_version
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
@@ -70,7 +71,7 @@ def action_payload(payload):
         raise ApiError('款項操作無效。', 400)
     rid = str(payload.get('id') or '')
     try:
-        version = int(payload.get('expectedVersion'))
+        version = parse_record_version(payload.get('expectedVersion'))
     except (ValueError, TypeError, OverflowError):
         raise ApiError('請先核對款項版本。', 400) from None
     item = get_record(entity, rid) if rid else None
@@ -96,11 +97,15 @@ def action_payload(payload):
     elif not item:
         raise ApiError('找不到這筆款項。', 404)
     if operation == 'link':
+        try:
+            order_version = parse_record_version(payload.get('expectedOrderVersion'))
+        except ValueError as err:
+            raise ApiError('請先核對工單版本。', 400) from err
         oid = str(payload.get('orderId') or '')
         order = get_record('orders', oid) if oid else None
         number = str(item.get('orderNumber') or '').strip().lower()
         if (item.get('orderId') or not number or not order
-                or order.get('_updatedAt') != payload.get('expectedOrderVersion')
+                or order.get('_updatedAt') != order_version
                 or str(order.get('orderNumber') or '').strip().lower() != number):
             raise ApiError('工單或款項已變更，請重新核對應收關聯。', 409, conflict=True)
         guards[('orders', oid)] = order['_updatedAt']

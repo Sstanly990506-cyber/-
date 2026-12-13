@@ -47,6 +47,41 @@ class AuditFixTests(unittest.TestCase):
         with self.assertRaises(service.ApiError):
             self.save({**records.get_record('orders', 'old'), 'sizeLength': -1})
 
+    def test_record_versions_reject_coercions_without_mutating_data(self):
+        self.save(self.order())
+        original = records.get_record('orders','o1')
+        tick = original['_updatedAt']
+        for bad in (True, False, float(tick), tick + .5, str(tick)+'.0', -1, 2**63, 10**400):
+            with self.subTest(bad=bad):
+                with self.assertRaises(service.ApiError) as error:
+                    self.save({**original, 'note':'invalid', '_expectedVersion':bad})
+                self.assertEqual(error.exception.status,400)
+                with self.assertRaises(service.ApiError) as error:
+                    service.delete_entity_payload('fixture','orders','o1',bad,True)
+                self.assertEqual(error.exception.status,400)
+                self.assertEqual(records.get_record('orders','o1'),original)
+        self.save({**original, 'note':'valid', '_expectedVersion':str(tick)})
+        self.assertEqual(records.get_record('orders','o1')['note'],'valid')
+
+    def test_finance_actions_reject_coerced_versions_without_mutating_data(self):
+        records.upsert_record('receivables','r',{'amount':100,'received':0})
+        original = records.get_record('receivables','r')
+        tick = original['_updatedAt']
+        for bad in (True, float(tick), tick + .5, 2**63):
+            with self.subTest(bad=bad):
+                with self.assertRaises(service.ApiError) as error:
+                    service.finance_service.action_payload({'entity':'receivables','action':'complete','id':'r','expectedVersion':bad})
+                self.assertEqual(error.exception.status,400)
+                self.assertEqual(records.get_record('receivables','r'),original)
+        service.finance_service.action_payload({'entity':'receivables','action':'complete','id':'r','expectedVersion':str(tick)})
+        self.assertEqual(records.get_record('receivables','r')['received'],100)
+
+    def test_actual_cost_integer_overflow_is_a_validation_error(self):
+        with self.assertRaises(service.ApiError) as error:
+            self.save(self.order(actualCost=10**400))
+        self.assertEqual(error.exception.status,400)
+        self.assertIsNone(records.get_record('orders','o1'))
+
     def test_stale_snapshot_cannot_overwrite_price_or_receivable(self):
         self.save(self.order())
         first = records.get_record('orders','o1')

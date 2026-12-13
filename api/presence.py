@@ -38,7 +38,7 @@ def presence_payload(token, payload):
         if not isinstance(cursor,dict) or cursor.get('kind') not in ['row','field']:raise ApiError('invalid cursor',400)
         target=cursor.get('id')
         if not isinstance(target,str) or len(target)>128 or cursor['kind']=='field' and target not in FIELDS:raise ApiError('invalid cursor target',400)
-        if not all(isinstance(cursor.get(k),(int,float)) and not isinstance(cursor[k],bool) and math.isfinite(cursor[k]) and 0<=cursor[k]<=1 for k in ['x','y']):raise ApiError('invalid cursor position',400)
+        if not all(isinstance(cursor.get(k),(int,float)) and not isinstance(cursor[k],bool) and 0<=cursor[k]<=1 and math.isfinite(cursor[k]) for k in ['x','y']):raise ApiError('invalid cursor position',400)
         cursor={k:cursor[k] for k in ['kind','id','x','y']}
     now=int(time.time()*1000)
     data={'id':key,'clientId':client,'name':str(account.get('display') or account.get('username') or '使用者')[:60],

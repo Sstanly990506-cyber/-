@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from api.records import customer_price_rules, DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
 from api import auth_attempts, backup_service, finance_service, recognition_jobs, storage
 from api.errors import ApiError
-from api._common import record_stage, unexpected_error_response
+from api._common import parse_record_version, record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
 from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
 from api.operations_summary import summarize_operations
@@ -312,14 +312,17 @@ def _valid_inventory_quantity(value):
 def save_entity_record(account,entity,record_id,payload,require_version=False):
     started = time.perf_counter()
     expected = payload.get('_expectedVersion', payload.get('_updatedAt'))
+    if expected is not None:
+        try:
+            expected = parse_record_version(expected)
+        except ValueError as err:
+            raise ApiError('invalid record version',400) from err
     # New orders already require an atomic version-zero check inside write_record_batch.
     creating_order = entity == 'orders' and require_version and expected == 0
     previous = None if creating_order else get_record(entity, record_id)
     if require_version and previous and expected is None:
         raise ApiError('畫面版本已過期；請先保留修改，再重新登入取得最新資料。',409,conflict=True)
     if expected is not None:
-        try:expected=int(expected)
-        except (ValueError,TypeError):raise ApiError('invalid record version',400)
         if expected != int((previous or {}).get('_updatedAt') or 0):
             raise ApiError('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。',409,conflict=True)
     if require_version and entity == 'orders' and previous and 'sortOrder' in payload and payload['sortOrder'] != previous.get('sortOrder'):
@@ -341,7 +344,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         try:
             cost = float(payload['actualCost'])
             if not math.isfinite(cost) or cost < 0:raise ValueError()
-        except (TypeError, ValueError):raise ApiError('actual cost must be a nonnegative number',400)
+        except (TypeError, ValueError, OverflowError):raise ApiError('actual cost must be a nonnegative number',400)
     try:
         payload={key:value for key,value in payload.items() if key not in {'_updatedAt','_expectedVersion'}}
         guards={(entity,record_id):int((previous or {}).get('_updatedAt') or 0)}
@@ -507,8 +510,8 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
         if require_version and expected_version is None:
             raise ApiError('刪除前必須核對工單版本，請重新整理後再試。',409,conflict=True)
         if expected_version is not None:
-            try: expected_version=int(expected_version)
-            except (ValueError,TypeError):raise ApiError('invalid record version',400)
+            try: expected_version=parse_record_version(expected_version)
+            except ValueError:raise ApiError('invalid record version',400)
             if expected_version != int((order or {}).get('_updatedAt') or 0):
                 raise ApiError('這張工單已被其他人更新，已取消刪除，請先核對最新資料。',409,conflict=True)
         order_number = str((order or {}).get('orderNumber') or '').strip().lower()
@@ -535,7 +538,7 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
             raise ApiError('刪除前必須核對資料版本，請重新整理後再試。', 409, conflict=True)
         return delete_record(entity, record_id)
     try:
-        version = int(expected_version)
+        version = parse_record_version(expected_version)
         if version <= 0:
             raise ValueError()
     except (ValueError, TypeError, OverflowError):

@@ -34,7 +34,7 @@ class PresenceTests(unittest.TestCase):
         self.assertEqual(caught.exception.status,403)
     def test_malformed_cursor_and_unknown_fields_are_rejected(self):
         for values in [{'field':[]},{'field':'password'},{'cursor':{'kind':'field','id':'password','x':.5,'y':.5}},
-            {'cursor':{'kind':'row','id':'o1','x':2,'y':0}},{'cursor':{'kind':'row','id':'o1','x':float('nan'),'y':0}}]:
+            {'cursor':{'kind':'row','id':'o1','x':2,'y':0}},{'cursor':{'kind':'row','id':'o1','x':10**400,'y':0}},{'cursor':{'kind':'row','id':'o1','x':float('nan'),'y':0}}]:
             with self.subTest(values=values):
                 with self.assertRaises(service.ApiError) as caught:self.send(**values)
                 self.assertEqual(caught.exception.status,400)

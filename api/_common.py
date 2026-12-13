@@ -12,6 +12,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def parse_record_version(value):
+    """Accept exact integer versions and legacy decimal query strings, never coercions."""
+    if type(value) is str:
+        value = value.strip()
+        if not value.isascii() or not value.isdecimal() or len(value) > 19:
+            raise ValueError('invalid record version')
+        value = int(value)
+    if type(value) is not int or not 0 <= value <= 2**63 - 1:
+        raise ValueError('invalid record version')
+    return value
+
+
 def _reject_json_constant(value):
     raise ValueError('Non-standard JSON constant')
 

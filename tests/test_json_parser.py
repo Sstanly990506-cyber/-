@@ -1,9 +1,16 @@
 import unittest
 
-from api._common import parse_json_body
+from api._common import parse_json_body, parse_record_version
 
 
 class JsonParserTests(unittest.TestCase):
+    def test_exact_record_versions(self):
+        for value in (True, False, 1.0, 1.5, '1.0', '1e3', '', None, -1, 2**63, 10**400, [], {}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_record_version(value)
+        for value, expected in ((0,0),(1,1),('123',123),(' 123 ',123),(2**63-1,2**63-1)):
+            self.assertEqual(parse_record_version(value),expected)
+
     def test_rejects_nonfinite_numbers(self):
         for body in (b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}',
                      b'{"x":[1e400]}', b'{"x":-1e400}'):

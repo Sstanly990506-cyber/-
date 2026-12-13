@@ -35,6 +35,12 @@ class RecordStorageTests(unittest.TestCase):
         self.assertEqual(first['total'], 520)
         self.assertEqual(first['pages'], 2)
 
+    def test_pagination_rejects_offset_beyond_database_integer_range(self):
+        for page in (str(2**63), str(10**100)):
+            with self.subTest(page=page), self.assertRaisesRegex(ValueError, '頁碼超出範圍'):
+                records.list_records('orders', page=page, page_size=100)
+        self.assertEqual(records.list_records('orders',page='2',page_size='20')['page'],2)
+
     def test_upsert_delete_and_incremental_changes(self):
         created = records.upsert_record('customers', 'c-1', {'id': 'c-1', 'name': 'A'})
         page = records.list_records('customers')

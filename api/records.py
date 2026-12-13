@@ -495,6 +495,9 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
     if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory'):
         raise ValueError('unsupported entity')
     page = max(1, int(page or 1)); page_size = max(1, min(500, int(page_size or 100)))
+    # The offset is a PostgreSQL bigint and must be representable in both modes.
+    if (page - 1) * page_size > 2**63 - 1:
+        raise ValueError('頁碼超出範圍。')
     query = str(query or '').strip().lower()
     if exact_name:
         if entity != 'customers' or not query or customer_role:
