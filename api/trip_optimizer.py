@@ -136,6 +136,22 @@ def optimize_trip(payload):
             while remaining:
                 following=min(remaining,key=lambda i:matrix[current][i][0]) if matrix else remaining[0]
                 ordered.append(following);remaining.remove(following);current=following
+        if matrix:
+            # A single bounded 2-opt pass within each stop type. Recalculate all
+            # directed edges since the return journey may have a different cost.
+            def cost(order):
+                path = [0, *order, 0]
+                return sum(matrix[a][b][0] for a,b in zip(path,path[1:]))
+            best_cost = cost(ordered)
+            for start in range(len(ordered)-1):
+                for end in range(start+1,len(ordered)):
+                    if points[ordered[start]]['type'] != points[ordered[end]]['type']:
+                        break
+                    alternative = ordered[:start] + ordered[start:end+1][::-1] + ordered[end+1:]
+                    alternative_cost = cost(alternative)
+                    if alternative_cost < best_cost:
+                        best_cost = alternative_cost
+                        ordered = alternative
     path=[0,*ordered,0]
     route=[points[i] for i in path]
     duration=sum(matrix[a][b][0] for a,b in zip(path,path[1:])) if matrix else None
@@ -144,6 +160,6 @@ def optimize_trip(payload):
     for start in range(0,len(route)-1,10):chunks.append(build_maps_url(route[start:start+11]))
     return {'originalStops':points[1:],'grouped':{'deliveries':[p for p in points[1:] if p['type']=='delivery'],'pickups':[p for p in points[1:] if p['type']=='pickup']},
             'candidateCount':candidates or 1,'routeMode':'road' if matrix else 'address-only',
-            'notice': ('依道路行車時間排序；超過 7 站採逐站選擇較近路線，非保證最短路線。' if matrix else '尚未設定道路導航服務：僅依送貨優先排列真實地址，未計算距離或時間。'),
+            'notice': ('依道路行車時間排序；超過 7 站先選鄰近站點，再檢查同類站點的順序，非保證最短路線。' if matrix else '尚未設定道路導航服務：僅依送貨優先排列真實地址，未計算距離或時間。'),
             'bestRoute':{'pointIds':[p.get('id') for p in route],'orderedStops':route,'orderedGroups':[],'totalDurationSec':duration,'totalDistanceM':distance},
             'googleMapsUrl':build_maps_url(route),'googleMapsUrls':[url for url in chunks if url]}

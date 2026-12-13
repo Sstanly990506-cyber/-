@@ -242,6 +242,20 @@ class TripTests(unittest.TestCase):
         with patch('api.trip_optimizer.urlopen',return_value=io.BytesIO(b'[]')):
             with self.assertRaises(ValueError):trip_optimizer.road_matrix(['address'],'fixture')
 
+    def test_large_directed_route_improves_without_crossing_pickup_boundary(self):
+        stops = [dict(id=i,type='delivery' if i<5 else 'pickup',address=str(i)) for i in range(1,9)]
+        data = dict(factory=dict(id=0,address='0'), stops=stops)
+        matrix = [[(1 if b == (a+1)%9 else 20,0) for b in range(9)] for a in range(9)]
+        matrix[4][5] = (100,0)
+        matrix[4][0] = (0,0)
+        with patch.dict('os.environ',{'GOOGLE_MAPS_API_KEY':'fixture'}), patch.object(trip_optimizer,'road_matrix',return_value=matrix):
+            auto = trip_optimizer.optimize_trip(data)['bestRoute']
+            manual = trip_optimizer.optimize_trip(dict(data,preserveOrder=True))['bestRoute']
+        self.assertEqual(manual['pointIds'],list(range(9))+[0])
+        self.assertLess(auto['totalDurationSec'],manual['totalDurationSec'])
+        self.assertCountEqual(auto['pointIds'][1:5],[1,2,3,4])
+        self.assertCountEqual(auto['pointIds'][5:-1],[5,6,7,8])
+
     def test_large_trip_maps_links_cover_every_leg(self):
         stops=[{'id':str(i),'address':f'真實地址{i}','type':'delivery'} for i in range(24)]
         with patch.dict('os.environ',{'GOOGLE_MAPS_API_KEY':''}):
