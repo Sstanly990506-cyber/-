@@ -75,3 +75,30 @@ class JoinedLoginPostgresTests(unittest.TestCase):
             self.assertIsNone(update_settings_if_version({'appTitle': 'stale'}, previous))
             self.assertEqual(storage.read_state()['settings']['appTitle'], new_title)
             self.assertIsNotNone(storage.verify_session_token(result['token']))
+
+
+class PasswordUpgradeTests(unittest.TestCase):
+    def test_supported_password_versions(self):
+        self.assertTrue(storage.verify_password('舊格式', '舊格式'))
+        self.assertFalse(storage.verify_password('', ''))
+        for rounds in (120000, 600000):
+            encoded = storage.hash_password('fixture', rounds=rounds)
+            self.assertTrue(storage.verify_password('fixture', encoded))
+            self.assertFalse(storage.verify_password('fixture', encoded.replace(str(rounds),'999999999')))
+            self.assertFalse(storage.verify_password('fixture', encoded + '字'))
+
+    @unittest.skipUnless(os.environ.get('TEST_JOIN_LOGIN_DATABASE_URL'), 'isolated database required')
+    def test_rehash_after_success_only_and_session_valid(self):
+        with patch.object(storage, 'DATABASE_URL', os.environ['TEST_JOIN_LOGIN_DATABASE_URL']):
+            storage.ensure_storage()
+            name = 'upgrade-' + uuid.uuid4().hex
+            storage.register_user(name, 'fixture-pass', 'test')
+            with storage.get_db_connection() as conn:
+                conn.execute('UPDATE app_users SET password_hash=%s WHERE username_key=%s', ('舊格式',name))
+            self.assertIsNone(storage.authenticate_user(name,'wrong'))
+            self.assertEqual(storage._session_user(name)['password'],'舊格式')
+            with patch.object(storage, 'PASSWORD_ROUNDS', 600000):
+                _, token = storage.authenticate_user_with_session(name,'舊格式')
+            self.assertTrue(storage._session_user(name)['password'].startswith('pbkdf2_sha256$600000$'))
+            self.assertIsNotNone(storage.verify_session_token(token))
+            self.assertIsNotNone(storage.authenticate_user(name,'舊格式'))

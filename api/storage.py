@@ -225,11 +225,16 @@ def normalize_username(username: str) -> str:
     return str(username or '').strip().lower()
 
 
-def hash_password(password: str, salt_hex: str | None = None) -> str:
+# Activate stronger writes only after every worker can read both formats.
+PASSWORD_ROUNDS = 600000 if os.getenv('APP_PBKDF2_ROUNDS') == '600000' else 120000
+
+
+def hash_password(password: str, salt_hex: str | None = None, *, rounds=None) -> str:
+    rounds = rounds or PASSWORD_ROUNDS
     normalized = str(password or '')
     salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
-    digest = hashlib.pbkdf2_hmac('sha256', normalized.encode('utf-8'), salt, 120000)
-    return f'pbkdf2_sha256$120000${salt.hex()}${digest.hex()}'
+    digest = hashlib.pbkdf2_hmac('sha256', normalized.encode('utf-8'), salt, rounds)
+    return f'pbkdf2_sha256${rounds}${salt.hex()}${digest.hex()}'
 
 
 def verify_password(password: str, encoded: str) -> bool:
@@ -237,13 +242,13 @@ def verify_password(password: str, encoded: str) -> bool:
     if value.startswith('pbkdf2_sha256$'):
         try:
             _, rounds, salt_hex, expected = value.split('$', 3)
-            if rounds != '120000':
+            if rounds not in ('120000', '600000') or not salt_hex or not expected.isascii():
                 return False
-            candidate = hash_password(password, salt_hex).split('$', 3)[-1]
+            candidate = hash_password(password, salt_hex, rounds=int(rounds)).split('$', 3)[-1]
             return hmac.compare_digest(candidate, expected)
         except ValueError:
             return False
-    return hmac.compare_digest(str(password or ''), value)
+    return bool(value) and hmac.compare_digest(str(password or '').encode(), value.encode())
 
 
 def normalize_allowed_views(value, role: str = 'viewer') -> list[str]:
@@ -925,6 +930,16 @@ def _authenticate_user_record(username: str, password: str, *, include_state=Fal
                 row = cur.fetchone()
         if not row or not verify_password(password, row.get('password_hash') or ''):
             return None
+        prior = row['password_hash']
+        if not prior.startswith('pbkdf2_sha256$') or (PASSWORD_ROUNDS == 600000 and prior.startswith('pbkdf2_sha256$120000$')):
+            replacement = hash_password(password)
+            # Never replace credentials changed during verification.
+            with get_db_connection() as conn, conn.cursor() as cur:
+                cur.execute('UPDATE app_users SET password_hash=%s WHERE id=%s AND password_hash=%s',
+                            (replacement, row['id'], prior))
+                if cur.rowcount != 1:
+                    return None
+            row = {**row, 'password_hash': replacement}
         user = _user_from_db(row)
         if not include_state:
             return user
