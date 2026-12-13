@@ -1,5 +1,7 @@
 name: Focused quality checks
 on:
+  push:
+    branches: ['chatgpt/engineering-review']
   pull_request:
   workflow_dispatch:
 
@@ -23,7 +25,7 @@ jobs:
       - run: mypy --follow-imports=skip --check-untyped-defs api/{auth_attempts,line_event_receipts,recognition_jobs}.py
       - run: npx --yes eslint@9.39.1 --no-config-lookup --rule no-dupe-keys:error --rule no-unreachable:error --rule no-unsafe-finally:error js/{api-read,shared,csv,inventory,store,audit}.js
       - run: npx --yes --package typescript@5.9.3 tsc --noEmit --allowJs --checkJs --target es2022 js/csv.js
-      - run: node --experimental-vm-modules --test tests/{api_read_compat,csv,store_sync}.test.mjs
+      - run: node --experimental-vm-modules --test tests/{api_read_compat,csv,store_sync,save_queue_lock,presence,pricing_parity}.test.mjs
       - run: python tools/check_trip_workload.py
 
   dependency-review:
