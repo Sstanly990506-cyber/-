@@ -589,6 +589,22 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(summary, {'receivable': 103.0, 'payable': 0.9, 'income': 0.3,
                                    'expense': 0.1, 'net': 0.2, 'concerns': 2})
 
+    def test_version_eight_upgrade_preserves_order_and_is_repeatable(self):
+        self.save('existing',status='未完成')
+        before = records.get_record('orders','existing')
+        with storage.get_db_connection() as conn:
+            conn.execute('DROP TABLE app_recognition_jobs, app_line_receipts, app_auth_attempts')
+            conn.execute('DELETE FROM app_record_schema_versions WHERE version > 8')
+            conn.execute('INSERT INTO app_record_schema_versions(version) VALUES(8) ON CONFLICT DO NOTHING')
+        records.migrate_record_schema()
+        records.migrate_record_schema()
+        self.assertEqual(records.get_record('orders','existing'),before)
+        with storage.get_db_connection() as conn:
+            for table in ('app_auth_attempts','app_recognition_jobs','app_line_receipts'):
+                self.assertIsNotNone(conn.execute('SELECT to_regclass(%s) AS relation',(table,)).fetchone()['relation'])
+            latest = conn.execute('SELECT max(version) AS version FROM app_record_schema_versions').fetchone()
+            self.assertEqual(latest['version'],records.RECORD_SCHEMA_VERSION)
+
     def test_managed_startup_requires_the_explicit_record_migration(self):
         with storage.get_db_connection() as conn:
             conn.execute('DELETE FROM app_record_schema_versions')
