@@ -159,7 +159,7 @@ export function startSaveQueue(state, credentials, refresh, pull) {
             method:'PUT', requireOk:true, headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'},
             body:JSON.stringify(body),
           });
-          if (result.id !== row.id || !(result.updatedAt > expected)) throw new Error('未能確認儲存結果');
+          if (result.id !== row.id || !Number.isSafeInteger(result.updatedAt) || result.updatedAt <= expected) throw new Error('未能確認儲存結果');
         }
         await remove(job);
         if (current()) await pull();

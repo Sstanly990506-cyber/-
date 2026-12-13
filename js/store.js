@@ -331,7 +331,7 @@ export function loadFinanceData() {
 async function fetchFinanceData(entry) {
   const version = sessionVersion;
   const data = await jsonRequest('/api/finance/data', {
-    headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(25000),
+    headers: headers(), cache: 'no-store', timeout: 25000,
   });
   if (version !== sessionVersion || Date.now() >= state.financeUntil) return;
   state.financeRecords = data.records;
@@ -372,7 +372,7 @@ export async function loadFinanceOverview(start, end) {
   const version = sessionVersion;
   const params = new URLSearchParams({ start, end });
   const data = await jsonRequest(`/api/finance/overview?${params}`, {
-    headers: headers(), cache: 'no-store', signal: AbortSignal.timeout(20000),
+    headers: headers(), cache: 'no-store', timeout: 20000,
   });
   if (version !== sessionVersion || Date.now() >= state.financeUntil) return null;
   return data.summary;
@@ -811,7 +811,7 @@ async function sendConfirmedRecord(key, record, expectedVersion) {
     body: JSON.stringify({ ...cleanRecord(record), _expectedVersion: expectedVersion }),
   }, '儲存逾時，請先核對列表再試。');
   if (version !== sessionVersion) return false;
-  if (!result?.ok || result.id !== record.id || !Number.isSafeInteger(result.updatedAt)) {
+  if (!result?.ok || result.id !== record.id || !Number.isSafeInteger(result.updatedAt) || result.updatedAt <= expectedVersion) {
     throw new Error('目前無法確認儲存結果，請先核對列表。');
   }
   const index = state[key].findIndex(item => item.id === record.id);
@@ -1030,7 +1030,9 @@ export function saveOrderSortOrder(ids, expectedVersions) {
     if (version !== sessionVersion) return;
     for (const item of result.orders) {
       const row = state.orders.find(row => row.id === item.id);
-      const baseline = JSON.parse(snapshots.orders.get(item.id));
+      const baseline = JSON.parse(snapshots.orders.get(item.id) || 'null');
+      // An incremental pull can already have applied a later version.
+      if (!baseline || Number(baseline._updatedAt || 0) > Number(result.updatedAt)) continue;
       baseline.sortOrder = item.sortOrder;
       baseline._updatedAt = result.updatedAt;
       snapshots.orders.set(item.id, JSON.stringify(baseline));
@@ -1075,6 +1077,7 @@ export function moveOrder(id, targetId, after = false) {
       const row = state.orders[index];
       const baseline = JSON.parse(snapshots.orders.get(row.id) || 'null');
       const remote = normalizeOrder(incoming);
+      if (Number(baseline?._updatedAt || 0) > Number(remote._updatedAt || 0)) continue;
       const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b);
       const unchanged = baseline && sameOrderBusiness(baseline,remote);
       if (equal(row,baseline) || unchanged) {
@@ -1258,7 +1261,7 @@ async function pullServerChanges() {
       refreshDashboardInBackground();
     }
   } catch (err) {
-    setUi('同步失敗', err.message, false);
+    if (version === sessionVersion) setUi('同步失敗', err.message, false);
   }
 }
 

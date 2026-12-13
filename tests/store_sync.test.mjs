@@ -5,7 +5,7 @@ import test from 'node:test';
 
 async function harness(fetch, events = [], hooks = {}) {
   const context = vm.createContext({
-    fetch, console, setTimeout: hooks.setTimeout || setTimeout, clearTimeout: hooks.clearTimeout || clearTimeout, AbortController, AbortSignal, URLSearchParams, setInterval: hooks.setInterval || setInterval,
+    fetch, console, setTimeout: hooks.setTimeout || setTimeout, clearTimeout: hooks.clearTimeout || clearTimeout, AbortController, AbortSignal: hooks.abortSignal || AbortSignal, URLSearchParams, setInterval: hooks.setInterval || setInterval,
     queueMicrotask: () => {},
     document: hooks.document || { getElementById: () => null },
     window: { dispatchEvent: event => events.push(event.type), alert: hooks.alert },
@@ -950,4 +950,62 @@ test('off-page inventory changes invalidate the cached inventory summary', async
   await store.pullServerState();
   assert.equal(store.state.inventoryItems.length, 100);
   assert.equal(store.state.pagination.inventoryItems.summary, undefined);
+});
+
+test('late reorder and move responses cannot downgrade an incremental order version', async () => {
+  for (const mode of ['reorder', 'move']) {
+    let release;
+    const store = await orderHarness(async url => {
+      if (url === '/api/orders/' + mode) {
+        await new Promise(resolve => { release = resolve; });
+        return response({updatedAt:200, orders:[{id:'o1',orderNumber:'A',sortOrder:2,_updatedAt:200}]});
+      }
+      if (url.startsWith('/api/changes')) return response({cursor:300,changes:[
+        {entity:'orders',id:'o1',updatedAt:300,data:{orderNumber:'A',sortOrder:9,itemName:'newer remote edit'}},
+      ]});
+      return response({summary:{}});
+    });
+    const pending = mode === 'reorder' ? store.saveOrderSortOrder(['o1'],{o1:100}) : store.moveOrder('o1','o2',true);
+    while (!release) await new Promise(resolve => setImmediate(resolve));
+    await store.pullServerState();
+    release(); await pending;
+    const row = store.state.orders.find(item => item.id === 'o1');
+    assert.equal(row._updatedAt,300);
+    assert.equal(row.sortOrder,9);
+    assert.equal(row.itemName,'newer remote edit');
+    assert.equal(store.isRecordDirty('orders',row),false);
+  }
+});
+
+test('confirmed customer writes reject a non-advancing response version', async () => {
+  for (const updatedAt of [1,2]) {
+    const store = await harness(async () => response({ok:true,id:'c1',updatedAt}));
+    await assert.rejects(store.saveRecordConfirmed('customers',{id:'c1',name:'fixture'},2), /無法確認/);
+    assert.equal(store.state.customers[0].name,'original');
+  }
+});
+
+test('a failed old-account pull cannot change the new account sync badge', async () => {
+  let rejectOld;
+  const ui = [];
+  const store = await harness(async url => {
+    if (url.startsWith('/api/changes')) return new Promise((resolve,reject) => { rejectOld = reject; });
+    return response({summary:{}});
+  }, [], {syncUiFn: status => ui.push(status)});
+  const pending = store.pullServerState();
+  while (!rejectOld) await new Promise(resolve => setImmediate(resolve));
+  store.setAuthToken('second-account');
+  const before = ui.length;
+  rejectOld(new Error('old connection failed')); await pending;
+  assert.equal(ui.length,before);
+});
+
+test('finance reads work without AbortSignal.timeout and AbortSignal.any', async () => {
+  const store = await harness(async url => response(url === '/api/finance/data'
+    ? {records:{orders:[],customers:[],receivables:[],payables:[],audits:[]}}
+    : {summary:{count:1}}), [], {abortSignal:{}});
+  await store.unlockFinanceSession('finance-token', Math.floor(Date.now()/1000)+900);
+  await store.loadFinanceData();
+  assert.ok(store.state.financeRecords);
+  assert.equal((await store.loadFinanceOverview('','')).count,1);
 });
