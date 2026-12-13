@@ -257,7 +257,7 @@ function readEntry(number, token, signal) {
 }
 
 function invoiceBuyer(order) {
-  return (order.billingCustomer || order.downstream || order.upstream || '').trim();
+  return (order.billingCustomer || order.upstream || '').trim();
 }
 
 function invoiceBuyerLookup(customers) {
@@ -354,7 +354,7 @@ function openInvoiceWindow(state) {
   }
   const total = sumMoney(selected, row => row.totalPrice);
   const rows = selected
-    .map((o, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(o.orderNumber || '-')}</td><td>${escapeHtml(o.billingCustomer || o.downstream || o.upstream || '-')}</td><td>${escapeHtml(o.orderDate || '-')}</td><td style="text-align:right;">${money(o.totalPrice || 0)}</td></tr>`)
+    .map((o, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(o.orderNumber || '-')}</td><td>${escapeHtml(invoiceBuyer(o) || '-')}</td><td>${escapeHtml(o.orderDate || '-')}</td><td style="text-align:right;">${money(o.totalPrice || 0)}</td></tr>`)
     .join('');
 
   const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="UTF-8" /><title>發票預覽</title>
@@ -374,7 +374,7 @@ export function getReportBData(state) {
     const revenue = Number(o.totalPrice || 0);
     const value = o.actualCost;
     const cost = value == null || value === '' || !Number.isFinite(Number(value)) || Number(value) < 0 ? null : Number(value);
-    return { orderNumber: o.orderNumber, customer: o.billingCustomer || o.downstream || o.upstream, revenue, cost, gross: cost == null ? null : subtractMoney(revenue, cost) };
+    return { orderNumber: o.orderNumber, customer: invoiceBuyer(o), revenue, cost, gross: cost == null ? null : subtractMoney(revenue, cost) };
   });
 }
 

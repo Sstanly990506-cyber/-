@@ -111,7 +111,7 @@ def finance_invoice_records(after=None, full=False):
 
     def buyers(orders):
         ids = {str(row['billingCustomerId']) for row in orders if row.get('billingCustomerId')}
-        names = {str(row.get('billingCustomer') or row.get('downstream') or row.get('upstream') or '').strip() for row in orders}
+        names = {str(row.get('billingCustomer') or row.get('upstream') or '').strip() for row in orders}
         return list(ids), list(names - {''})
 
     if storage.DATABASE_URL:

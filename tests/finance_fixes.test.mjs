@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const context = vm.createContext({ Map, Number, String, Date });
-const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8'), { context });
+const source = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url), 'utf8') + '\nexport { invoiceBuyer, invoiceBuyerLookup };', { context });
 const exports = ['bindLinePush', 'createBusyAction', 'daysSinceBusinessDate', 'businessDateText', 'formatBusinessTimestamp', 'saveRecordConfirmed', '$', 'COMPANY_INFO', 'money', 'downloadCsv', 'getTodayText', 'escapeHtml', 'getOrderReceivableKey', 'isRecordDirty', 'toTaiInch', 'buildMonthlyStatement', 'customerPicker', 'statementTableHtml', 'statementPrintHtml', 'readApiJson', 'writeApiJson', 'loadFinanceOverview'];
 const imports = new vm.SyntheticModule(exports, function () {
   for (const name of exports) this.setExport(name, name === 'isRecordDirty' ? row => false : () => {});
@@ -110,4 +110,19 @@ test('late sync cannot replace a changed-statement review warning or authorize a
   account.financeInvoiceRevision++;
   render(account);
   assert.match(select('monthlySummary').textContent,/請重新預覽/);
+});
+
+test('financial buyer falls back only to upstream, not delivery destination', () => {
+  const { invoiceBuyer, invoiceBuyerLookup } = source.namespace;
+  const customers = [{id:'up',name:'上游甲'}, {id:'down',name:'下游乙'}, {id:'explicit',name:'指定丙'}];
+  const base = { upstream:'上游甲', downstream:'下游乙', totalPrice:1200 };
+  const rows = [base, {...base,billingCustomer:'指定丙',billingCustomerId:'explicit'},
+    {...base,upstream:''}];
+  assert.deepEqual(rows.map(invoiceBuyer), ['上游甲','指定丙','']);
+  const lookup = invoiceBuyerLookup(customers);
+  assert.equal(lookup(rows[0]).key, 'id:up');
+  assert.equal(lookup(rows[1]).key, 'id:explicit');
+  assert.equal(lookup(rows[2]).key, '');
+  const data = {...state,financeRecords:null,orders:rows};
+  assert.deepEqual(Array.from(getReportBData(data), row => row.customer), ['上游甲','指定丙','']);
 });

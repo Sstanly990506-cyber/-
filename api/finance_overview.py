@@ -16,7 +16,7 @@ def linked_receivables(rows):
             orders[order['id']] = {
                 'customerId': order.get('billingCustomerId'), 'key': order['id'], 'orderId': order['id'],
                 '_updatedAt': order.get('_updatedAt', 0),
-                'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
+                'customer': order.get('billingCustomer') or order.get('upstream') or '-',
                 'orderNumber': number, 'date': order.get('orderDate') or '',
                 'amount': money_decimal(order.get('totalPrice')), 'received': ZERO,
             }
@@ -58,7 +58,7 @@ def linked_receivables(rows):
             if candidates:
                 linked['candidateOrders'] = [{
                     'id': row['id'], 'orderNumber': row.get('orderNumber'), 'date': row.get('orderDate'),
-                    'customer': row.get('billingCustomer') or row.get('downstream') or row.get('upstream'),
+                    'customer': row.get('billingCustomer') or row.get('upstream'),
                     'amount': float(money_decimal(row.get('totalPrice'))), 'itemName': row.get('itemName'),
                     'status': row.get('status'), '_updatedAt': row.get('_updatedAt', 0),
                 } for row in candidates if ('order', row['id']) not in groups]

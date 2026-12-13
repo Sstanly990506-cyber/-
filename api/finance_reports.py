@@ -109,7 +109,7 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
             revenue = money_decimal(row.get('totalPrice'))
             cost = _cost(row.get('actualCost'))
             report_b.append({'orderNumber': row.get('orderNumber') or '', 'customer': row.get('billingCustomer') or
-                             row.get('downstream') or row.get('upstream') or '', 'revenue': revenue,
+                             row.get('upstream') or '', 'revenue': revenue,
                              'cost': cost, 'gross': revenue - cost if cost is not None else None})
     if export in ('', 'c'):
         report_c = _cashflow(rows, start, end)

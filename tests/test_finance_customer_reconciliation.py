@@ -67,5 +67,28 @@ class ReceivableReconciliationTests(unittest.TestCase):
         self.assertEqual(result['items'], [])
 
 
+    def test_missing_billing_customer_uses_upstream_across_reports(self):
+        self.order.pop('billingCustomer')
+        self.order.pop('billingCustomerId')
+        self.order.update(upstream='上游甲', downstream='下游乙')
+        self.rows['receivables'] = []
+        self.assertEqual(finance_overview.linked_receivables(self.rows)[0]['customer'], '上游甲')
+        with patch.object(finance_reports, 'finance_overview_rows', return_value=self.rows):
+            self.assertEqual(finance_reports.reports(*self.args, 'b')['items'][0]['customer'], '上游甲')
+            self.assertEqual(len(finance_reports.reports(*self.args, 'statement', '上游甲', 'up')['items']), 1)
+            self.assertEqual(finance_reports.reports(*self.args, 'statement', '下游乙', 'down')['items'], [])
+        self.order['upstream'] = ''
+        self.assertEqual(finance_overview.linked_receivables(self.rows)[0]['customer'], '-')
+
+    def test_manual_receipt_customer_and_amount_remain_authoritative(self):
+        self.order.pop('billingCustomer')
+        self.order.pop('billingCustomerId')
+        self.order.update(upstream='上游甲', downstream='下游乙')
+        row = finance_overview.linked_receivables(self.rows)[0]
+        self.assertEqual(row['customer'], '乙公司')
+        self.assertEqual(row['received'], 300)
+        self.assertEqual(row['amount'], 900)
+
+
 if __name__ == '__main__':
     unittest.main()

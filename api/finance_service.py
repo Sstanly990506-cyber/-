@@ -86,9 +86,11 @@ def action_payload(payload):
             raise ApiError('工單已有應收紀錄，請重新核對款項。', 409, conflict=True)
         rid = f'auto-order-{order_id}'
         item = {'id': rid, 'source': 'auto-order', 'orderId': order_id, 'orderNumber': number,
-                'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
+                'customer': order.get('billingCustomer') or order.get('upstream') or '-',
                 'date': order.get('orderDate') or datetime.now(TAIPEI).date().isoformat(),
                 'amount': float(money_decimal(order.get('totalPrice')))}
+        if order.get('billingCustomerId'):
+            item['customerId'] = order['billingCustomerId']
         guards[('orders', order_id)] = version
         version = 0
     elif not item:
