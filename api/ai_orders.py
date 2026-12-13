@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 ALLOWED_IMAGE_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
 MAX_IMAGE_BYTES = 2_500_000
+MAX_IMAGE_EDGE = 4096
+MAX_IMAGE_PIXELS = 8_000_000
 AI_ORDER_RULES_VERSION = '20260715-process-anchor-1'
 BUSINESS_RULES = (
     'This system is used by a coating/varnishing factory. '
@@ -242,7 +244,7 @@ def _validate_image_data_url(data_url):
         raise ValueError('invalid image')
     header, encoded = value.split(',', 1)
     media_type = header[5:].split(';', 1)[0].lower()
-    if media_type not in ALLOWED_IMAGE_TYPES:
+    if header.lower() != f'data:{media_type};base64' or media_type not in ALLOWED_IMAGE_TYPES:
         raise ValueError('image must be JPEG, PNG, or WebP')
     try:
         raw = base64.b64decode(encoded, validate=True)
@@ -250,6 +252,17 @@ def _validate_image_data_url(data_url):
         raise ValueError('invalid image encoding') from err
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise ValueError('圖片壓縮後仍過大，請改用較小或較清晰的圖片。')
+    # Import only on upload. Restrict the decoder before inspecting image dimensions.
+    from io import BytesIO
+    from PIL import Image
+    try:
+        with Image.open(BytesIO(raw), formats=[media_type.split('/')[1].upper()]) as image:
+            if (max(image.size) > MAX_IMAGE_EDGE or image.width * image.height > MAX_IMAGE_PIXELS
+                    or getattr(image, 'is_animated', False)):
+                raise ValueError('請使用較小的單張靜態照片。')
+            image.load()
+    except (OSError, SyntaxError, Image.DecompressionBombError) as err:
+        raise ValueError('圖片格式不符或檔案已損壞。') from err
     return value
 
 
