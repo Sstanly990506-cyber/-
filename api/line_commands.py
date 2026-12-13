@@ -38,6 +38,18 @@ def parse_customer_order_query(text, customer):
             return CustomerOrderQuery('ambiguous_number' if re.fullmatch(r'[0-9]+', normalized) else 'order', number)
     if _choice_number(text) is not None and not _item_key(text).isdigit():
         return CustomerOrderQuery('quoted_choice')
+    informal = re.fullmatch(
+        r'(?:請問|麻煩|幫我看一下|幫我查一下)?(?:我們家|我們|我)?(?:的)?(?:工單|訂單)?'
+        r'(?:目前|現在)?(?:還有|有)?(?:哪幾張|哪些|幾張)(?:工單|訂單)?'
+        r'(還沒好|還沒做完|還在做|還沒送|還沒出貨|做好了|已經好了|送出了|已經送了)(?:的)?(?:工單|訂單)?[呢嗎?？。！!]*',
+        normalized,
+    )
+    if informal:
+        phase = informal[1]
+        status = ('未送出' if phase in ('還沒送', '還沒出貨') else
+                  '已送出' if phase in ('送出了', '已經送了') else
+                  '已完成' if phase in ('做好了', '已經好了') else '未完成')
+        return CustomerOrderQuery('list', status=status, page=1)
     status = _extract_order_status(normalized)
     page_match = re.search(r'第(\d+)頁', normalized)
     if page_match or _is_customer_list_request(normalized):

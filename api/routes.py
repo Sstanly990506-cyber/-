@@ -6,7 +6,7 @@ from api.order_draft_key import line_push_key_payload, order_draft_key_payload
 from api.local_ai import public_config, demo_session, chat_payload, preview_payload, confirm_payload, stop_payload, session_payload, ticket_payload
 
 from api.service import (
-    check_save_payload,
+    check_save_payload, customer_activity, recycle_page, restore_deleted_order,
     backup_payload,
     bootstrap_payload,
     capacity_payload,
@@ -69,6 +69,8 @@ def log_filters(query):
 
 
 GET_ROUTES = {
+    '/api/customer-activity': lambda token, query: (customer_activity, (token, query_value(query, 'customerId'))),
+    '/api/admin/deleted-orders': lambda token, query: (recycle_page, (token,*cursor_values(query))),
     '/api/save-check': lambda token, query: (check_save_payload, (token, query_value(query, 'entity'), query_value(query, 'id'))),
     '/api/logs/audits': lambda token, query: (log_page_payload, (token, 'audits', log_filters(query))),
     '/api/logs/events': lambda token, query: (log_page_payload, (token, 'events', log_filters(query))),
@@ -135,6 +137,7 @@ GET_ROUTES = {
 
 
 POST_ROUTES = {
+    '/api/admin/recover-order': lambda token, payload: (restore_deleted_order, (token,payload)),
     '/api/logs/audits/import': lambda token, payload: (import_audits_payload, (token, payload)),
     '/api/logs/events/read': lambda token, payload: (mark_events_read_payload, (token, payload)),
     '/api/finance/action': lambda token, payload: (finance_action_payload, (token, payload)),

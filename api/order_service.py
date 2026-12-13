@@ -52,12 +52,16 @@ def prepare_order_write(account, record_id, order, previous, receivables=None, o
     writes.extend(linked_writes)
     guards[('orders', record_id)] = int((previous or {}).get('_updatedAt') or 0)
     if previous:
-        for field, label in (('totalPrice', '總價'), ('status', '狀態'), ('actualCost', '實際成本')):
+        for field, label in (('totalPrice', '總價'), ('status', '狀態'), ('actualCost', '實際成本'),
+                             ('sheetCount','計算張數'), ('sheetCountText','數量'), ('sizeLength','天'), ('sizeWidth','地'),
+                             ('sizeUnit','單位'), ('glossType','上光'), ('address','送貨地址'), ('orderNumber','工單編號'),
+                             ('orderDate','交貨日期'), ('billingCustomer','客戶'), ('upstream','上游'), ('downstream','下游'),
+                             ('itemName','品名')):
             if previous.get(field) == order.get(field):
                 continue
             audit_id = str(uuid.uuid4())
             writes.append(('audits', audit_id, {
-                'id': audit_id, 'orderNumber': order.get('orderNumber') or previous.get('orderNumber'),
+                'id': audit_id, 'recordId': record_id, 'orderNumber': order.get('orderNumber') or previous.get('orderNumber'),
                 'field': label, 'before': previous.get(field), 'after': order.get(field),
                 'changedAt': datetime.now(timezone.utc).isoformat(),
                 'user': account.get('display') or account.get('username'), 'device': '工單 API',

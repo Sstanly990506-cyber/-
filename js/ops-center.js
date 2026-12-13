@@ -20,7 +20,7 @@ export async function renderOpsCenter(state) {
     return;
   }
   if (request !== latestRequest || token !== state.authToken) return;
-  scope.textContent = `統計範圍共 ${summary.total} 筆工單。`;
+  scope.textContent = `統計範圍共 ${summary.total} 筆工單。今日新增 ${summary.createdToday ?? "—"} 筆，今日完工 ${summary.completedSheets?.toLocaleString() ?? "—"} 張，已完成待送 ${summary.waitingDispatch ?? "—"} 筆。`;
   const { delayed: delayedOrders, incomplete: missingDataOrders } = summary;
 
   $('opsPendingCount').textContent = String(summary.pending);

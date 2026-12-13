@@ -339,7 +339,17 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                     payload['financeReviewed'] = True
             record_stage('save_prepare', started)
             write_started = time.perf_counter()
-            result=write_record_batch([(entity,record_id,payload)],expected_versions=guards,
+            writes = [(entity,record_id,payload)]
+            if entity == 'priceRules':
+                for key, label in [('unitPrice','客戶單價'), ('tierBounds','尺寸級距')]:
+                    if (previous or {}).get(key) == payload.get(key):
+                        continue
+                    writes.append(('audits',str(uuid.uuid4()),dict(recordId=record_id,
+                        orderNumber=payload.get('customer') or '-', field=label,
+                        before=str((previous or {}).get(key,'')), after=str(payload.get(key,'')),
+                        changedAt=datetime.now(timezone.utc).isoformat(), user=account.get('display') or account.get('username'),
+                        device=str(payload.get('machineType') or '')+' '+str(payload.get('glossType') or ''))))
+            result=write_record_batch(writes,expected_versions=guards,
                 **({'unique_inventory':True} if entity == 'inventory' else {'unique_receivable_links':True} if entity == 'receivables' else {}))
             record_stage('save_transaction', write_started)
             return {**result,'id':record_id}
@@ -506,6 +516,58 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
     except RecordConflict as err:
         raise ApiError('資料已由其他人更新，已取消刪除，請先核對最新資料。', 409, conflict=True) from err
     return {**result, 'id': record_id}
+def customer_activity(token, customer_id):
+    account = require_entity_access(token, 'customers')
+    if not account_can_view(account, 'ordersView'):
+        raise ApiError('permission denied', 403)
+    if not isinstance(customer_id, str) or not customer_id.strip() or not get_record('customers', customer_id):
+        raise ApiError('查無客戶', 404)
+    page = list_records('orders', 1, 20, billing_id=customer_id)
+    keys = ('id', 'orderNumber', 'status', 'orderDate', 'glossType', 'sheetCount', 'address', 'totalPrice')
+    return {'ok': True, 'total': page['total'],
+            'items': [{key: row.get(key) for key in keys} for row in page['items']]}
+
+
+def recycle_page(token, tick='', rid=''):
+    require_backup_admin(token)
+    from api.records import deleted_orders
+    if bool(tick) != bool(rid) or (tick and (not tick.isdecimal() or len(tick) > 16)):
+        raise ApiError('分頁位置無效', 400)
+    rows = deleted_orders(before=(int(tick), rid) if tick else None)
+    fields = ('id','orderNumber','billingCustomer','deletedAt','orderDate','status')
+    return {'ok':True, 'more':len(rows)>50, 'items':[{k:r.get(k) for k in fields} for r in rows[:50]]}
+
+
+def restore_deleted_order(token, payload):
+    account = require_account(token)
+    if account.get('role') != 'admin':
+        raise ApiError('admin role required', 403)
+    from api.records import deleted_orders
+    if not isinstance(payload,dict) or not isinstance(payload.get('id'),str) or not payload['id']:
+        raise ApiError('缺少工單識別碼',400)
+    rid = payload['id']
+    rows = deleted_orders(rid)
+    if not rows or rows[0]['deletedAt'] != payload.get('deletedAt'):
+        raise ApiError('工單已還原、變更或逾期。',409,conflict=True)
+    row = rows[0]
+    deleted_at = row.pop('deletedAt')
+    row.pop('_recycledAt', None)
+    row.pop('_saveOperation',None)
+    number = str(row.get('orderNumber') or '').strip()
+    if not number or _related_receivables([rid], {number.lower()}):
+        raise ApiError('缺少工號或已有關聯帳款，請先人工核對。',409,conflict=True)
+    writes, deletes, guards = prepare_order_write(account,rid,row,dict(row),receivables=[])
+    guards[('orders',rid)] = 0
+    writes.append(('audits',str(uuid.uuid4()),dict(orderNumber=number,recordId=rid,field='復原工單',
+        before='已刪除',after=row.get('status'),user=account.get('display') or account.get('username'),
+        changedAt=datetime.now(timezone.utc).isoformat(),device='回收桶')))
+    try:
+        return write_record_batch(writes,deletes,expected_versions=guards,unique_orders=True,
+            unique_receivable_links=True,restore_order=(rid,deleted_at),deleting_order_link=(rid,number.lower()))
+    except RecordConflict as err:
+        raise ApiError(str(err),409,conflict=True) from err
+
+
 def require_backup_admin(token):
     account = require_account(token)
     if account.get('role') != 'admin':

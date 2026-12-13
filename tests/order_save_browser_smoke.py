@@ -220,6 +220,39 @@ def verify_compact_entry(browser, base):
     print('Desktop single screen, optional tools and selective carry across a slow save: OK', flush=True)
 
 
+def verify_workspace(browser, base):
+    ctx, page, dialogs = new_page(browser, base)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.set_default_timeout(6000)
+    new_order(page, 'TOOLS-901')
+    page.fill('#sizeLength', '35')
+    page.fill('#sizeWidth', '19.6')
+    page.click('#orderHelpers')
+    page.click('#compareQuotes')
+    assert page.inner_text('#helperResult'), errors
+    page.evaluate("window.prompt = () => '測試範本'")
+    page.click('#saveTemplate')
+    page.fill('#sizeLength', '30')
+    page.click('#useTemplate')
+    assert page.input_value('#sizeLength') == '35', errors
+    page.click('#saveOrderBtn')
+    page.locator('#ordersTbody tr[data-edit]').filter(has_text='TOOLS-901').wait_for()
+    page.click('#batchMode')
+    page.locator('tr').filter(has_text='TOOLS-901').locator('.batch-select').check()
+    page.select_option('#batchAction', label='已完成')
+    page.click('#batchRun')
+    page.wait_for_function("document.querySelector('#batchResult').textContent.includes('1 / 1')",timeout=6000)
+    page.keyboard.press('Control+k')
+    page.fill('.quick-find input', 'TOOLS-901')
+    page.locator('.quick-find button').filter(has_text='TOOLS-901').click()
+    page.locator('#ordersFormScreen:not(.hidden)').wait_for()
+    assert page.input_value('#orderNumber') == 'TOOLS-901'
+    assert not errors, errors
+    ctx.close()
+    print('Template, quote comparison, batch status, global search: OK')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='sanqing-order-ui-') as data_dir:
         with socket.socket() as sock:
@@ -236,6 +269,9 @@ def main():
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True, executable_path=os.environ.get('CHROMIUM_PATH', '/usr/bin/chromium') or None, args=['--no-sandbox'])
                     try:
+                        if os.environ.get('ORDER_WORKSPACE_TEST') == '1':
+                            verify_workspace(browser, base)
+                            return
                         if os.environ.get('ORDER_SAVE_STRESS') == '1':
                             verify_rapid_entry(browser, base)
                             return

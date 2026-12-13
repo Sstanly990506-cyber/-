@@ -24,6 +24,14 @@ class CustomerFlowTests(unittest.TestCase):
         self.assertIn('部分舊工單未記錄建立時間',response)
         for secret in ['其他公司秘密','260500','完成項目','送出項目','取消項目','2026-12-31','998']:
             self.assertNotIn(secret,response)
+    def test_conversational_status_lists(self):
+        for question, label in [('請問我們還有哪幾張還在做？','新品乙'),
+                                ('哪幾張做好了？','完成項目'), ('哪些已經送了','送出項目')]:
+            reply = self.query(question)
+            self.assertIn(label, reply)
+            self.assertNotIn('其他公司秘密', reply)
+            self.assertNotIn('998', reply)
+
     def test_alphanumeric_number_natural_language_gives_status_only(self):
         response=self.query('請問26A05P0127工單現在進度如何？預計什麼時候完成？')
         self.assertIn('26A05P0127',response)

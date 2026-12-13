@@ -159,6 +159,19 @@ export function bindOrderPersistence(state, {
       updatedAt: new Date().toISOString(),
     };
 
+    if (!existing && payload.billingCustomer && payload.sheetCount > 0 && payload.sizeLength && payload.sizeWidth) {
+      const similar = state.orders.filter(row => row.billingCustomer === payload.billingCustomer
+        && row.glossType === payload.glossType && Number(row.sheetCount) === Number(payload.sheetCount)
+        && row.sizeUnit === payload.sizeUnit && Number(row.sizeLength) === payload.sizeLength
+        && Number(row.sizeWidth) === payload.sizeWidth);
+      const warnings = [];
+      const duplicate = similar.find(row => row.orderDate === payload.orderDate && row.status === '未完成');
+      if (duplicate) warnings.push('與未完成工單 ' + duplicate.orderNumber + ' 的客戶、交期、上光、尺寸與張數相同。');
+      const prices = similar.map(row=>Number(row.totalPrice)).filter(value=>value>0).sort((a,b)=>a-b);
+      if (prices.length >= 3 && payload.totalPrice > 0 && payload.totalPrice < prices[Math.floor(prices.length/2)] * 0.8)
+        warnings.push('總價比目前載入的同規格工單中位數低逾兩成。');
+      if (warnings.length && !confirm(warnings.join('\n') + '\n仍要新增嗎？')) return;
+    }
     const oldCoating = coatingTypeCode(existing?.glossType) || String(existing?.glossType || '').trim();
     const newCoating = coatingTypeCode(payload.glossType) || String(payload.glossType || '').trim();
     const quote = calculateOrderQuote(state, payload);

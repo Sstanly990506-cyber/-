@@ -21,6 +21,7 @@ function renderCustomerRoleOptions(state) {
 
 function fillCustomerForm(customer) {
   if (!customer) return;
+  if ($('customerAliases')) $('customerAliases').value = customer.aliases || '';
   $('customerName').value = customer.name || '';
   $('customerTaxId').value = customer.taxId || '';
   $('customerPhone').value = customer.phone || '';
@@ -110,7 +111,7 @@ export function renderCustomers(state) {
   [...pending.map(job => job.row), ...state.customers.filter(c => !byId.has(c.id))]
     .filter((c) => {
       if (!keyword) return true;
-      return [c.name, c.taxId || '', c.phone || '', c.address || ''].join(' ').toLowerCase().includes(keyword);
+      return [c.name, c.aliases, c.taxId || '', c.phone || '', c.address || ''].join(' ').toLowerCase().includes(keyword);
     })
     .forEach((c) => {
       const tr = document.createElement('tr');
@@ -144,7 +145,17 @@ export function renderCustomers(state) {
         delete edit.dataset.editCustomer;
         edit.onclick = () => state.outbox.open();
         actions.append(edit);
-      } else actions.append(edit, toggle);
+      } else {
+        actions.append(edit, toggle);
+        if (state.canOpenOrders?.()) {
+          const history = document.createElement('button');
+          history.type = 'button';
+          history.className = 'btn';
+          history.textContent = '往來紀錄';
+          history.onclick = () => window.dispatchEvent(new CustomEvent('app:customer-activity', {detail:c}));
+          actions.append(history);
+        }
+      }
       tr.append(actions);
       body.append(tr);
     });
@@ -158,8 +169,8 @@ export function bindCustomerEvents(state, saveCustomer, renderAll) {
   let openedFields;
   let newId;
   let saving = false;
-  const inputs = { name: 'customerName', role: 'customerRole', taxId: 'customerTaxId', phone: 'customerPhone', fax: 'customerFax', address: 'customerAddress' };
-  const labels = { name: '客戶名稱', role: '角色', taxId: '統一編號', phone: '電話', fax: '傳真', address: '地址' };
+  const inputs = { ...($('customerAliases') ? {aliases:'customerAliases'} : {}), name: 'customerName', role: 'customerRole', taxId: 'customerTaxId', phone: 'customerPhone', fax: 'customerFax', address: 'customerAddress' };
+  const labels = { aliases:'客戶別名', name: '客戶名稱', role: '角色', taxId: '統一編號', phone: '電話', fax: '傳真', address: '地址' };
   function fields() {
     const result = Object.fromEntries(Object.entries(inputs).map(([key, id]) => [key, $(id).value.trim()]));
     result.taxId = normalizeTaxId(result.taxId);

@@ -866,7 +866,9 @@ function updateOrderSnapshot(row) {
   else state.orders.unshift(merged);
 }
 
+let orderChannel;
 function recordOrderConfirmation(row, queued = false) {
+  try { orderChannel?.postMessage('changed'); } catch { /* periodic pull remains active */ }
   updateOrderSnapshot(row);
   if (!queued) refresh(new Set(['orders']));
   setIdleSyncUi('工單已確認');
@@ -1244,6 +1246,18 @@ async function pullServerChanges() {
 export function startStoreSync() {
   bindServerSearch();
   if (syncTimer) return;
+  // Other tabs receive no record data and fetch under their own permissions.
+  if (typeof window !== 'undefined' && window.BroadcastChannel) {
+    try {
+      orderChannel = new window.BroadcastChannel('sanqing-orders-v1');
+      let timer;
+      orderChannel.onmessage = event => {
+        if (event.data !== 'changed' || document.hidden || !state.authToken) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => { if (!document.hidden) void pullServerState(); }, 160);
+      };
+    } catch { /* private browsing can disable channels */ }
+  }
   // Foreground tabs check sooner; one in-flight pull per session prevents a
   // slow connection from accumulating overlapping requests. Hidden tabs rest.
   let skippedIdleTick = false;

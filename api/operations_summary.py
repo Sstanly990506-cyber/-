@@ -15,11 +15,14 @@ def summarize_operations(today, warning_days, local_rows):
     if storage.DATABASE_URL:
         return _postgres_summary(today, cutoff)
     pending, delayed, incomplete = [], [], []
-    completed = 0
+    completed = created = waiting = sheets = 0
     rows = local_rows()
     for row in rows:
+        created += business_day(row.get('createdAt')) == today
+        waiting += row.get('status') == '已完成'
         if row.get('status') in ('已完成', '已送出') and business_day(row.get('completedAt')) == today:
             completed += 1
+            sheets += money_decimal(row.get('sheetCount'))
         if row.get('status') in FINISHED:
             continue
         pending.append(row)
@@ -35,6 +38,7 @@ def summarize_operations(today, warning_days, local_rows):
     return {
         'ok': True, 'total': len(rows),
         'pending': len(pending), 'delayedCount': len(delayed), 'incompleteCount': len(incomplete),
+        'createdToday': created, 'waitingDispatch': waiting, 'completedSheets': float(sheets),
         'completedToday': completed, 'waitingRevenue': float(sum(money_decimal(row.get('totalPrice')) for row in pending)),
         'delayed': project(delayed), 'incomplete': project(incomplete),
     }
@@ -50,12 +54,16 @@ def _postgres_summary(today, cutoff):
                        app_business_day(data_json->>'orderDate') <= %s AS overdue,
                        (COALESCE(data_json->>'address', '')='' OR {price} <= 0) AS missing,
                        app_business_day(data_json->>'completedAt')=%s AND data_json->>'status' IN ('已完成','已送出') AS done_today,
-                       {price} AS price
+                       app_business_day(data_json->>'createdAt')=%s AS created_today,
+                       {records._numeric_field('sheetCount')} AS sheets, {price} AS price
                   FROM app_records WHERE entity='orders' AND NOT deleted
             ), totals AS (
                 SELECT count(*) AS total, count(*) FILTER (WHERE pending) AS pending,
                        count(*) FILTER (WHERE pending AND overdue) AS delayed,
                        count(*) FILTER (WHERE pending AND missing) AS incomplete,
+                       count(*) FILTER (WHERE created_today) AS created,
+                       count(*) FILTER (WHERE data_json->>'status'='已完成') AS waiting,
+                       coalesce(sum(sheets) FILTER (WHERE done_today), 0) AS sheets,
                        count(*) FILTER (WHERE done_today) AS completed,
                        coalesce(sum(price) FILTER (WHERE pending), 0) AS revenue
                   FROM entries
@@ -68,10 +76,11 @@ def _postgres_summary(today, cutoff):
                          || (SELECT jsonb_object_agg(key, data_json->key) FROM unnest(%s::text[]) AS fields(key))
                          FROM entries WHERE pending AND missing ORDER BY updated_at DESC, record_id LIMIT 8) AS incomplete_list
               FROM totals
-        ''', (list(FINISHED), cutoff, today, list(SUMMARY_FIELDS[1:]), list(SUMMARY_FIELDS[1:])))
+        ''', (list(FINISHED), cutoff, today, today, list(SUMMARY_FIELDS[1:]), list(SUMMARY_FIELDS[1:])))
         summary = cur.fetchone()
     return {
         'ok': True, 'total': summary['total'], 'pending': summary['pending'], 'delayedCount': summary['delayed'],
+        'createdToday': summary['created'], 'waitingDispatch': summary['waiting'], 'completedSheets': float(summary['sheets']),
         'incompleteCount': summary['incomplete'], 'completedToday': summary['completed'],
         'waitingRevenue': float(summary['revenue']), 'delayed': summary['delayed_list'], 'incomplete': summary['incomplete_list'],
     }

@@ -162,7 +162,7 @@ function bindCompanyAutocomplete(state, input, fieldId) {
       if (signal.aborted || token !== state.authToken || document.activeElement !== input) return;
       if (!append) {
         const local = state.customers.filter(row => row.active !== false &&
-          customerMatchesField(row, fieldId) && normalizeCompanyName(row.name).includes(query));
+          customerMatchesField(row, fieldId) && [row.name, row.aliases || ''].some(value => normalizeCompanyName(value).includes(query)));
         renderCompanySuggestions(local, input, list);
       }
       const warning = list.querySelector('small') || document.createElement('small');

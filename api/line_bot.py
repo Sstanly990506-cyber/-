@@ -298,7 +298,7 @@ def _handle_event(event):
         mentioned = addressed_text is not None
         if mentioned:
             text = addressed_text
-        if quoted_id and 1 <= len(quoted_id) <= 128 and _choice_number(text) is not None:
+        if quoted_id and 1 <= len(quoted_id) <= 128 and (_choice_number(text) is not None or (mentioned and _relative_choice(text))):
             try:
                 selection = line_order_choices.lookup(destination_id, destination_type, quoted_id)
             except Exception:
@@ -329,7 +329,13 @@ def _handle_event(event):
                 return
         elif selection.get('customerId') or customer.casefold() != selection.get('customer'):
             return
-        response = _reply_order_choice(selection, _choice_number(text), customer, customer_id)
+        number = _choice_number(text)
+        if number is None and not selection.get('position'):
+            response = '請先引用清單選擇第幾張，再引用查詢結果詢問上一張或下一張。'
+        else:
+            if number is None:
+                number = selection['position'] + _relative_choice(text)
+            response = _reply_order_choice(selection, number, customer, customer_id)
     elif orders and mode == INTERNAL_ACCESS_MODE and destination.get('active') is not False:
         response = _format_order_results(orders)
     else:
@@ -355,7 +361,8 @@ def _publish_event_reply(reply_token, response, destination_id, destination_type
     message_id = str(messages[0].get('id') or '') if messages and isinstance(messages[0], dict) else ''
     if message_id:
         try:
-            line_order_choices.remember(destination_id, destination_type, message_id, customer.casefold(), list(order_ids), customer_id=customer_id)
+            line_order_choices.remember(destination_id, destination_type, message_id, customer.casefold(), list(order_ids), customer_id=customer_id,
+                                        position=getattr(response, 'position', None))
         except Exception:
             logger.exception('Could not save LINE order choices')
 
@@ -651,6 +658,14 @@ _CUSTOMER_ORDER_STATUSES = {
 }
 
 
+def _relative_choice(text):
+    key = ''.join(text.split()).strip('。!？?，,')
+    match = re.fullmatch(r'(?:那麼|那|請問)?(上|下)一[張筆](?:工單)?(?:呢|好了嗎|進度如何)?', key)
+    if not match:
+        return 0
+    return -1 if match[1] == '上' else 1
+
+
 def _reply_order_choice(selection, number, customer, customer_id=''):
     ids = selection.get('orderIds') or []
     if not 1 <= number <= len(ids):
@@ -661,7 +676,9 @@ def _reply_order_choice(selection, number, customer, customer_id=''):
         return '工單資料讀取未完成，請稍後再試。'
     if not row or not line_customer_matches(row, customer, customer_id):
         return '這張工單已不在目前可查詢的清單中，請 @三青 重新查詢。'
-    return _format_customer_order_status(row, include_item=True)
+    result = CustomerOrderReply(_format_customer_order_status(row, include_item=True), order_ids=ids)
+    result.position = number
+    return result
 
 
 def _read_customer_orders(customer, order_keyword='', *, customer_id='', **filters):

@@ -163,6 +163,8 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
         records.upsert_record('orders', 'corn-old', {
             **records.get_record('orders', 'corn-old'), 'billingCustomer': '測試公司',
         })
+        self.send('@三青 那上一張呢？', 'relative', quote='3')
+        self.assertIn('CORN-101', self.posts[-1]['messages'][0]['text'])
         self.send('第二張', 'order-moved', quote='2')
         self.assertNotIn('CORN-100', self.posts[-1]['messages'][0]['text'])
         self.assertIn('重新查詢', self.posts[-1]['messages'][0]['text'])
@@ -171,7 +173,7 @@ class CustomerWebhookIntegrationTests(unittest.TestCase):
             'destinationId': 'G1', 'type': 'group', 'accessMode': 'customer', 'customerName': '測試公司',
         })
         self.send('第二張', 'group-rebound', quote='2')
-        self.assertEqual(len(self.posts), 5)
+        self.assertEqual(len(self.posts), 6)
         self.assertEqual(records.all_records('events'), [])
 
     def test_customer_product_miss_loads_chat_and_order_rows_once(self):

@@ -39,6 +39,29 @@ class PostgresAuditTests(unittest.TestCase):
         row={'id':rid,'orderNumber':number,'status':'已完成','totalPrice':1000,**changes}
         return service.upsert_entity_payload('fixture','orders',rid,row)
 
+    def test_activity_only_matches_linked_customer(self):
+        records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
+        for rid, key in [('A','one'),('B','two'),('C','')]:
+            records.upsert_record('orders',rid,{'id':rid,'billingCustomer':'虛構公司','billingCustomerId':key})
+        result = service.customer_activity('fixture','one')
+        self.assertEqual([r['id'] for r in result['items']], ['A'])
+        with self.assertRaises(service.ApiError):
+            service.customer_activity('fixture','')
+
+    def test_recover_completed_order_once(self):
+        self.save('rec', number='ZZ-101', billingCustomer='虛構紙業', _expectedVersion=0)
+        self.assertEqual(records.list_records('orders', query='ZZ-101 紙業')['total'], 1)
+        version = records.get_record('orders', 'rec')['_updatedAt']
+        service.delete_entity_payload('fixture', 'orders', 'rec', version, True)
+        item, = service.recycle_page('fixture')['items']
+        with self.assertRaises(service.ApiError):
+            service.restore_deleted_order('fixture', dict(item, deletedAt=0))
+        service.restore_deleted_order('fixture', item)
+        self.assertEqual(len(records.all_records('receivables')), 1)
+        self.assertNotIn('_recycledAt', records.get_record('orders', 'rec'))
+        with self.assertRaises(service.ApiError):
+            service.restore_deleted_order('fixture', item)
+
     def test_legacy_state_writers_cannot_overwrite_each_other(self):
         current = storage.read_state()
         version = current['serverUpdatedAt']
@@ -509,10 +532,11 @@ class PostgresAuditTests(unittest.TestCase):
         self.save('waiting', number='OLD', orderDate='2020-01-01', status='未完成',
                   totalPrice=15.1, note='不應出現在摘要')
         self.save('missing', number='MISSING', status='未完成', totalPrice=0.2)
-        self.save('finished', number='DONE')
+        self.save('finished', number='DONE', sheetCount=120)
         with patch.object(service, '_all_records', side_effect=AssertionError('full order scan')):
             summary = service.operations_summary_payload('fixture')
         self.assertEqual((summary['total'], summary['pending'], summary['completedToday']), (3, 2, 1))
+        self.assertEqual((summary['waitingDispatch'], summary['completedSheets']), (1, 120))
         self.assertEqual(summary['waitingRevenue'], 15.3)
         self.assertEqual([row['id'] for row in summary['delayed']], ['waiting'])
         self.assertNotIn('note', summary['delayed'][0])

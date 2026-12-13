@@ -1,3 +1,4 @@
+import { bindWorkspaceTools } from './workspace-tools.js';
 import { rememberMarker, setRememberMarker, logoutPending, setLogoutPending, rememberedSessionRequest, takeSessionRestore } from './browser-session.js';
 import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
@@ -36,20 +37,28 @@ let storeSyncStarted = false;
 let financeUnlockedUntil = 0;
 let financeGatePending = false;
 let activeViewId = 'loginView';
+const moduleImports = {
+  tripsView: () => import('./trips.js?v=20261203-code-improvements-4'),
+  inventoryView: () => import('./inventory.js?v=20261203-code-improvements-5'),
+  notificationsView: () => import('./notifications.js?v=20261203-code-improvements-4'),
+  financeView: () => import('./finance.js?v=20261203-code-improvements-4'),
+  auditView: () => import('./audit.js?v=20261003-system-audit-1'),
+  opsCenterView: () => import('./ops-center.js?v=20261203-code-improvements-4'),
+};
 const lazyViews = {
   tripsView: async () => {
-    const trips = await import('./trips.js?v=20261203-code-improvements-4');
+    const trips = await moduleImports.tripsView();
     trips.bindTripEvents(state, saveState, renderAll);
     viewEntries.set('tripsView', trips.loadTripOrders);
     return trips.renderTrips;
   },
   inventoryView: async () => {
-    const inventory = await import('./inventory.js?v=20261203-code-improvements-5');
+    const inventory = await moduleImports.inventoryView();
     inventory.bindInventoryEvents(state, saveRecordConfirmed, loadEntityPage);
     return inventory.renderInventory;
   },
   notificationsView: async () => {
-    const notifications = await import('./notifications.js?v=20261203-code-improvements-4');
+    const notifications = await moduleImports.notificationsView();
     notifications.bindNotificationEvents(state);
     viewEntries.set('notificationsView', notifications.refreshLineStatus);
     return notifications.renderNotifications;
@@ -57,18 +66,18 @@ const lazyViews = {
   financeView: async () => {
     const controls = [...$('financeView').querySelectorAll('button[data-finance-screen]')];
     for (const button of controls) button.disabled = true;
-    const finance = await import('./finance.js?v=20261203-code-improvements-4');
+    const finance = await moduleImports.financeView();
     finance.bindFinanceEvents(state);
     for (const button of controls) button.disabled = false;
     return finance.renderFinance;
   },
   auditView: async () => {
-    const audit = await import('./audit.js?v=20261003-system-audit-1');
+    const audit = await moduleImports.auditView();
     audit.bindAuditEvents(state);
     return audit.renderAudits;
   },
   opsCenterView: async () => {
-    const ops = await import('./ops-center.js?v=20261203-code-improvements-4');
+    const ops = await moduleImports.opsCenterView();
     ops.bindOpsCenterEvents();
     return ops.renderOpsCenter;
   },
@@ -610,6 +619,27 @@ async function openFinanceGate() {
 }
 
 function bindCoreEvents() {
+  // Warm code only after an intentional hover or keyboard focus. Never fetch records here.
+  const warmed = new Set();
+  let warmTimer;
+  const selector = '#dashboardView [data-target], #dashboardView [data-dashboard-target]';
+  const warm = event => {
+    const link = event.target.closest?.(selector);
+    if (!link || link.contains(event.relatedTarget) || navigator.connection?.saveData) return;
+    const view = link.dataset.target || link.dataset.dashboardTarget;
+    if (!Object.hasOwn(moduleImports, view) || warmed.has(view)) return;
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      if (!state.authToken || activeViewId !== 'dashboardView' || !hasViewPermission(view)
+        || !link.matches(':hover,:focus-within') || lazyLoads.has(view) || lazyRenders.has(view)) return;
+      warmed.add(view);
+      moduleImports[view]().catch(() => warmed.delete(view));
+    }, 140);
+  };
+  document.addEventListener('pointerover', warm);
+  document.addEventListener('focusin', warm);
+  state.canOpenOrders = () => hasViewPermission('ordersView');
+  bindWorkspaceTools(state, hasViewPermission, openDashboardTarget);
   $('loginForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (loginInFlight) return;

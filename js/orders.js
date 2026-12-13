@@ -301,7 +301,7 @@ function getOrderSearchKeyword() {
 
 function matchesOrderSearch(order, keyword) {
   if (!keyword) return true;
-  return [
+  const values = [
     order.orderNumber,
     order.itemName,
     order.orderDate,
@@ -311,7 +311,8 @@ function matchesOrderSearch(order, keyword) {
     order.address,
     order.status,
     order.updatedAt,
-  ].some((value) => String(value || '').toLowerCase().includes(keyword));
+  ];
+  return keyword.split(/\s+/).every(term => values.some(value => String(value || '').toLowerCase().includes(term)));
 }
 
 function renderGlossOptions(state) {
@@ -347,6 +348,8 @@ export function renderOrders(state, renderCustomerOptions) {
   $('aiCorrectionCenter')?.classList.toggle('hidden', !aiEnabled);
   if (aiEnabled) renderAiCorrectionCenter();
   const body = $('ordersTbody');
+  const today = getTodayText();
+  const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0,10);
   const prior = new Map(Array.from(body.children, tr => [tr.dataset.edit, tr]));
   const move = pendingOrderMove; body.closest('table')?.classList.toggle('is-reordering', !!move); pendingOrderMove = null;
 
@@ -384,7 +387,9 @@ export function renderOrders(state, renderCustomerOptions) {
     const completed = status === '已完成';
     const showSentAction = settings.quickActions?.['已送出'] !== false;
     const showDoneAction = settings.quickActions?.['已完成'] !== false;
-    const signature = JSON.stringify([order.orderNumber, order.itemName, order.billingCustomer, order.downstream,
+    const due = status === '未完成' && order.orderDate && order.orderDate <= tomorrow
+      ? order.orderDate < today ? '逾期' : order.orderDate === today ? '今天交貨' : '明天交貨' : '';
+    const signature = JSON.stringify([due,order.orderNumber, order.itemName, order.billingCustomer, order.downstream,
       order.upstream, order.orderDate, status, showSentAction, showDoneAction, highlightedOrderId === order.id]);
     const old = prior.get(order.id);
     if (!move && old && rowSignatures.get(old) === signature && !pendingById.has(order.id)) {
@@ -410,12 +415,19 @@ export function renderOrders(state, renderCustomerOptions) {
     tr.innerHTML = `
       <td data-label="序號" class="order-sequence">${index + 1}</td>
       <td data-label="工單單號" class="order-number-copy"><strong>${escapeHtml(order.orderNumber || '-')}</strong>${order.itemName ? `<div>${escapeHtml(order.itemName)}</div>` : ''}<div class="sub">${escapeHtml(order.billingCustomer || order.downstream || order.upstream || '-')}</div></td>
-      <td data-label="交貨日期" class="order-preview-date"><strong>${escapeHtml(order.orderDate || '-')}</strong></td>
+      <td data-label="交貨日期" class="order-preview-date"><strong>${escapeHtml(order.orderDate || '-')}</strong>${due ? `<div class="due-label" data-due="${due}">${due}</div>` : ''}</td>
       <td data-label="狀態" class="order-preview-status"><span class="order-status-badge" data-status="${escapeHtml(status)}">${escapeHtml(status)}</span></td>
       <td data-label="操作" class="order-row-actions">
         <div class="order-action-group">${quickActions}<button class="btn small ghost order-drag-handle" type="button" data-drag-order="${escapeHtml(order.id)}" aria-label="按住拖移工單">移動</button><button class="btn small ghost" type="button" data-order-menu="${escapeHtml(order.id)}" aria-label="工單選項">更多</button></div>
       </td>`;
     const job = pendingById.get(order.id);
+    if (!job) {
+      const select = document.createElement('input');
+      select.type = 'checkbox';
+      select.className = 'batch-select';
+      select.setAttribute('aria-label', '選取工單 ' + (order.orderNumber || order.id));
+      tr.querySelector('.order-number-copy').prepend(select);
+    }
     if (job) {
       delete tr.dataset.edit;
       tr.dataset.pendingOrder = order.id;
@@ -773,6 +785,88 @@ export function bindOrderEvents(state, saveState, renderAll) {
 
   $('clearOrderBtn')?.addEventListener('click', () => { clearOrderForm(); updateTaiInchPreview(); updateOrderSmartHint(state); });
   bindOrderEnterNavigation();
+  const batch = $('batchMode'), run = $('batchRun'), action = $('batchAction'), report = $('batchResult');
+  function setBatch(enabled) {
+    $('ordersTbody')?.classList.toggle('selecting', enabled);
+    for (const el of document.querySelectorAll('.batch-select')) el.checked = false;
+    batch.textContent = enabled ? '取消選取' : '批次選取';
+    action.hidden = run.hidden = !enabled;
+    report.textContent = '';
+  }
+  batch.onclick = () => setBatch(run.hidden);
+  window.addEventListener('app:auth-changed', () => setBatch(false));
+  run.onclick = async () => {
+    if (run.disabled) return;
+    const rows = [...document.querySelectorAll('#ordersTbody.selecting .batch-select:checked')]
+      .map(el => state.orders.find(r => r.id === el.closest('tr').dataset.edit)).filter(Boolean);
+    if (!rows.length) return alert('請先勾選工單。');
+    const status = action.value;
+    const settings = getOrderModuleSettings(state);
+    if (status === '列印') {
+      if (settings.showExport === false) return alert('目前停用列印。');
+      return openOrderExportWindowFromModule(rows);
+    }
+    if (settings.quickActions?.[status] === false || !getEnabledOrderStatuses(state).includes(status)) return alert('目前停用這項操作。');
+    if (rows.some(row=> row.status === '已送出' || row.status === status || state.outbox?.has('orders',row.id)))
+      return alert('選取的工單包含已送出、狀態相同或等待儲存的工單，請重新選取。');
+    if (!confirm('將以下 ' + rows.length + ' 張工單改為「' + status + '」？\n' + rows.map(r=>r.orderNumber).join('、'))) return;
+    const token = state.authToken;
+    let done = 0;
+    run.disabled = batch.disabled = action.disabled = true;
+    try {
+      for (const order of rows) {
+        if (token !== state.authToken) return;
+        await saveOrderConfirmed({...order,status,updatedAt:new Date().toISOString()},order._updatedAt);
+        if (token !== state.authToken) return;
+        report.textContent = '已確認 ' + (++done) + ' / ' + rows.length;
+      }
+    } catch (error) {
+      if (token === state.authToken) report.textContent = '已確認 ' + done + ' 筆，已停止，請核對 ' + rows[done].orderNumber + '。' + error.message;
+    } finally { run.disabled = batch.disabled = action.disabled = false; }
+  };
+  $('orderHelpers').onclick = () => { $('entryHelpers').hidden = !$('entryHelpers').hidden; };
+  const templates = new Map();
+  const templateList = $('templateList'), helpers = $('entryHelpers'), helperResult = $('helperResult');
+  const templateFields = ['billingCustomerInput','upstreamInput','downstreamInput','orderAddress','sizeLength','sizeWidth','sizeUnit','glossType'];
+  $('saveTemplate').onclick = () => {
+    const name = prompt('範本名稱')?.trim();
+    if (!name) return;
+    if (templates.has(name) && !confirm('更新同名範本？')) return;
+    if (!templates.has(name)) $('templateList').add(new Option(name, name));
+    templates.set(name, templateFields.map(id => [id,$(id).value]));
+    $('templateList').value = name;
+  };
+  $('useTemplate').onclick = () => {
+    const values = templates.get($('templateList').value);
+    if (!values || $('orderId').value || !confirm('取代目前客戶、地址、尺寸和上光種類？')) return;
+    for (const [id,value] of values) $(id).value = value;
+    $('machineType').value = '';
+    updateTaiInchPreview(); updateOrderSmartHint(state); notifyOrderDraftChange();
+  };
+  $('compareQuotes').onclick = () => {
+    const order = buildOrderFromForm(state);
+    const prices = state.glossOptions.map(glossType => {
+      const quote = calculateOrderQuote(state, {...order,glossType});
+      return quote?.finalPrice ? glossType + ' NT$ ' + quote.finalPrice : '';
+    }).filter(Boolean);
+    $('helperResult').textContent = prices.join(' ｜ ') || '請先填寫尺寸和計算張數，並確認報價規則。';
+  };
+  $('suggestOrder').onclick = () => {
+    const buyer = $('billingCustomerInput').value.trim();
+    const counts = new Map();
+    for (const row of state.orders) {
+      if (!buyer || row.billingCustomer !== buyer || !row.glossType) continue;
+      const key = row.glossType + ' · ' + (row.downstream || '') + ' · ' + (row.address || '');
+      counts.set(key,(counts.get(key)||0)+1);
+    }
+    const first = [...counts].sort((a,b)=>b[1]-a[1])[0];
+    $('helperResult').textContent = first ? '目前載入的工單中最常用（' + first[1] + ' 筆）' + first[0] : '目前載入的工單沒有此客戶紀錄。';
+  };
+  $('orderForm').addEventListener('input', () => { $('helperResult').textContent = ''; });
+  window.addEventListener('app:auth-changed', () => {
+    templates.clear(); templateList.replaceChildren(); helpers.hidden = true;
+    helperResult.textContent = '';
+  });
   const tools = document.querySelectorAll('.entry-head [aria-controls]');
   function toggleTool(button, expanded) {
     button.setAttribute('aria-expanded', String(expanded));

@@ -18,7 +18,8 @@ function renderOrderTable(order) {
 }
 
 export function openOrderExportWindow(order, win = window.open('', '_blank', 'width=900,height=760')) {
-  if (!order.orderNumber) {
+  const rows = Array.isArray(order) ? order : [order];
+  if (!rows.length || rows.some(row => !row.orderNumber)) {
     win?.close();
     alert('請先輸入工單編號，再列印工單。');
     return;
@@ -36,10 +37,10 @@ export function openOrderExportWindow(order, win = window.open('', '_blank', 'wi
   .footer{display:flex;justify-content:space-between;margin-top:12px}
   </style></head>
   <body>
-    <div class="copy">
+    ${rows.map(row => `<div class="copy">
       <h2>${escapeHtml(COMPANY_INFO.name)} 工單</h2><p>${escapeHtml(COMPANY_INFO.address)}</p>
-      ${renderOrderTable(order)}
-    </div>
+      ${renderOrderTable(row)}
+    </div>`).join('<div style="break-after:page"></div>')}
     <script>window.print();</script>
   </body></html>`;
 

@@ -283,3 +283,15 @@
   #ordersFormScreen { padding:8px 12px; }
   #orderForm { gap:3px; }
 }
+.quick-find { width:min(640px,95vw); max-height:75vh; border:1px solid var(--border); border-radius:18px; color:var(--text); background:var(--card); }
+.quick-find::backdrop { background:#170e2366; }
+.quick-find form { display:flex; gap:10px; }
+.quick-find input { min-width:0; flex:1; }
+.quick-find [role=status] { display:grid; gap:6px; margin-top:12px; }
+.quick-find [role=status] button { text-align:left; overflow-wrap:anywhere; }
+#ordersTbody .batch-select { display:none; }
+#ordersTbody.selecting .batch-select { display:inline-block; width:22px; height:22px; min-height:0; margin-right:8px; vertical-align:middle; }
+.due-label { font-size:13px; font-weight:bold; color:var(--text); }
+.due-label[data-due="逾期"] { background:#ffdedb;color:#882019; }
+.due-label[data-due="今天交貨"] { background:#ffebbf;color:#693e08; }
+.due-label[data-due="明天交貨"] { background:#e7e2fc;color:#44357a; }

@@ -288,8 +288,10 @@ def _correction_examples(corrections):
     for row in ranked:
         if len(row) > 1600:
             continue
-        if len(selected) == 8 or sum(map(len, selected)) + len(row) > 4200:
+        if len(selected) == 8:
             break
+        if sum(map(len, selected)) + len(row) > 4200:
+            continue
         selected.append(row)
     return '[' + ','.join(selected) + ']'
 
@@ -314,7 +316,16 @@ def relevant_order_corrections(corrections, customer=''):
             transferable = {field: changes[field] for field in fields if field in changes}
             if transferable:
                 general.append({'changes': transferable, 'documentLayout': layout})
-    return scoped[:24] + general[:24]
+    # Repeated corrections on one form must not crowd out other layouts.
+    def sample(rows):
+        selected, deferred = [], []
+        seen = set()
+        for row in rows:
+            key = (row['documentLayout'], tuple(sorted(row['changes'])))
+            (deferred if key in seen else selected).append(row)
+            seen.add(key)
+        return (selected + deferred)[:24]
+    return sample(scoped) + sample(general)
 
 
 def _recognized_order_from_response(result, model):

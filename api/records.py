@@ -458,7 +458,7 @@ def _inventory_cursor(after, sort):
 
 
 def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False, order_status='',
-                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role='', exact_name=False):
+                 task_status='', inventory_sort='', after=None, task_id='', inventory_snapshot=False, customer_role='', exact_name=False, billing_id=''):
     ensure_record_storage()
     if entity not in ENTITY_FIELDS or (inventory_snapshot and entity != 'inventory'):
         raise ValueError('unsupported entity')
@@ -493,7 +493,7 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
         'orders': ('orderNumber', 'itemName', 'orderDate', 'billingCustomer', 'upstream',
                    'downstream', 'address', 'status', 'updatedAt'),
         'inventory': ('material', 'name', 'category', 'note'),
-        'customers': ('name', 'role', 'taxId', 'phone', 'fax', 'address', 'contact'),
+        'customers': ('name', 'aliases', 'role', 'taxId', 'phone', 'fax', 'address', 'contact'),
         'audits': ('action', 'entity', 'recordId', 'orderNumber', 'field', 'before', 'after', 'user', 'changedAt', 'detail'),
         'events': ('kind', 'type', 'title', 'message', 'orderNumber', 'customerName', 'user', 'taskStatus', 'level', 'status', 'at'),
         'receivables': ('customer', 'orderNumber', 'date', 'dueDate', 'note'),
@@ -505,6 +505,9 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
     }[entity]
     if for_dispatch:
         search_fields = ('orderNumber', 'upstream', 'downstream', 'address', 'status')
+    terms = query.split() if entity == 'orders' else [query]
+    if len(terms) > 10:
+        raise ValueError('搜尋最多使用十個關鍵字。')
     status_field = "COALESCE(NULLIF(btrim(data_json->>'status'), ''), '未完成')"
     if entity != 'orders':
         order_status = ''
@@ -515,6 +518,9 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             with conn.cursor() as cur:
                 params = [entity]
                 where = 'entity = %s AND deleted = FALSE'
+                if billing_id:
+                    where += " AND data_json->>'billingCustomerId'=%s"
+                    params.append(billing_id)
                 if for_dispatch:
                     where += " AND COALESCE(NULLIF(btrim(data_json->>'status'), ''), '未完成') IN ('未完成', '已完成')"
                 if order_status:
@@ -537,11 +543,12 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                         AND regexp_replace(COALESCE(data_json->>'name',''), '[[:space:]]+', '', 'g') <> ''"""
                     params.append(customer_role)
                     if query:
-                        where += " AND strpos(lower(regexp_replace(data_json->>'name', '[[:space:]]+', '', 'g')), %s) > 0"
-                        params.append(query)
+                        where += " AND (strpos(lower(regexp_replace(data_json->>'name', '[[:space:]]+', '', 'g')), %s) > 0 OR strpos(lower(regexp_replace(data_json->>'aliases', '[[:space:]]+', '', 'g')), %s) > 0)"
+                        params.extend([query, query])
                 elif query:
-                    where += ' AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS fields(field) WHERE strpos(lower(data_json->>field), %s) > 0)'
-                    params.extend((list(search_fields), query))
+                    for term in terms:
+                        where += ' AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS fields(field) WHERE strpos(lower(data_json->>field), %s) > 0)'
+                        params.extend((list(search_fields), term))
                 ordering = rank_sql or 'updated_at DESC'
                 if inventory_snapshot:
                     cur.execute(f'''SELECT record_id, data_json, updated_at FROM app_records WHERE {where}
@@ -579,6 +586,8 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
             source = _load_local().get(entity, {})
         def matches(row):
             data = row.get('data') or {}
+            if billing_id and data.get('billingCustomerId') != billing_id:
+                return False
             if inventory_sort == 'low-stock' and _finite_number(data.get('stock')) > _finite_number(data.get('safetyStock')):
                 return False
             if entity == 'events' and task_status and (data.get('kind') != 'line_task' or data.get('taskStatus') != task_status):
@@ -591,11 +600,12 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 return ''.join(str(data.get('name') or '').lower().split()) == query
             if customer_role:
                 name = ''.join(str(data.get('name') or '').lower().split())
-                return (data.get('active') is not False and bool(name) and query in name
+                return (data.get('active') is not False and bool(name)
+                        and (query in name or query in ''.join(str(data.get('aliases') or '').lower().split()))
                         and (data.get('role') or '') in (customer_role, '兩者', '客人', ''))
             if not query:
                 return True
-            return any(query in str(data.get(key) or '').lower() for key in search_fields)
+            return all(any(term in str(data.get(key) or '').lower() for key in search_fields) for term in terms)
         rows = [(rid, value) for rid, value in source.items() if not value.get('deleted') and matches(value)]
         if for_dispatch:
             rows = [(rid, value) for rid, value in rows
@@ -1112,9 +1122,34 @@ def local_record_tick(records):
                           for rows in records.values() for row in rows.values())])
 
 
+def deleted_orders(record_id=None, before=None):
+    """Return only recoverable, recent order tombstones in stable pages."""
+    ensure_record_storage()
+    cutoff = _now() - 30 * 86400000
+    if storage.DATABASE_URL:
+        sql = """SELECT record_id, data_json, updated_at FROM app_records
+                 WHERE entity='orders' AND deleted AND data_json->>'_recycledAt'=updated_at::text AND updated_at >= %s"""
+        params = [cutoff]
+        if record_id:
+            sql += ' AND record_id=%s'
+            params.append(record_id)
+        if before:
+            sql += ' AND (updated_at,record_id)<(%s,%s)'
+            params.extend(before)
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute(sql + ' ORDER BY updated_at DESC, record_id DESC LIMIT 51', params)
+            return [dict(row['data_json'], id=row['record_id'], deletedAt=row['updated_at']) for row in cur.fetchall()]
+    with RECORDS_LOCK:
+        rows = [dict(row['data'], id=rid, deletedAt=row['updatedAt'])
+                for rid, row in _load_local().get('orders', {}).items()
+                if row.get('deleted') and row['data'].get('_recycledAt') == row['updatedAt'] and row['updatedAt'] >= cutoff and (not record_id or rid == record_id)
+                and (not before or (row['updatedAt'],rid) < before)]
+    return sorted(rows, key=lambda row:(row['deletedAt'],row['id']), reverse=True)[:51]
+
+
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
                        unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
-                       deleting_order_link=None):
+                       deleting_order_link=None, restore_order=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1150,6 +1185,11 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
 
     def validate(current):
         nonlocal tick
+        if restore_order:
+            rid, deleted_at = restore_order
+            old = current.get(('orders', rid)) or {}
+            if not old.get('deleted') or old.get('updatedAt') != deleted_at or deleted_at < _now() - 30 * 86400000:
+                raise RecordConflict('已刪除工單已變更或逾期，請重新查詢。')
         # A delayed replay may arrive after a successful insert AND a deletion.
         # Never let a version-zero replay resurrect that ID.
         for entity, rid, data in prepared:
@@ -1190,7 +1230,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
         if unique_orders:
             batch_numbers = {}
             for entity, record_id, data in prepared:
-                if entity == 'orders' and (current.get((entity, record_id)) or {}).get('deleted'):
+                if entity == 'orders' and (current.get((entity, record_id)) or {}).get('deleted') and not (restore_order and restore_order[0] == record_id):
                     raise RecordConflict('這張工單已刪除，請保留草稿並核對工單。')
                 number = str(data.get('orderNumber') or '').strip()
                 if entity != 'orders' or not number:
@@ -1299,8 +1339,11 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                             VALUES (%s,%s,%s,%s,FALSE) ON CONFLICT(entity,record_id) DO UPDATE
                             SET data_json=EXCLUDED.data_json,updated_at=EXCLUDED.updated_at,deleted=FALSE""", versions)
                     if deletes:
-                        cur.executemany('UPDATE app_records SET deleted=TRUE,updated_at=%s WHERE entity=%s AND record_id=%s',
-                                        ((tick, entity, record_id) for entity, record_id in deletes))
+                        cur.executemany("""UPDATE app_records SET deleted=TRUE,updated_at=%s,
+                            data_json=CASE WHEN entity='orders' AND NOT deleted
+                                THEN jsonb_set(data_json,'{_recycledAt}',to_jsonb(%s::bigint))
+                                ELSE data_json END WHERE entity=%s AND record_id=%s""",
+                                        ((tick, tick, entity, record_id) for entity, record_id in deletes))
     else:
         with RECORDS_LOCK:
             records = _load_local()
@@ -1314,6 +1357,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 records.setdefault(entity,{})[record_id]={'data':data,'updatedAt':tick,'deleted':False}
             for entity, record_id in deletes:
                 row=records.setdefault(entity,{}).setdefault(record_id,{'data':{}})
+                if entity == 'orders' and not row.get('deleted'):
+                    row['data']['_recycledAt'] = tick
                 row.update({'updatedAt':tick,'deleted':True})
             _write_local(records)
     return {'ok': True, 'updatedAt': tick, **({'orderNumber': assigned_number} if assigned_number else {})}

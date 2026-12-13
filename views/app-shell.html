@@ -27,6 +27,7 @@
             <span id="syncDetail" class="sync-detail">已儲存</span>
           </div>
           <div class="dashboard-account-actions">
+            <button id="quickFind" class="btn" type="button">全站搜尋 · Ctrl K</button>
             <button id="settingsBtn" class="btn" type="button" data-open-view="settingsView">設定</button>
             <button id="logoutBtn" class="btn ghost" type="button">登出</button>
           </div>
@@ -82,9 +83,15 @@
                 <h3>工單列表</h3>
                 <p class="sub"><span id="ordersListSummary">共 0 筆工單</span></p>
               </div>
-              <input id="orderSearch" aria-label="搜尋工單" placeholder="搜尋工單編號 / 品名 / 客戶 / 地址 / 狀態" />
+              <input id="orderSearch" aria-label="搜尋工單" placeholder="工號、品名、客戶、日期可用空格組合" />
             </div>
             <div class="filter-row" id="orderStatusFilters"></div>
+            <div class="filter-row">
+              <button type="button" class="btn" id="batchMode">批次選取</button>
+              <select id="batchAction" hidden aria-label="批次操作"><option>列印</option><option>已完成</option><option>已送出</option></select>
+              <button type="button" id="batchRun" hidden class="btn">執行</button>
+              <span id="batchResult" role="status"></span>
+            </div>
             <div tabindex="0" class="table-wrap orders-table-wrap">
               <table class="orders-table">
                 <thead><tr><th>序號</th><th>工單單號</th><th>交貨日期</th><th>狀態</th><th>操作</th></tr></thead>
@@ -96,9 +103,19 @@
           <article id="ordersFormScreen" class="card hidden">
             <div class="entry-head">
               <h3 id="orderFormHeading">新增工單</h3>
+              <button class="btn" type="button" id="orderHelpers">範本與試算</button>
               <button type="button" class="btn entry-tool" aria-controls="aiOrderRecognizer" aria-expanded="false">AI 辨識</button>
               <button type="button" class="btn entry-tool" aria-controls="orderDraftTools" aria-expanded="false">草稿管理</button>
               <button type="button" class="btn" aria-controls="carryOptions" aria-expanded="false">連續開單設定</button>
+            </div>
+            <div id="entryHelpers" hidden class="card">
+              <p>本次登入的範本只保留客戶、送貨、尺寸及上光種類。</p>
+              <div class="filter-row"><button type="button" class="btn" id="saveTemplate">存成範本</button>
+              <select id="templateList" aria-label="選擇範本"></select>
+              <button type="button" class="btn" id="useTemplate">套用範本</button>
+              <button type="button" class="btn" id="compareQuotes">比較加工報價</button>
+              <button type="button" class="btn" id="suggestOrder">查看常用加工</button></div>
+              <p id="helperResult" role="status"></p>
             </div>
             <div id="carryOptions" hidden>
               <strong>下一張沿用</strong>
@@ -315,6 +332,7 @@
             <h3 id="customerFormTitle">新增客戶</h3>
             <form id="customerForm" class="form-grid compact">
               <label>客戶名稱<input id="customerName" required /></label>
+              <label>搜尋別名<input id="customerAliases" maxlength="160" placeholder="多個簡稱用逗號分隔" /></label>
               <label>統一編號<input id="customerTaxId" inputmode="numeric" maxlength="8" placeholder="8 碼統編" /></label>
               <label>電話<input id="customerPhone" type="tel" /></label>
               <label>傳真<input id="customerFax" type="tel" placeholder="例如：2223-4568" /></label>
@@ -987,6 +1005,12 @@
             <button class="btn settings-category-section" data-settings-section="company modules accounts" type="submit" hidden>立即儲存／重試</button>
           </div>
           <div class="card settings-category-section" data-settings-section="maintenance" hidden>
+            <h3>工單回收桶</h3>
+            <button id="deletedOrders" class="btn" type="button">查詢近 30 天刪除的工單</button>
+            <div id="recycleRows" role="status"></div>
+            <h3>本機效能與連線</h3>
+            <button type="button" id="showTiming" class="btn">查看最近操作</button>
+            <pre id="timingReport" style="white-space:pre-wrap" role="status"></pre>
             <h3>恢復預設設定</h3>
             <p class="sub">將所有一般設定恢復為系統預設值。</p>
             <button class="btn" type="button" id="resetSettingsBtn">恢復所有設定</button>
@@ -1021,6 +1045,7 @@
             <h3>帳號權限管理</h3>
 
             <div class="actions"><button class="btn" type="button" id="refreshAccountsBtn">刷新帳號</button></div>
+            <div id="permissionDistribution"></div>
             <div id="accountPermissionsList" class="account-permissions-list"></div>
           </article>
           <article class="card settings-category-section" data-settings-section="maintenance" hidden>

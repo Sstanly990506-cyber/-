@@ -5,9 +5,11 @@ export function bindOrderRowInteractions(orderBody, { orderById, openOrder, copy
   let pendingRowClick = null;
   let pendingRowId = null;
   let armedRow = null;
+  let releasedTap = false;
   const cancelRowClick = () => {
     clearTimeout(pendingRowClick);
     armedRow?.classList.remove('is-tap-armed');
+    releasedTap = false;
     armedRow = null;
     pendingRowClick = null;
     pendingRowId = null;
@@ -17,7 +19,7 @@ export function bindOrderRowInteractions(orderBody, { orderById, openOrder, copy
     const order = orderById(id);
     if (!order) return;
     const label = order.orderNumber || '未命名工單';
-    if (window.confirm(`確認刪除此工單「${label}」？刪除後無法復原。`)) removeOrder(id);
+    if (window.confirm(`確認刪除此工單「${label}」？刪除後 30 天內可由管理員核對復原。`)) removeOrder(id);
   }
   bindOrderDeleteHold(orderBody, orderById, requestDeleteOrder, cancelRowClick);
   let drag = null;
@@ -148,12 +150,21 @@ export function bindOrderRowInteractions(orderBody, { orderById, openOrder, copy
     touchTap = null;
     suppressTouchClickUntil = Date.now() + 700;
     if (!event.defaultPrevented && !event.touches.length && tap.row.isConnected
-      && Date.now() - tap.startedAt < 700) scheduleRowEdit(tap.row, 500);
+      && Date.now() - tap.startedAt < 700) {
+      scheduleRowEdit(tap.row, 500);
+      releasedTap = true;
+    }
   });
   document.addEventListener('touchcancel', () => { touchTap = null; cancelRowClick(); finishRowHold(true); });
   document.addEventListener('scroll', () => {
     touchTap = null;
-    if (!drag) cancelRowClick();
+    // Browser scroll anchoring can move the list after a stationary tap.
+    // A real swipe cancels during touchmove or the next gesture.
+    if (!drag && !releasedTap) cancelRowClick();
+  }, true);
+  document.addEventListener('wheel', cancelRowClick, { passive: true });
+  document.addEventListener('touchstart', event => {
+    if (releasedTap && event.target.closest?.('tr[data-edit]') !== armedRow) cancelRowClick();
   }, true);
   orderBody?.addEventListener('contextmenu', event => { if (drag) event.preventDefault(); });
   orderBody?.addEventListener('pointerdown', event => {

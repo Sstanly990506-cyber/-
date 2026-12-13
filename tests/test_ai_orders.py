@@ -145,6 +145,13 @@ class AiOrderTests(unittest.TestCase):
         content = CapturingResponse.payload['input'][0]['content']
         self.assertEqual(content[1]['detail'], 'high')
 
+    def test_repeated_corrections_leave_room_for_another_layout(self):
+        common = {'changes':{'sizeUnit':{'wrong':'公分','correct':'台吋'}}}
+        distinct = {'documentLayout':'process-table','changes':{'sizeLength':{'wrong':2,'correct':20}}}
+        hints = ai_orders.relevant_order_corrections([common]*30 + [distinct])
+        self.assertEqual(len(hints), 24)
+        self.assertIn('process-table', ai_orders._correction_examples(hints))
+
     def test_correction_examples_only_include_changed_fields(self):
         value = ai_orders._correction_examples([{'changes': {'address': {'wrong': 'A', 'correct': 'B'}, 'sheetCount': {'wrong': 5, 'correct': 5}}}])
         self.assertIn('"address"', value)

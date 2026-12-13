@@ -658,7 +658,10 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     }
   };
 
+  const grants = new Map();
   window.addEventListener?.('app:auth-changed', () => {
+    grants.clear();
+    $("permissionDistribution")?.replaceChildren?.();
     if (!state.authToken) {
       clearAutosaveTimer();
       lastInputValues = new WeakMap();
@@ -692,12 +695,36 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     renderPermissionChecks($('newAccountModules'), defaultViewsForRole(role));
   };
 
+  function updateDistribution(rows, reset = false) {
+    const root = $('permissionDistribution');
+    if (reset) grants.clear();
+    if (!root) return;
+    for (const {id, username, role, allowedViews} of rows) grants.set(id || username, {role, allowedViews});
+    const accounts = [...grants.values()];
+    const summary = document.createElement('details');
+    const label = document.createElement('summary');
+    const admins = accounts.filter(account => account.role === 'admin').length;
+    label.textContent = '檢視權限分布 · 共 ' + accounts.length + ' 個帳號，管理員 ' + admins + ' 位';
+    summary.append(label);
+    for (const module of PERMISSION_MODULES) {
+      const granted = accounts.filter(account => account.role === 'admin' ||
+        (account.allowedViews || defaultViewsForRole(account.role)).includes(module.id)).length;
+      const line = document.createElement('p');
+      line.textContent = module.label + ' · 已授權 ' + granted + ' 位' +
+        (isModuleEnabledInSettings(state.settings, module.id) ? '' : '（模組已停用）');
+      summary.append(line);
+    }
+    root.replaceChildren(summary);
+  }
+
   const loadAccounts = async () => {
     if (state.userRole !== 'admin' || !$('accountPermissionsList')) return;
     const token = state.authToken;
     const data = await adminAction({ action: 'list_accounts' });
     if (!token || state.authToken !== token || state.userRole !== 'admin') return;
-    $('accountPermissionsList').innerHTML = (data.accounts || []).map(accountPermissionHtml).join('') || '<p class="sub">目前沒有帳號資料。</p>';
+    const accounts = data.accounts || [];
+    $('accountPermissionsList').innerHTML = accounts.map(accountPermissionHtml).join('') || '<p class="sub">目前沒有帳號資料。</p>';
+    updateDistribution(accounts, true);
   };
 
   const loadCapacity = async () => {
@@ -780,6 +807,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
         const data = await adminAction({ action: 'update_account_permissions', id: row.dataset.accountPermissionRow, expectedVersion: row.dataset.accountVersion || '', role, allowedViews });
         // Refresh only the saved row; keep unfinished edits to other accounts.
         row.outerHTML = accountPermissionHtml(data.account);
+        updateDistribution([data.account]);
         alert('帳號權限已更新。下次登入會套用新權限。');
       } catch (err) {
         alert(`更新帳號權限失敗：${err.message}`);
@@ -921,6 +949,7 @@ export function bindSettingsEvents(state, saveState, renderAll) {
         if (list) {
           if (!list.querySelector('[data-account-permission-row]')) list.innerHTML = '';
           list.insertAdjacentHTML('beforeend', accountPermissionHtml(data.account));
+          updateDistribution([data.account]);
         }
         form?.reset();
         renderNewAccountPermissions();
