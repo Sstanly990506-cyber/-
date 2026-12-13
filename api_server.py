@@ -68,8 +68,8 @@ if app is not None:
     def remember_browser_session():
         try:
             remember_session.validate_same_origin(request.headers)
-            cookie = remember_session.remember(bearer_token())
-            response = jsonify({'ok': True})
+            result, cookie = remember_session.remember_request(bearer_token(), json_body())
+            response = jsonify(result)
             response.headers.add('Set-Cookie', cookie)
             response.headers['Cache-Control'] = 'no-store'
             return response
@@ -80,7 +80,7 @@ if app is not None:
     def restore_browser_session():
         try:
             token = request.cookies.get(remember_session.COOKIE_NAME, '')
-            response = jsonify(remember_session.restore(token))
+            response = jsonify(remember_session.restore(token, verify_only=request.args.get('verify') == '1'))
             response.headers['Cache-Control'] = 'no-store'
             return response
         except ApiError as err:

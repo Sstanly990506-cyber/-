@@ -21,6 +21,27 @@ class RememberSessionTests(unittest.TestCase):
         self.headers={'Origin':'https://localhost','Content-Type':'application/json','Authorization':'Bearer '+self.token,'Sec-Fetch-Site':'same-origin'}
     def post(self, path, headers=None):
         return self.client.post(path,headers=self.headers if headers is None else headers,json={})
+    def test_opt_in_login_issues_cookie_and_verifies_without_reloading_bootstrap(self):
+        headers = {k:v for k,v in self.headers.items() if k != 'Authorization'}
+        body = {'action':'login', 'username':'operator', 'password':'password', 'remember':True}
+        session = {'ok':True, 'account':{'username':'operator'}, 'token':self.token, 'bootstrap':{}}
+        with patch.object(remember_session, 'user_action_payload', return_value=session) as login:
+            reply = self.client.post('/api/session/remember', headers=headers, json=body)
+            self.assertEqual(reply.json, session)
+            login.assert_called_once_with('', body)
+        checked = self.client.get('/api/session/restore?verify=1')
+        self.assertEqual(checked.json, {'ok':True, 'token':self.token})
+        remember_session.build_bootstrap_payload.assert_not_called()
+        self.assertIn('bootstrap', self.client.get('/api/session/restore').json)
+
+    def test_rejected_opt_in_login_cannot_issue_cookie(self):
+        with patch.object(remember_session, 'user_action_payload',
+                          side_effect=remember_session.ApiError('invalid credentials', 401)):
+            reply = self.client.post('/api/session/remember', headers=self.headers,
+                                     json={'action':'login','remember':True})
+        self.assertEqual(reply.status_code, 401)
+        self.assertNotIn('Set-Cookie', reply.headers)
+
     def test_no_cookie_without_explicit_remember_and_valid_login(self):
         self.assertEqual(self.client.get('/api/session/restore').status_code,401)
         bad={**self.headers,'Authorization':'Bearer invalid'}

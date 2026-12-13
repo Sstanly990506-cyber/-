@@ -1,7 +1,7 @@
 """Opt-in, short-lived browser session cookie helpers."""
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie, CookieError
-from api.service import ApiError, require_account, build_bootstrap_payload
+from api.service import ApiError, require_account, build_bootstrap_payload, user_action_payload
 from api.storage import SESSION_TTL_SECONDS
 
 COOKIE_NAME = '__Secure-sanqing_remember'
@@ -48,9 +48,21 @@ def remember(token):
         raise ApiError('finance-unlocked session cannot be remembered', 403)
     return cookie_header(token)
 
-def restore(token):
+def remember_request(token, body):
+    # Only the ordinary login operation may issue a fresh remembered session.
+    if isinstance(body, dict) and body.get('action') == 'login' and body.get('remember') is True:
+        result = user_action_payload('', body)
+        if result['account'].get('financeUntil'):
+            raise ApiError('finance-unlocked session cannot be remembered', 403)
+        return result, cookie_header(result['token'])
+    return {'ok': True}, remember(token)
+
+
+def restore(token, *, verify_only=False):
     account = require_account(token)
     if account.get('financeUntil'):
         raise ApiError('invalid remembered session', 403)
+    if verify_only:
+        return {'ok': True, 'token': token}
     return {'ok': True, 'account': account, 'token': token,
             'bootstrap': build_bootstrap_payload(account, include_pages=False)}

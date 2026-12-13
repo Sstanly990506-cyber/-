@@ -1,3 +1,4 @@
+import { rememberMarker, setRememberMarker, logoutPending, setLogoutPending, rememberedSessionRequest, takeSessionRestore } from './browser-session.js';
 import { $, daysSinceBusinessDate, getTodayText, COMPANY_INFO, MODULE_DEFINITIONS, isModuleEnabledInSettings } from './shared.js?v=20261203-code-improvements-4';
 import { bindSettingsNavigation } from './settings-navigation.js?v=20261116-settings-1';
 import { initializePresence } from './presence.js?v=20261023-collaboration-1';
@@ -110,32 +111,9 @@ function renderLazyView(view) {
 }
 let loginInFlight = false;
 let loginAttemptId = 0;
-const REMEMBER_MARKER_KEY = 'sanqingRememberEnabled';
-function rememberMarker() {
-  try { return localStorage.getItem(REMEMBER_MARKER_KEY) === '1'; } catch { return null; }
-}
-function setRememberMarker(value) {
-  try {
-    if (value) localStorage.setItem(REMEMBER_MARKER_KEY, '1');
-    else localStorage.removeItem(REMEMBER_MARKER_KEY);
-    return true;
-  } catch { return false; }
-}
 // Non-sensitive marker only; credentials are never placed in JS storage.
 let rememberedCookiePossible = rememberMarker() !== false;
 let logoutInFlight = false;
-const LOGOUT_PENDING_KEY = 'sanqingLogoutPending';
-function logoutPending() {
-  try { return localStorage.getItem(LOGOUT_PENDING_KEY) === '1'; } catch { return false; }
-}
-function setLogoutPending(value) {
-  try {
-    if (value) localStorage.setItem(LOGOUT_PENDING_KEY, '1');
-    else localStorage.removeItem(LOGOUT_PENDING_KEY);
-    return true;
-  } catch { return false; }
-}
-
 const ROLE_PERMS = {
   admin: ['dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView', 'financeView', 'auditView'],
   ops: ['dashboardView', 'ordersView', 'customersView', 'tripsView', 'opsCenterView', 'inventoryView', 'notificationsView'],
@@ -187,7 +165,7 @@ async function callUserApi(payload) {
   const timeout = window.setTimeout(() => controller.abort(), 30000);
   let res;
   try {
-    res = await fetch('/api/users', {
+    res = await fetch(payload.remember ? '/api/session/remember' : '/api/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -211,24 +189,6 @@ async function callUserApi(payload) {
     throw err;
   }
   return { account: data.account, token: data.token || '', bootstrap: data.bootstrap || null };
-}
-
-async function rememberedSessionRequest(action, token = '') {
-  const isRestore = action === 'restore';
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(`/api/session/${action}`, {
-      method: isRestore ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: isRestore ? {} : { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      ...(isRestore ? {} : { body: '{}' }), signal: controller.signal,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.ok) {
-      const error = new Error(data.error || `HTTP ${response.status}`); error.status = response.status; throw error;
-    }
-    return data;
-  } finally { window.clearTimeout(timer); }
 }
 
 function enterAuthenticatedSession(account, token, bootstrap) {
@@ -262,7 +222,7 @@ async function restoreRememberedSession() {
       if (attemptId === loginAttemptId) { rememberedCookiePossible = false; setLogoutPending(false); setRememberMarker(false); }
       return;
     }
-    const session = await rememberedSessionRequest('restore');
+    const session = await takeSessionRestore();
     if (attemptId !== loginAttemptId) return;
     rememberedCookiePossible = true;
     enterAuthenticatedSession(session.account, session.token, session.bootstrap);
@@ -666,17 +626,18 @@ function bindCoreEvents() {
     const attemptId = ++loginAttemptId;
     setLoginBusy(true);
     try {
-      const session = await callUserApi({ action: 'login', username, password });
-      account = session.account;
-      token = session.token;
-      bootstrap = session.bootstrap;
       if (remember) {
         // Mark cleanup before touching the cookie. If the request is lost or a
         // different account's old cookie survives, reload must not restore it.
         if (!setLogoutPending(true)) throw new Error('瀏覽器未允許儲存裝置設定，無法記住登入；請取消勾選後重新登入。');
         if (!setRememberMarker(true)) throw new Error('瀏覽器未允許儲存裝置設定，無法記住登入；請取消勾選後重新登入。');
-        await rememberedSessionRequest('remember', token);
-        const verified = await rememberedSessionRequest('restore');
+      }
+      const session = await callUserApi({ action: 'login', username, password, remember });
+      account = session.account;
+      token = session.token;
+      bootstrap = session.bootstrap;
+      if (remember) {
+        const verified = await rememberedSessionRequest('restore?verify=1');
         if (verified.token !== token) throw new Error('瀏覽器未接受這次的記住登入，請檢查瀏覽器設定後重試。');
         rememberedCookiePossible = true;
         setLogoutPending(false);

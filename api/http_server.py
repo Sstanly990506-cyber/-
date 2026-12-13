@@ -59,7 +59,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         if not self.local_ai_guard():return
         p=urlparse(self.path);path=p.path or '/';q=parse_qs(p.query);token=get_bearer_token(self.headers)
         if path=='/api/session/restore':
-            try:self.session_response(200,remember_session.restore(remember_session.read_cookie(self.headers.get('Cookie'))))
+            try:self.session_response(200,remember_session.restore(remember_session.read_cookie(self.headers.get('Cookie')), verify_only=q.get('verify') == ['1']))
             except ApiError as err:self.session_response(err.status,err.payload,remember_session.clear_cookie_header())
             except Exception:self.session_response(500,unexpected_error_response())
             return
@@ -85,11 +85,14 @@ class AppRequestHandler(BaseHTTPRequestHandler):
         if not self.local_ai_guard():return
         path=urlparse(self.path).path or '/';token=get_bearer_token(self.headers)
         if path in ('/api/session/remember','/api/session/logout'):
-            read_json_body(self)
+            body = read_json_body(self)
             try:
                 remember_session.validate_same_origin(self.headers)
-                cookie=remember_session.remember(token) if path.endswith('/remember') else remember_session.clear_cookie_header()
-                self.session_response(200,{'ok':True},cookie)
+                if path.endswith('/remember'):
+                    result, cookie = remember_session.remember_request(token, body)
+                else:
+                    result, cookie = {'ok': True}, remember_session.clear_cookie_header()
+                self.session_response(200, result, cookie)
             except ApiError as err:self.session_response(err.status,err.payload)
             except Exception:self.session_response(500,unexpected_error_response())
             return

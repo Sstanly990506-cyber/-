@@ -50,7 +50,7 @@ def wait_for_server(base, server):
     raise RuntimeError('Isolated server did not start')
 
 
-def sample(browser, base, password):
+def sample(browser, base, password, remember=False):
     with browser.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True) as context:
         page = context.new_page()
         cdp = context.new_cdp_session(page)
@@ -62,6 +62,8 @@ def sample(browser, base, password):
         page.goto(base, wait_until='domcontentloaded')
         page.wait_for_function('window.__appBootstrapped')
         startup = page.evaluate('Math.round(performance.now())')
+        if remember:
+            page.locator('#rememberLogin').check()
         page.locator('#username').fill('admin')
         page.locator('#password').fill(password)
         page.evaluate("""() => {
@@ -82,13 +84,19 @@ def sample(browser, base, password):
         page.locator('#loginForm button[type="submit"]').click()
         page.wait_for_function('window.loginSample', timeout=20000)
         assert 'MOBILE-' in page.locator('#ordersTbody tr[data-edit]').first.inner_text()
-        return {'startup': startup, **page.evaluate('window.loginSample')}
+        result = {'startup': startup, **page.evaluate('window.loginSample')}
+        if remember:
+            page.reload(wait_until='domcontentloaded')
+            page.locator('#dashboardView:not(.hidden)').wait_for(timeout=20000)
+            result['restore'] = page.evaluate('Math.round(performance.now())')
+        return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--runs', type=int, default=5)
+    parser.add_argument('--remember', action='store_true')
     args = parser.parse_args()
     if args.runs < 1:
         parser.error('--runs must be positive')
@@ -109,7 +117,7 @@ def main():
                 wait_for_server(base, server)
                 with sync_playwright() as p:
                     browser = p.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
-                    values = [sample(browser, base, password) for _ in range(args.runs)]
+                    values = [sample(browser, base, password, args.remember) for _ in range(args.runs)]
                     browser.close()
                 print(json.dumps({'unit': 'ms', 'samples': values,
                                   'median': {k: statistics.median(v[k] for v in values) for k in values[0]}}))
