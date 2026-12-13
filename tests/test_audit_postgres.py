@@ -48,6 +48,13 @@ class PostgresAuditTests(unittest.TestCase):
         with self.assertRaises(service.ApiError):
             service.customer_activity('fixture','')
 
+    def test_recognition_owner_survives_separate_connections(self):
+        from api import recognition_jobs
+        recognition_jobs.check('resp_fixture123','one',register=True)
+        recognition_jobs.check('resp_fixture123','one')
+        with self.assertRaises(service.ApiError):
+            recognition_jobs.check('resp_fixture123','two',register=True)
+
     def test_history_revert_checks_version_and_linked_money(self):
         self.save('h', number='TEST-H', status='未完成', address='虛構地址甲')
         first = records.get_record('orders','h')['_updatedAt']

@@ -4,7 +4,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
-from api import backup_service, finance_service, storage
+from api import backup_service, finance_service, recognition_jobs, storage
 from api.errors import ApiError
 from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
@@ -1026,17 +1026,20 @@ def recognize_order_payload(token,payload):
     account=require_account(token)
     if not account_can_view(account,'ordersView'):raise ApiError('permission denied',403)
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
+    owner = recognition_jobs.owner_id(account)
     corrections = relevant_order_corrections(list_records('aiCorrections', 1, 80).get('items') or [],
                                              str(payload.get('customerHint') or '')[:200])
     customers=_customer_names_for_ai()
     try:job=recognize_order_image(payload.get('image'),payload.get('glossOptions'),corrections,customers,True,True)
     except ValueError as err:raise ApiError(str(err),400) from err
     except OrderRecognitionError as err:raise ApiError(str(err),503) from err
+    recognition_jobs.check(job.get('recognitionId'),owner,register=True)
     return {'ok':True,'pending':True,**job}
 def recognize_order_status_payload(token,recognition_id=''):
     account=require_account(token)
     if not account_can_view(account,'ordersView'):raise ApiError('permission denied',403)
     if not recognition_id:return {'ok':True,**get_order_recognition_status()}
+    recognition_jobs.check(recognition_id,recognition_jobs.owner_id(account))
     try:result=get_order_recognition_result(recognition_id)
     except ValueError as err:raise ApiError(str(err),400) from err
     except OrderRecognitionError as err:raise ApiError(str(err),503) from err
@@ -1053,6 +1056,11 @@ def report_order_correction_payload(token,payload):
     for key,value in payload['changes'].items():
         if key not in allowed or not isinstance(value,dict) or value.get('wrong')==value.get('correct'):continue
         wrong=value.get('wrong');correct=value.get('correct')
+        import math
+        for field in (wrong, correct):
+            if field is not None and (type(field) not in (str,int,float) or
+                                      isinstance(field,float) and not math.isfinite(field)):
+                raise ApiError('無效修正值',400)
         if isinstance(wrong,str):wrong=wrong[:200]
         if isinstance(correct,str):correct=correct[:200]
         changes[key]={'wrong':wrong,'correct':correct}
@@ -1061,7 +1069,7 @@ def report_order_correction_payload(token,payload):
     upsert_record('aiCorrections',record_id,{'id':record_id,'changes':changes,'confidence':payload.get('confidence'),
                     'documentLayout': normalize_document_layout(payload.get('documentLayout')),
                     'customerHint': str(payload.get('customerHint') or '').strip()[:200],
-                    'reportedAt':int(time.time()*1000),'reportedBy':account.get('username') or account.get('display') or ''})
+                    'reportedById':account.get('id'),'reportedAt':int(time.time()*1000),'reportedBy':account.get('username') or account.get('display') or ''})
     return {'ok':True,'savedFields':len(changes)}
 
 

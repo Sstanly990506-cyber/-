@@ -293,7 +293,7 @@ def ensure_record_storage():
         RECORD_STORAGE_READY = True
 
 
-RECORD_SCHEMA_VERSION = 8
+RECORD_SCHEMA_VERSION = 9
 
 
 def _record_schema_version(cur):
@@ -312,6 +312,11 @@ def migrate_record_schema():
         cur.execute("SELECT pg_advisory_xact_lock(hashtext('sanqing.record-schema'))")
         version = _record_schema_version(cur)
         if version >= RECORD_SCHEMA_VERSION:
+            return
+        cur.execute("""CREATE TABLE IF NOT EXISTS app_recognition_jobs (
+            job_hash TEXT PRIMARY KEY, owner_id TEXT NOT NULL, expires_at BIGINT NOT NULL)""")
+        if version == 8:
+            cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
             return
         cur.execute('''CREATE TABLE IF NOT EXISTS app_order_history (
             order_id TEXT NOT NULL, version BIGINT NOT NULL, snapshot JSONB NOT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE,
