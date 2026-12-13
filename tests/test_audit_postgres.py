@@ -104,6 +104,7 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual([x['id'] for x in records.customer_price_rules('a甲')], ['3','1'])
         self.assertEqual(records.customer_price_rules(''), [])
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_restore_version_guard_rolls_back_archive(self):
         body = dict(confirm='還原備份', backup=service.backup_payload('fixture')['backup'])
         body['requestId'] = service.restore_preview_payload('fixture', body)['requestId']

@@ -39,6 +39,8 @@ def restore(page, file, require_preview=True):
     with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
         with page.expect_response(lambda r: r.url.endswith('/api/admin/restore') and r.request.method == 'POST') as result:
             page.locator('#restoreBackupBtn').click()
+            page.locator('[data-admin-confirm-password]').fill(PASSWORD)
+            page.get_by_role('button', name='確認身分', exact=True).click()
     assert result.value.ok, result.value.status
     page.wait_for_function('window.__appBootstrapped === true')
 

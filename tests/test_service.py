@@ -643,6 +643,7 @@ class ServiceTests(unittest.TestCase):
                     changes_payload('token', since, limit)
                     read.assert_called_with(*expected)
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_admin_can_create_account(self):
         created = {'username': 'new-user', 'role': 'ops'}
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.register_user', return_value=created) as register:
@@ -663,6 +664,7 @@ class ServiceTests(unittest.TestCase):
                 user_action_payload('token', {'action': 'update_settings', 'settings': {}})
         self.assertEqual(caught.exception.status, 403)
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_admin_can_list_and_update_account_permissions(self):
         users = [{'id': 'u1', 'username': 'driver1', 'usernameKey': 'driver1', 'display': 'Driver', 'role': 'viewer', 'allowedViews': []}]
         changed = {**users[0], 'role': 'driver', 'allowedViews': ['tripsView'], 'accountVersion':'new'}
@@ -781,12 +783,14 @@ class ServiceTests(unittest.TestCase):
                 clear_test_data_payload('token', {'confirm': '清空測試資料'})
         self.assertEqual(caught.exception.status, 403)
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_admin_clear_test_data_requires_confirmation(self):
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}):
             with self.assertRaises(ApiError) as caught:
                 clear_test_data_payload('token', {'confirm': 'delete'})
         self.assertEqual(caught.exception.status, 400)
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_admin_can_clear_test_data(self):
         cleared = {'ok': True, 'cleared': {'orders': 2}, 'updatedAt': 10}
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.backup_service.clear_records', return_value=cleared) as clear:
@@ -855,12 +859,14 @@ class ServiceTests(unittest.TestCase):
                 capacity_payload('token')
         self.assertEqual(caught.exception.status, 403)
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_restore_backup_requires_confirmation(self):
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}):
             with self.assertRaises(ApiError) as caught:
                 restore_backup_payload('token', {'confirm': 'wrong', 'backup': {'records': {}}})
         self.assertEqual(caught.exception.status, 400)
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_admin_can_restore_backup(self):
         from api import service, records
         backup = {'settings': {'appTitle': 'A'}, 'glossOptions': ['PVA'], 'records': {k:[] for k in records.ENTITY_FIELDS}}
@@ -877,6 +883,7 @@ class ServiceTests(unittest.TestCase):
             result = list_entity_payload('token', 'aiCorrections')
         self.assertEqual(result['items'], [])
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_admin_can_change_finance_password(self):
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.change_finance_module_password') as change_password:
             result = user_action_payload('token', {'action': 'change_finance_password', 'password': 'password123'})

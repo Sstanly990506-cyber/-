@@ -109,6 +109,12 @@
               }
             }
           },
+          "403": {
+            "description": "Administrator or fresh password verification required"
+          },
+          "429": {
+            "description": "Authentication attempt limit"
+          },
           "default": {
             "description": "Invalid request, authorization failure or unavailable service"
           }
@@ -140,12 +146,19 @@
                     "enum": [
                       "還原備份"
                     ]
+                  },
+                  "adminPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "description": "Current authenticated administrator password, checked again for this action."
                   }
                 },
                 "required": [
                   "backup",
                   "requestId",
-                  "confirm"
+                  "confirm",
+                  "adminPassword"
                 ]
               }
             }
@@ -189,6 +202,57 @@
           },
           "default": {
             "description": "Invalid request, authorization failure or unavailable service"
+          }
+        }
+      }
+    },
+    "/api/admin/clear-test-data": {
+      "post": {
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "string",
+                    "enum": [
+                      "清空全部營運資料",
+                      "清空測試資料"
+                    ]
+                  },
+                  "adminPassword": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "adminPassword"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed administrator operation"
+          },
+          "403": {
+            "description": "Administrator or password verification required"
+          },
+          "429": {
+            "description": "Authentication attempt limit"
+          },
+          "default": {
+            "description": "Invalid request or service unavailable"
           }
         }
       }

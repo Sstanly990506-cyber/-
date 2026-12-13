@@ -2,6 +2,64 @@ import { $, MODULE_DEFINITIONS, applyRuntimeBranding, getDefaultSettings, getMod
 import { createBusyAction } from './busy-action.js?v=20261023-busy-actions-1';
 import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-5';
 
+// A masked, transient input: never persist credentials in settings or browser storage.
+function askAdminPassword() {
+  return new Promise((resolve, reject) => {
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('aria-label', '再次驗證管理員身分');
+    dialog.className = 'order-actions-dialog';
+    dialog.style.width = 'min(400px, calc(100% - 32px))';
+    const form = document.createElement('form');
+    const title = document.createElement('h3');
+    title.textContent = '再次驗證管理員身分';
+    const label = document.createElement('label');
+    label.textContent = '請輸入目前登入的管理員密碼';
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.autocomplete = 'current-password';
+    input.required = true;
+    input.setAttribute('data-admin-confirm-password', '');
+    label.append(input);
+    const confirm = document.createElement('button');
+    confirm.type = 'submit';
+    confirm.className = 'btn primary';
+    confirm.textContent = '確認身分';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn';
+    cancel.textContent = '取消';
+    form.append(title, label, confirm, cancel);
+    dialog.append(form);
+    document.body.append(dialog);
+    let password = null;
+    const close = () => { if (dialog.open) dialog.close(); };
+    const authChanged = () => { password = null; close(); };
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!input.value) return;
+      password = input.value;
+      close();
+    });
+    cancel.addEventListener('click', close);
+    dialog.addEventListener('close', () => {
+      const result = password;
+      password = null;
+      input.value = '';
+      window.removeEventListener('app:auth-changed', authChanged);
+      dialog.remove();
+      if (result === null) reject(new Error('已取消身分驗證'));
+      else resolve(result);
+    }, { once: true });
+    window.addEventListener('app:auth-changed', authChanged);
+    try { dialog.showModal(); input.focus(); }
+    catch (error) {
+      window.removeEventListener('app:auth-changed', authChanged);
+      dialog.remove();
+      reject(error);
+    }
+  });
+}
+
 function ensureSettings(state) {
   state.settings = mergeSettings(state.settings || {});
   return state.settings;
@@ -495,9 +553,17 @@ export function bindSettingsEvents(state, saveState, renderAll) {
     const action = createBusyAction();
     button?.addEventListener('click', () => action({ button, task }));
   };
+  const withAdminConfirmation = async (payload, token) => {
+    const adminPassword = await askAdminPassword();
+    if (!token || state.authToken !== token) throw new Error('登入帳號已變更，請重新操作。');
+    return { ...payload, adminPassword };
+  };
   const adminAction = async payload => {
     try {
-      return await writeApiJson('/api/users', state.authToken, payload);
+      const token = state.authToken;
+      const sensitive = ['create_account', 'update_account_permissions', 'change_finance_password'].includes(payload.action);
+      const body = sensitive ? await withAdminConfirmation(payload, token) : payload;
+      return await writeApiJson('/api/users', token, body);
     } catch (error) {
       error.status = error.httpStatus;
       error.conflict ||= error.httpStatus === 409;
@@ -833,9 +899,12 @@ export function bindSettingsEvents(state, saveState, renderAll) {
 
   const maintenanceRequest = async (url, payload) => {
     try {
-      return payload
-        ? await writeApiJson(url, state.authToken, payload, { timeout: 65000 })
-        : await readApiJson(url, state.authToken, { timeout: 65000 });
+      const token = state.authToken;
+      const sensitive = ['/api/admin/restore', '/api/admin/clear-test-data'].includes(url);
+      const body = sensitive ? await withAdminConfirmation(payload, token) : payload;
+      return body
+        ? await writeApiJson(url, token, body, { timeout: 65000 })
+        : await readApiJson(url, token, { timeout: 65000 });
     } catch (error) {
       if (error.httpStatus === 413) throw new Error('檔案超過網站可傳輸的大小，請聯絡系統管理員。');
       throw error;

@@ -623,8 +623,27 @@ def require_backup_admin(token):
     return account
 
 
-def clear_test_data_payload(token, payload):
-    require_backup_admin(token)
+def require_admin_confirmation(token, account, payload, peer=None):
+    """Recheck the current administrator's own password in the same request."""
+    password = payload.get('adminPassword') if isinstance(payload, dict) else None
+    if not isinstance(password, str) or not password:
+        raise ApiError('請再次輸入目前管理員帳號的密碼。', 400)
+    username = storage.normalize_username(account.get('username'))
+    def verify():
+        confirmed = authenticate_user(username, password)
+        return bool(confirmed and confirmed.get('role') == 'admin'
+                    and confirmed.get('id') == account.get('id'))
+    # Share the login attempt budget, including direct callers with no HTTP peer.
+    if not username or not auth_attempts.verify('login', username, peer or 'unknown', verify):
+        raise ApiError('管理員身分再次驗證失敗。', 403)
+    current = verify_session_token(token)
+    if not current or current.get('role') != 'admin' or current.get('id') != account.get('id'):
+        raise ApiError('帳號權限已變更，請重新登入。', 403)
+
+
+def clear_test_data_payload(token, payload, peer=None):
+    account = require_backup_admin(token)
+    require_admin_confirmation(token, account, payload, peer)
     return backup_service.clear_test_data(payload)
 
 
@@ -654,8 +673,9 @@ def restore_points_payload(token, point_id=''):
     return backup_service.restore_points(point_id)
 
 
-def restore_backup_payload(token, payload):
+def restore_backup_payload(token, payload, peer=None):
     account = require_backup_admin(token)
+    require_admin_confirmation(token, account, payload, peer)
     return backup_service.restore_backup(payload, [account.get("id"), account.get("username"), token])
 
 
@@ -930,6 +950,7 @@ def user_action_payload(token,payload,peer=None):
     if action=='create_account':
         account=require_account(token)
         if account.get('role')!='admin':raise ApiError('admin role required',403)
+        require_admin_confirmation(token, account, payload, peer)
         username=str(payload.get('username') or '').strip();password=str(payload.get('password') or '');display=str(payload.get('display') or '').strip();role=str(payload.get('role') or 'viewer').strip()
         if role not in VALID_ROLES:raise ApiError('invalid role',400)
         if not username or len(password)<8:raise ApiError('username required and password must be at least 8 characters',400)
@@ -943,6 +964,7 @@ def user_action_payload(token,payload,peer=None):
     if action=='update_account_permissions':
         account=require_account(token)
         if account.get('role')!='admin':raise ApiError('admin role required',403)
+        require_admin_confirmation(token, account, payload, peer)
         user_id=str(payload.get('id') or '').strip();username=str(payload.get('username') or '').strip().lower();role=str(payload.get('role') or '').strip()
         if role and role not in VALID_ROLES:raise ApiError('invalid role',400)
         try:target=update_user_permissions(user_id,username,role,payload.get('allowedViews'),payload.get('expectedVersion'))
@@ -952,6 +974,7 @@ def user_action_payload(token,payload,peer=None):
     if action=='change_finance_password':
         account=require_account(token)
         if account.get('role')!='admin':raise ApiError('admin role required',403)
+        require_admin_confirmation(token, account, payload, peer)
         password=str(payload.get('password') or '')
         try:change_finance_module_password(password)
         except ValueError as err:raise ApiError(str(err),400) from err

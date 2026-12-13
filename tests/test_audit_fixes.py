@@ -201,6 +201,7 @@ class AuditFixTests(unittest.TestCase):
         service.delete_entity_payload('fixture','orders','o1')
         self.assertEqual([row['orderId'] for row in records.all_records('receivables')],['o2'])
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_malformed_restore_preserves_original_records_and_settings(self):
         self.save(self.order())
         storage.write_local_state_file({'syncTick':1,'settings':{'appTitle':'Original'}})
@@ -245,6 +246,7 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(adjustments, {'完成': 1})
         self.assertEqual(prepared[0][2]['status'], '已完成')
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_restore_preview_and_confirm_reject_duplicate_order_numbers(self):
         self.save(self.order())
         before = records.RECORDS_PATH.read_bytes()
@@ -268,6 +270,7 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(storage.LOCAL_STATE_PATH.read_bytes(),state_before)
         self.assertEqual(service.restore_points_payload('fixture')['points'], [])
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_restore_approval_is_bound_to_data_actor_time_and_state(self):
         self.save(self.order())
         body = dict(confirm='還原備份', backup=service.backup_payload('fixture')['backup'])
@@ -288,6 +291,7 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(records.get_record('inventory','late')['stock'],7)
         self.assertEqual(service.restore_points_payload('fixture')['points'],[])
 
+    @patch('api.service.require_admin_confirmation', new=lambda *args, **kwargs: None)
     def test_legacy_backup_preview_recovery_and_repeated_confirm(self):
         # The original version 1 exporter did not emit the two later categories.
         self.save(self.order())

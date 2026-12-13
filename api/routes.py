@@ -189,5 +189,9 @@ def resolve_get_route(path, token, query):
 def resolve_post_route(path, token, payload, peer=None):
     if peer is not None and path in ('/users', '/api/users'):
         return user_action_payload, (token, payload, peer)
+    if path == '/api/admin/clear-test-data':
+        return clear_test_data_payload, (token, payload, peer)
+    if path == '/api/admin/restore':
+        return restore_backup_payload, (token, payload, peer)
     factory = POST_ROUTES.get(path)
     return factory(token, payload) if factory else None
