@@ -1,0 +1,197 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Maintenance API (partial)",
+    "version": "1.0.0"
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "paths": {
+    "/api/admin/restore-preview": {
+      "post": {
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "counts": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "requestId",
+                    "counts"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Invalid request, authorization failure or unavailable service"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "backup": {
+                    "type": "object",
+                    "properties": {
+                      "records": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "records"
+                    ]
+                  }
+                },
+                "required": [
+                  "backup"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/restore": {
+      "post": {
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "restored": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "restored"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Invalid request, authorization failure or unavailable service"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "backup": {
+                    "type": "object",
+                    "properties": {
+                      "records": {
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "records"
+                    ]
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "description": "Opaque approval from the preview. Reuse unchanged within 10 minutes in the same session."
+                  },
+                  "confirm": {
+                    "type": "string",
+                    "enum": [
+                      "還原備份"
+                    ]
+                  }
+                },
+                "required": [
+                  "backup",
+                  "requestId",
+                  "confirm"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/capacity": {
+      "get": {
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "counts": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "status",
+                    "counts"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Invalid request, authorization failure or unavailable service"
+          }
+        }
+      }
+    }
+  }
+}
