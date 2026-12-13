@@ -1,4 +1,5 @@
 """Transport-independent API operations shared by Flask and the built-in server."""
+import os
 import re
 import time
 import uuid
@@ -19,7 +20,7 @@ from api.storage import AccountConflict, account_for_permissions, update_user_pe
 from api.storage import authenticate_user_with_session
 from api.trip_optimizer import optimize_trip
 from api.pricing import calculate_customer_quote
-from api.settings_store import settings_field_versions, settings_version, update_settings_if_version
+from api.settings_store import visible_settings, settings_field_versions, settings_version, update_settings_if_version
 REQUIRED_STATE_KEYS=('glossOptions','customers','orders','audits','receivables','payables')
 ENTITY_VIEW={'orders':'ordersView','customers':'customersView','inventory':'inventoryView','events':'notificationsView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','aiCorrections':'ordersView','lineDestinations':'notificationsView'}
 STATE_FIELD_VIEW={'glossOptions':'ordersView','customers':'customersView','orders':'ordersView','audits':'auditView','receivables':'financeView','payables':'financeView','priceRules':'ordersView','systemEvents':'notificationsView','inventoryItems':'inventoryView','lineDestinations':'notificationsView'}
@@ -70,7 +71,7 @@ def filter_state_for_account(state,account):
     payload=dict(DEFAULT_APP_STATE)
     for field in DEFAULT_APP_STATE:
         if field=='settings':
-            payload[field]=state.get(field)
+            payload[field]=visible_settings(state.get(field),account,account_can_view)
         elif field in STATE_FIELD_VIEW and account_can_view(account,STATE_FIELD_VIEW[field]) and (field not in {'receivables','payables'} or finance_is_unlocked(account)):
             payload[field]=state.get(field,payload[field])
         elif field in {'syncTick'}:
@@ -108,13 +109,17 @@ def capacity_payload(token):
         counts={entity:0 for entity in entities};errors['counts']=f"{failure['error']}（{failure['reference']}）"
     total=sum(counts.values())
     database_bytes = None
+    schema_version = None
+    revision = os.getenv('VERCEL_GIT_COMMIT_SHA', '')
     if get_storage_mode() == 'postgresql':
         try:
             with storage.get_read_connection() as conn, conn.cursor() as cur:
                 cur.execute('SELECT pg_database_size(current_database()) AS bytes')
                 database_bytes = int(cur.fetchone()['bytes'])
+                cur.execute('SELECT MAX(version) AS version FROM app_record_schema_versions')
+                schema_version = cur.fetchone()['version']
         except Exception:
-            database_bytes = None
+            schema_version = None
     warnings=[]
     if get_storage_mode()!='postgresql':warnings.append('目前不是 PostgreSQL，正式多人使用建議改用 PostgreSQL。')
     if counts.get('orders',0)>=100000:warnings.append('工單已超過 100,000 筆，建議加強搜尋索引與封存舊工單。')
@@ -125,7 +130,9 @@ def capacity_payload(token):
     status='ok'
     if warnings:status='watch'
     if errors:status='error'
-    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'databaseBytes':database_bytes,'timingsMs':timings,'sourceTimingsMs':source_timings,'warnings':warnings,'errors':errors}
+    return {'ok':True,'status':status,'storageMode':get_storage_mode(),'checkedAt':int(time.time()*1000),'storageMs':round(storage_ms,1),'countMs':query_ms,'counts':counts,'totalRecords':total,'databaseBytes':database_bytes,
+            'revision':revision if re.fullmatch('[0-9a-fA-F]{7,64}', revision) else None,
+            'schemaVersion':schema_version,'timingsMs':timings,'sourceTimingsMs':source_timings,'warnings':warnings,'errors':errors}
 def bootstrap_payload(token):
     return build_bootstrap_payload(require_account(token))
 

@@ -98,3 +98,39 @@ def update_settings_if_version(settings, expected, field_versions=None):
             return None
         storage.write_local_state_file(updated)
     return (tick, updated['settings']) if field_versions is not None else tick
+
+
+# Keep this projection aligned with the UI defaults in js/shared.js.
+_UI_FIELDS = frozenset("""
+    appTitle loginTitle companyName companyAddress companyPhone companyIndustry companyEmail
+    companyWebsite companyTaxId loginMessage dashboardHeroTitle dashboardHeroSubtitle
+    dashboardAnnouncement welcomePrefix defaultLandingView themePrimary themeAccent themePanel
+    openAccess enableKeyboardShortcut orderWarningDays receivableOverdueDays payableWarningDays
+    inventoryLowStockDefault
+""".split())
+_MODULE_FIELDS = ('moduleLabels','moduleDescriptions','moduleIcons','modulePageNotes','moduleEnabled')
+_MODULE_OPTIONS = {
+    'orders': ('statuses','quickActions','showFilters','showExport','showAiTools','pricingRules'),
+    'customers': ('roles',),
+    'trips': ('stopTypes','showManualRoute','showManualStopForm','showOrderPool'),
+}
+
+
+def visible_settings(settings, account, can_view):
+    if settings is None or account.get('role') == 'admin':
+        return settings
+    if not isinstance(settings, dict):
+        return {}
+    result = {k:v for k,v in settings.items() if k in _UI_FIELDS and not isinstance(v,(dict,list))}
+    for key in _MODULE_FIELDS:
+        values = settings.get(key)
+        if isinstance(values,dict):
+            result[key] = {k:v for k,v in values.items() if can_view(account,k) and isinstance(v,(str,bool))}
+    options = settings.get('moduleInternals')
+    if isinstance(options,dict):
+        result['moduleInternals'] = {
+            kind:{key:options[kind][key] for key in keys if key in options[kind]}
+            for kind,keys in _MODULE_OPTIONS.items()
+            if can_view(account,kind+'View') and isinstance(options.get(kind),dict)
+        }
+    return result

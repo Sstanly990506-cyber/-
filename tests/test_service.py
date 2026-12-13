@@ -789,6 +789,17 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result['backup']['records']['orders'], [])
         self.assertNotIn('password', str(result['backup']).lower())
 
+    def test_settings_project_only_visible_modules_and_keep_admin_state(self):
+        from api.service import filter_state_for_account
+        source = {'appTitle':'test', 'private':'hidden', 'moduleLabels':{'ordersView':'label','financeView':'hidden'},
+                  'moduleInternals':{'orders':{'pricingRules':{'divisor':123},'private':'hidden'},
+                                     'trips':{'showManualRoute':True}}}
+        data = {'settings':source}
+        ops = filter_state_for_account(data,{'role':'ops','allowedViews':['ordersView']})
+        self.assertEqual(ops['settings'],{'appTitle':'test','moduleLabels':{'ordersView':'label'},
+                         'moduleInternals':{'orders':{'pricingRules':{'divisor':123}}}})
+        self.assertEqual(filter_state_for_account(data,{'role':'admin'})['settings'],source)
+
     def test_admin_can_read_capacity_payload(self):
         counts = {
             'orders': 10,

@@ -94,6 +94,12 @@ class PostgresAuditTests(unittest.TestCase):
             self.assertEqual(sum(pool.map(receive,range(4))),1)
         self.assertFalse(receive(None))
 
+    def test_capacity_reports_checked_version_only_to_admin(self):
+        with patch.dict(os.environ, {'VERCEL_GIT_COMMIT_SHA':'abcd1234'}):
+            status = service.capacity_payload('fixture')
+        self.assertEqual(status['revision'],'abcd1234')
+        self.assertEqual(status['schemaVersion'], records.RECORD_SCHEMA_VERSION)
+
     def test_activity_only_matches_linked_customer(self):
         records.upsert_record('customers','one',{'id':'one','name':'虛構公司'})
         for rid, key in [('A','one'),('B','two'),('C','')]:
