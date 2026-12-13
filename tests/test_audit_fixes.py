@@ -350,6 +350,27 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(records.get_record('orders', 'o2')['status'], '未完成')
         self.assertFalse(records.all_records('receivables'))
 
+    def test_single_and_bulk_inventory_share_numeric_validation(self):
+        good = {'material': '虛構測試品項', 'stock': 3.5, 'safetyStock': 0}
+        created = service.upsert_entity_payload('fixture', 'inventory', 'valid', good)
+        for field in ('stock', 'safetyStock'):
+            for bad in (-1, -0.5, True, False, '3', None, float('nan'),
+                        float('inf'), -float('inf'), 10**400):
+                with self.subTest(field=field, bad=bad):
+                    before = records.get_record('inventory', 'valid')
+                    with self.assertRaises(service.ApiError) as single:
+                        service.upsert_entity_payload('fixture', 'inventory', 'valid',
+                            {**before, field: bad, '_expectedVersion': before['_updatedAt']})
+                    self.assertEqual(single.exception.status, 400)
+                    with self.assertRaises(service.ApiError) as bulk:
+                        service.inventory_import_payload('fixture', {'items': [{**good, field: bad}]})
+                    self.assertEqual(bulk.exception.status, 400)
+                    self.assertEqual(records.get_record('inventory', 'valid'), before)
+        self.assertEqual(records.get_record('inventory', 'valid')['_updatedAt'], created['updatedAt'])
+        service.inventory_import_payload('fixture', {'items': [{**good, 'stock': 0, 'safetyStock': 2.5}]})
+        self.assertEqual(records.get_record('inventory', 'valid')['stock'], 0)
+        self.assertEqual(records.get_record('inventory', 'valid')['safetyStock'], 2.5)
+
     def test_inventory_import_matches_off_page_items_and_exports_all_search_matches(self):
         records.write_record_batch([
             ('inventory', f'i{i:03}', {'material': f'材料{i}', 'category': '薄膜', 'unit': 'kg', 'stock': 5, 'safetyStock': 0})

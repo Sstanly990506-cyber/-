@@ -299,6 +299,16 @@ def upsert_entity_payload(token,entity,record_id,payload):
             payload['_saveOperation'] = operation
     return save_entity_record(account,entity,record_id,payload,require_version=True)
 
+def _valid_inventory_quantity(value):
+    if type(value) not in (int, float):
+        return False
+    import math
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
 def save_entity_record(account,entity,record_id,payload,require_version=False):
     started = time.perf_counter()
     expected = payload.get('_expectedVersion', payload.get('_updatedAt'))
@@ -336,6 +346,10 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         payload={key:value for key,value in payload.items() if key not in {'_updatedAt','_expectedVersion'}}
         guards={(entity,record_id):int((previous or {}).get('_updatedAt') or 0)}
         if entity != 'orders':
+            if entity == 'inventory':
+                for field in ('stock', 'safetyStock'):
+                    if field in payload and not _valid_inventory_quantity(payload[field]):
+                        raise ApiError('庫存與安全庫存須為非負數字。', 400)
             if entity in FINANCE_FIELDS:
                 validate_finance_amounts(entity, payload, previous)
             if entity == 'receivables':
@@ -401,7 +415,6 @@ def inventory_import_payload(token, payload):
     rows = payload.get('items') if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ApiError('請匯入 1 至 10,000 筆庫存資料。', 400)
-    import math
     existing = {}
     for item in _all_records('inventory'):
         existing.setdefault(str(item.get('material') or item.get('name') or '').strip(), []).append(item)
@@ -416,7 +429,7 @@ def inventory_import_payload(token, payload):
             raise ApiError(f'第 {index} 列品項為空白或重複。', 400)
         for field in ('stock', 'safetyStock'):
             value = row.get(field)
-            if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+            if not _valid_inventory_quantity(value):
                 raise ApiError(f'第 {index} 列庫存與安全庫存須為非負數字。', 400)
         seen.add(name)
         matches = existing.get(name, [])
