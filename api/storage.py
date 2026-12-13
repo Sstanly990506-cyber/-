@@ -98,17 +98,49 @@ USERS_FILE_LOCK = Lock()
 RUNTIME_BOOTSTRAP_PASSWORDS = {}
 
 
+def _production_mode() -> bool:
+    markers = {name: os.environ.get(name, '').strip().lower()
+               for name in ('APP_ENV', 'VERCEL_ENV', 'VERCEL_TARGET_ENV')}
+    if any(value in {'production', 'prod'} for value in markers.values()):
+        return True
+    # Missing platform metadata must not turn a hosted deployment into local mode.
+    return (os.environ.get('VERCEL', '').strip().lower() in {'1', 'true'}
+            and markers['VERCEL_ENV'] not in {'development', 'preview'})
+
+
+def _validate_production_config(configured: str | None) -> None:
+    ensure_psycopg_available()
+    from psycopg.conninfo import conninfo_to_dict
+
+    # Parse with the same driver and options used at runtime. Do not open a connection.
+    try:
+        url = normalize_database_url(DATABASE_URL)
+        params = conninfo_to_dict(url)
+        if not any(params.get(k) for k in ('host', 'hostaddr', 'dbname')):
+            raise ValueError
+        for port in params.get('port', '').split(','):
+            if port and not (port.isascii() and port.isdigit() and 1 <= int(port) <= 65535):
+                raise ValueError
+    except (ValueError, RuntimeError, PsycopgError):
+        # Parser diagnostics can contain part of the connection string.
+        raise RuntimeError('正式環境需要有效的 PostgreSQL DATABASE_URL。') from None
+
+    key = (configured or '').strip()
+    # Reject obvious repetition and direct reuse. Entropy depends on key generation.
+    reused = (DATABASE_URL, url, params.get('password'), hashlib.sha256(DATABASE_URL.encode()).hexdigest())
+    if len(key.encode('utf-8')) < 32 or key in reused or key in (key + key)[1:-1]:
+        raise RuntimeError('正式環境需要獨立產生、至少 32 位元組的隨機 APP_SESSION_SECRET。')
+
+
 def resolve_session_secret() -> tuple[str, str]:
     configured = os.environ.get('APP_SESSION_SECRET') or os.environ.get('SESSION_SECRET')
+    if _production_mode():
+        _validate_production_config(configured)
     if configured:
         return configured, 'environment'
     if DATABASE_URL:
         return hashlib.sha256(DATABASE_URL.encode('utf-8')).hexdigest(), 'database-derived'
     return secrets.token_urlsafe(32), 'runtime-random'
-
-
-SESSION_SECRET, SESSION_SECRET_SOURCE = resolve_session_secret()
-SESSION_TTL_SECONDS = int(os.environ.get('APP_SESSION_TTL_SECONDS') or 12 * 60 * 60)
 
 
 def get_storage_mode() -> str:
@@ -130,6 +162,10 @@ def normalize_database_url(url: str) -> str:
 def ensure_psycopg_available():
     if connect is None or dict_row is None or Jsonb is None:
         raise RuntimeError('已設定 DATABASE_URL，但系統未安裝 psycopg；請先安裝 requirements.txt 內的套件。')
+
+
+SESSION_SECRET, SESSION_SECRET_SOURCE = resolve_session_secret()
+SESSION_TTL_SECONDS = int(os.environ.get('APP_SESSION_TTL_SECONDS') or 12 * 60 * 60)
 
 
 def get_db_connection():

@@ -19,10 +19,30 @@ Generate a session secret locally:
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Do not commit secrets or API keys to this repository. If `DATABASE_URL` exists but
-`APP_SESSION_SECRET` is missing, the app uses a database-derived fallback so all API
-routes stay consistent, but an explicit `APP_SESSION_SECRET` is still the recommended
-production setup.
+Keep secrets out of source control, build logs and browser code. Supply the same
+independently generated secret to every instance through the runtime secret manager.
+The existing `SESSION_SECRET` alias is supported. `APP_SESSION_SECRET` takes precedence.
+
+### Production startup and rotation
+
+Set `APP_ENV=production` outside Vercel. A value of `production` or `prod` in
+`APP_ENV`, `VERCEL_ENV` or `VERCEL_TARGET_ENV` enables startup validation.
+`VERCEL=1` also enables it unless `VERCEL_ENV` explicitly identifies development
+or preview. Use separate test credentials for previews. Set `APP_ENV=production`
+on an isolated staging instance to exercise the same validation.
+
+Before rollout, check the PostgreSQL URL syntax and the independent signing key
+(at least 32 bytes) using staging secrets. Startup checks configuration only.
+Confirm database connectivity, login, remembered sessions and draft recovery
+with synthetic records before promoting. No schema migration is required.
+
+Before changing keys, finish pending saves, resolve unsent drafts and reconcile
+pending LINE pushes on every device. Encrypted browser data may be unreadable
+after rotation. Switch all workers together, then sign in again and refresh any
+open account settings. Old signed sessions and remembered login cookies expire
+on key change. For a code rollback, retain the current valid configuration and
+revert the release. Restoring an earlier key could revalidate old sessions.
+Never reactivate a compromised key.
 
 ## LINE Messaging API
 
