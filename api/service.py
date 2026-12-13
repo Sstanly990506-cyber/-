@@ -641,7 +641,15 @@ def restore_backup_payload(token, payload):
 
 
 def changes_payload(token,since=0,limit=1000):
-    account=require_account(token);result=changes_since(since,limit)
+    account=require_account(token)
+    try:
+        since = max(0, int(since or 0))
+        limit = max(1, min(5000, int(limit or 1000)))
+    except (TypeError, ValueError, OverflowError) as err:
+        raise ApiError('同步游標或筆數無效。',400) from err
+    if since > 2**63 - 1:
+        raise ApiError('同步游標無效。',400)
+    result=changes_since(since,limit)
     result['changes']=[{**row,'data':visible_record(account,row.get('entity'),row.get('data') or {})} for row in result['changes'] if account_can_read_entity(account,row.get('entity'))]
     return result
 def _all_records(entity, query=''):

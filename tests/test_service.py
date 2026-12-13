@@ -627,6 +627,22 @@ class ServiceTests(unittest.TestCase):
             result = changes_payload('token')
         self.assertEqual([row['entity'] for row in result['changes']], ['orders'])
 
+    def test_incremental_changes_reject_invalid_cursor_before_storage(self):
+        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.changes_since') as read:
+            for since, limit in [('x','10'),('1.2','10'),(str(2**63),'10'),('0','x'),('0','1.5')]:
+                with self.subTest(since=since, limit=limit):
+                    with self.assertRaises(ApiError) as caught:
+                        changes_payload('token', since, limit)
+                    self.assertEqual(caught.exception.status, 400)
+            read.assert_not_called()
+
+    def test_incremental_changes_preserve_numeric_clamping(self):
+        with patch('api.service.verify_session_token', return_value={'role': 'ops'}), patch('api.service.changes_since', return_value={'changes': []}) as read:
+            for since, limit, expected in [('0','1',(0,1)),('1','5000',(1,5000)),('-1','-1',(0,1)),('0','0',(0,1)),('0','5001',(0,5000)),('','',(0,1000))]:
+                with self.subTest(since=since, limit=limit):
+                    changes_payload('token', since, limit)
+                    read.assert_called_with(*expected)
+
     def test_admin_can_create_account(self):
         created = {'username': 'new-user', 'role': 'ops'}
         with patch('api.service.verify_session_token', return_value={'role': 'admin'}), patch('api.service.register_user', return_value=created) as register:
