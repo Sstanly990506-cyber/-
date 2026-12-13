@@ -1241,7 +1241,8 @@ async function pullServerChanges() {
       }
     }
     const inventoryPage = state.pagination.inventoryItems;
-    if (inventoryPage?.summary && changedKeys.has('inventoryItems')) {
+    // Changes outside the loaded page still affect the server-wide inventory summary.
+    if (inventoryPage?.summary && (data.changes || []).some(change => change.entity === 'inventory')) {
       const inventory = document.getElementById('inventoryView');
       if (inventory && !inventory.classList.contains('hidden')) {
         void loadEntityPage('inventoryItems', inventoryPage.page, inventoryPage.query, true,

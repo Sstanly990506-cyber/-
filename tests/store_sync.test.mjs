@@ -933,3 +933,21 @@ test('unavailable settings cache does not block writes or server integrity count
   store.state.dashboardSummary = { duplicateNumbers: 2, missingNumbers: 5 };
   assert.equal(store.getIntegrityReport().total, 7);
 });
+
+test('off-page inventory changes invalidate the cached inventory summary', async () => {
+  const items = Array.from({ length: 100 }, (_, i) => ({ id: 'i' + i, stock: 1, _updatedAt: 1 }));
+  const store = await harness(async url => {
+    if (url.startsWith('/api/data/inventory?')) return response({ items, page: 1, pages: 2, total: 101, summary: { total: 101 } });
+    if (url.startsWith('/api/changes?')) return response({ cursor: 2, changes: [
+      { entity: 'inventory', id: 'off-page', data: { stock: 5 }, updatedAt: 2 },
+    ] });
+    return response({});
+  });
+  store.state.allowedViews = ['inventoryView'];
+  await store.loadEntityPage('inventoryItems');
+  assert.ok(store.state.pagination.inventoryItems.summary);
+  assert.equal(store.state.inventoryItems.length, 100);
+  await store.pullServerState();
+  assert.equal(store.state.inventoryItems.length, 100);
+  assert.equal(store.state.pagination.inventoryItems.summary, undefined);
+});
