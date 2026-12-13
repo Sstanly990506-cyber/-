@@ -76,3 +76,38 @@ test('offline route preserves addresses and never invents travel metrics', () =>
   assert.equal(new URL(result.googleMapsUrl).searchParams.get('origin'), factory.address);
   assert.throws(() => tripModule.namespace.optimizeTrip(factory, [{ ...stops[0], address: '-' }]), /地址/);
 });
+
+test('late sync cannot replace a changed-statement review warning or authorize an export', async () => {
+  const sandbox = vm.createContext({ URLSearchParams });
+  const elements = {};
+  const select = id => elements[id] ??= {value:'fixture',replaceChildren() {}};
+  let amount = 800;
+  let downloads = 0;
+  const overrides = {
+    $:select, readApiJson:async () => ({items:[],customer:{}}),
+    buildMonthlyStatement:() => ({customer:{name:'fixture'},rows:[{amount}],warnings:[],subtotal:amount}),
+    downloadCsv:() => { downloads++; },
+  };
+  const stub = new vm.SyntheticModule(exports, function () {
+    for (const name of exports) this.setExport(name,overrides[name] ?? (()=>{}));
+  }, {context:sandbox});
+  const module = new vm.SourceTextModule(fs.readFileSync(new URL('../js/finance.js', import.meta.url),'utf8')
+    + '\nexport {renderMonthlyCustomerOptions, refreshMonthlyStatement};',{context:sandbox});
+  const amounts = new vm.SourceTextModule(fs.readFileSync(new URL('../js/money.js', import.meta.url),'utf8'),{context:sandbox});
+  await module.link(path=>path.startsWith('./money.js') ? amounts : stub);
+  await module.evaluate();
+  const {renderMonthlyCustomerOptions:render,refreshMonthlyStatement:refresh} = module.namespace;
+  const account = {authToken:'fixture',financeUntil:Date.now()+60000,financeInvoiceRevision:1};
+  render(account);
+  await refresh(account,'preview');
+  amount = 999;
+  await refresh(account,'export');
+  account.financeInvoiceRevision++;
+  render(account);
+  assert.match(select('monthlySummary').textContent,/核對最新預覽/);
+  assert.equal(downloads,0);
+  await refresh(account,'preview');
+  account.financeInvoiceRevision++;
+  render(account);
+  assert.match(select('monthlySummary').textContent,/請重新預覽/);
+});

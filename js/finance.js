@@ -29,10 +29,12 @@ let monthlyPreview = null;
 let monthlyToken = null;
 let monthlyGeneration = 0;
 let monthlyRevision;
+let monthlyReviewRequired = false;
 
 function clearMonthlyPreview(message) {
   monthlyGeneration++;
   monthlyPreview = null;
+  monthlyReviewRequired = false;
   $('monthlyPreview')?.replaceChildren();
   for (const id of ['monthlyCustomerDetails', 'monthlyWarnings']) {
     if ($(id)) $(id).textContent = '';
@@ -47,7 +49,8 @@ function renderMonthlyCustomerOptions(state) {
     }
     monthlyToken = state.authToken;
     clearMonthlyPreview('請選擇客戶與月份，再產生預覽。');
-  } else if (monthlyPreview && monthlyRevision !== state.financeInvoiceRevision) {
+  } else if (monthlyPreview && !monthlyReviewRequired && monthlyRevision !== state.financeInvoiceRevision) {
+    // A late sync must not replace the specific output-review warning.
     $('monthlySummary').textContent = '工單或客戶資料有更新，請重新預覽。輸出前也會核對最新資料。';
   }
   if (['billing', 'workspace'].includes(state.financeScreen) && Date.now() < state.financeUntil) {
@@ -59,6 +62,7 @@ function renderMonthlyCustomerOptions(state) {
 
 function displayMonthlyStatement(report) {
   monthlyPreview = report;
+  monthlyReviewRequired = false;
   $('monthlySummary').textContent = `${report.customer.name}｜${report.month}｜${report.rows.length} 筆｜總合 ${money(report.subtotal)}｜稅額 ${money(report.tax)}｜應付 ${money(report.total)}`;
   $('monthlyPreview').innerHTML = statementTableHtml(report);
   $('monthlyCustomerDetails').textContent = `電話：${report.customer.phone || '-'}｜傳真：${report.customer.fax || '-'}｜統編：${report.customer.taxId || '-'}｜地址：${report.customer.address || '-'}`;
@@ -90,6 +94,7 @@ async function refreshMonthlyStatement(state, action) {
     monthlyRevision = revision;
     if (action === 'preview') return;
     if (revision !== state.financeInvoiceRevision || JSON.stringify(previous) !== JSON.stringify(report)) {
+      monthlyReviewRequired = true;
       $('monthlySummary').textContent += '｜資料已更新，請核對最新預覽後再輸出。';
       return;
     }
