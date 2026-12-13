@@ -54,6 +54,24 @@ class PostgresAuditTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 self.assertCountEqual(pool.map(update, range(2,6)), [200,409,409,409])
 
+    def test_inventory_history_only_records_winning_transaction(self):
+        service.upsert_entity_payload('fixture','inventory','fixture-stock',
+            {'material':'fixture stock','stock':4,'safetyStock':1,'unit':'kg'})
+        row = records.get_record('inventory','fixture-stock')
+        def change(value):
+            try:
+                service.upsert_entity_payload('fixture','inventory','fixture-stock',{**row,'stock':value})
+                return 200
+            except service.ApiError as err:
+                return err.status
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(change,[5,6]),[200,409])
+        events = [item for item in records.all_records('audits') if item.get('entity')=='inventory']
+        self.assertEqual(len(events),2)
+        winner = next(item for item in events if item['action']=='update')
+        self.assertEqual(winner['inventoryBefore']['stock'],4)
+        self.assertEqual(winner['inventoryAfter']['stock'],records.get_record('inventory','fixture-stock')['stock'])
+
     def test_order_dates_shipment_and_audit(self):
         for value in ('2026-02-29','2026-13-01','20260101',False):
             with self.assertRaises(service.ApiError):

@@ -1,0 +1,18 @@
+# Approved development requirements (implementation is staged)
+
+These are development requirements, not permission to deploy or modify live data. Preserve existing records and behavior until an isolated acceptance test proves a change. Use synthetic data and mock external services.
+
+| Scope | Requirement | Acceptance boundary |
+| --- | --- | --- |
+| 07, 10 | Role-based permissions and fresh verification for high-risk actions | Server enforcement, unauthorized and stale-session tests; role mapping and recovery reviewed |
+| 18, 30, 37, 43, 44, 48, 50 | Preserve historical customer and order data, review uncertain matches, retain existing prices, audit state changes, reusable templates and warning-only exceptional quotes | No automatic historical rewrites; manual review of uncertain merges; test active and inactive customer behavior |
+| 51, 53, 54 | Inventory movement history, item-specific unit conversion, low-stock reminders without automatic purchasing | Atomic history with stock changes; explicit movement types and conversion factors; no fabricated historical balances |
+| 56, 58, 60, 61, 64 | Partial payments, refunds, reversal rather than deletion of confirmed entries, period close/reopen audit, anomaly warnings, statement version history | Ledger reconciliation and version checks; additive migration; no automatic legacy balance rewriting |
+| 91, 92 | Trip history and extensible vehicle/site architecture | Preserve the current single-site workflow; avoid requiring new fields for existing orders |
+| 27, 110, 111 | Preserve financial records according to applicable retention requirements; operation logs target at least one year; alert administrators on backup failure; daily 30, weekly 12, monthly 12 backup retention | Dry-run retention and isolated restore; deletion and external alerts require separate production approval |
+
+Not authorized: changes to AI or external-service budgets/privacy settings (76, 77, 88); production changes, live migration, backup activation, secret rotation or deployment. No paid provider calls are implied by this document.
+
+## First implementation increment
+
+Inventory history uses existing audit records, written with the same version-guarded transaction as normal inventory saves, imports and deletes. This is a foundation, not the complete stock ledger: explicit receive/issue/count/reason workflows, unit conversion, read-only history view, immutable ledger permissions, legacy full-state writes and retention are still to be designed/tested. No historical movement is backfilled.

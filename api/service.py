@@ -11,6 +11,7 @@ from api._common import parse_record_version, record_stage, unexpected_error_res
 from api.business_dates import TAIPEI
 from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
 from api.operations_summary import summarize_operations
+from api.inventory_history import inventory_audit
 from api.records import customer_ids_by_name, snapshot_entity
 from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
 from api.order_service import adjusted_receivable_terms, keep_receivable
@@ -373,6 +374,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             record_stage('save_prepare', started)
             write_started = time.perf_counter()
             writes = [(entity,record_id,payload)]
+            if entity == 'inventory':
+                writes.extend(inventory_audit(account, record_id, previous, payload, 'update' if previous else 'create'))
             if entity == 'priceRules':
                 for key, label in [('unitPrice','客戶單價'), ('tierBounds','尺寸級距')]:
                     if (previous or {}).get(key) == payload.get(key):
@@ -414,7 +417,7 @@ def inventory_export_payload(token, query='', page=1, after_tick='', after_id=''
 
 
 def inventory_import_payload(token, payload):
-    require_entity_access(token, 'inventory')
+    account = require_entity_access(token, 'inventory')
     rows = payload.get('items') if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ApiError('請匯入 1 至 10,000 筆庫存資料。', 400)
@@ -456,11 +459,12 @@ def inventory_import_payload(token, payload):
                 'safetyStock': row['safetyStock'], 'updatedAt': changed_at}
         data.pop('_updatedAt', None)
         writes.append(('inventory', record_id, data))
+        writes.extend(inventory_audit(account, record_id, previous or None, data, 'import'))
     try:
         write_record_batch(writes, expected_versions=guards, unique_inventory=True)
     except RecordConflict as err:
         raise ApiError(f'{err} 整份庫存匯入未寫入，請重新核對後再試。', 409, conflict=True) from err
-    return {'ok': True, 'imported': len(writes)}
+    return {'ok': True, 'imported': len(rows)}
 
 
 def reorder_orders_payload(token, payload):
@@ -504,7 +508,7 @@ def move_order_payload(token, payload):
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
 
 def delete_entity_payload(token,entity,record_id,expected_version=None,require_version=False):
-    require_entity_access(token,entity)
+    account = require_entity_access(token,entity)
     if entity=='orders':
         order = get_record('orders', record_id)
         if require_version and expected_version is None:
@@ -536,7 +540,12 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
     if expected_version is None:
         if require_version:
             raise ApiError('刪除前必須核對資料版本，請重新整理後再試。', 409, conflict=True)
-        return delete_record(entity, record_id)
+        if entity != 'inventory':
+            return delete_record(entity, record_id)
+        previous = get_record(entity, record_id)
+        if not previous:
+            return delete_record(entity, record_id)
+        expected_version = previous['_updatedAt']
     try:
         version = parse_record_version(expected_version)
         if version <= 0:
@@ -544,7 +553,13 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
     except (ValueError, TypeError, OverflowError):
         raise ApiError('資料版本無效，請重新整理後再試。', 400) from None
     try:
-        result = write_record_batch([], [(entity, record_id)], expected_versions={(entity, record_id): version})
+        writes = []
+        if entity == 'inventory':
+            previous = get_record(entity, record_id)
+            if not previous or previous['_updatedAt'] != version:
+                raise RecordConflict('庫存已更新，請重新核對。')
+            writes = inventory_audit(account, record_id, previous, None, 'delete')
+        result = write_record_batch(writes, [(entity, record_id)], expected_versions={(entity, record_id): version})
     except RecordConflict as err:
         raise ApiError('資料已由其他人更新，已取消刪除，請先核對最新資料。', 409, conflict=True) from err
     return {**result, 'id': record_id}

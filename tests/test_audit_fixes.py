@@ -385,6 +385,35 @@ class AuditFixTests(unittest.TestCase):
         self.assertEqual(records.get_record('orders', 'o2')['status'], '未完成')
         self.assertFalse(records.all_records('receivables'))
 
+    def test_inventory_history_tracks_mutations_not_unchanged_notes(self):
+        self.upsert_inventory_history_fixture()
+        row = records.get_record('inventory','i-history')
+        service.upsert_entity_payload('fixture','inventory','i-history',{**row,'note':'note only'})
+        self.assertEqual(len(records.all_records('audits')),1)
+        row = records.get_record('inventory','i-history')
+        service.upsert_entity_payload('fixture','inventory','i-history',{**row,'stock':6})
+        with self.assertRaises(service.ApiError):
+            service.upsert_entity_payload('fixture','inventory','i-history',{**row,'stock':99})
+        result = service.inventory_import_payload('fixture',{'items':[{'material':'fixture material','stock':2,'safetyStock':1,'unit':'kg'}]})
+        self.assertEqual(result['imported'],1)
+        row = records.get_record('inventory','i-history')
+        service.delete_entity_payload('fixture','inventory','i-history',row['_updatedAt'],True)
+        history = {item['action']:item for item in records.all_records('audits') if item.get('entity')=='inventory'}
+        self.assertEqual(set(history),{'create','update','import','delete'})
+        self.assertIsNone(history['create']['inventoryBefore'])
+        self.assertEqual(history['update']['inventoryBefore']['stock'],4)
+        self.assertEqual(history['update']['inventoryAfter']['stock'],6)
+        self.assertEqual(history['import']['inventoryBefore']['stock'],6)
+        self.assertEqual(history['import']['inventoryAfter']['stock'],2)
+        self.assertEqual(history['delete']['inventoryBefore']['stock'],2)
+        self.assertIsNone(history['delete']['inventoryAfter'])
+        self.assertTrue(all(item['user']=='fixture' for item in history.values()))
+        self.assertIsNone(records.get_record('inventory','i-history'))
+
+    def upsert_inventory_history_fixture(self):
+        service.upsert_entity_payload('fixture','inventory','i-history',
+            {'id':'i-history','material':'fixture material','stock':4,'safetyStock':1,'unit':'kg'})
+
     def test_single_and_bulk_inventory_share_numeric_validation(self):
         good = {'material': '虛構測試品項', 'stock': 3.5, 'safetyStock': 0}
         created = service.upsert_entity_payload('fixture', 'inventory', 'valid', good)
