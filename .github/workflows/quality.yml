@@ -1,0 +1,39 @@
+name: Focused quality checks
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install ruff==0.11.12 mypy==1.16.0
+      - run: ruff check --select E9,F63,F7,F82 api/{auth_attempts,line_event_receipts,recognition_jobs,settings_store,order_service,trip_optimizer}.py
+      - run: mypy --follow-imports=skip --check-untyped-defs api/{auth_attempts,line_event_receipts,recognition_jobs}.py
+      - run: npx --yes eslint@9.39.1 --no-config-lookup --rule no-dupe-keys:error --rule no-unreachable:error --rule no-unsafe-finally:error js/{api-read,shared,csv,inventory,store,audit}.js
+      - run: npx --yes --package typescript@5.9.3 tsc --noEmit --allowJs --checkJs --target es2022 js/csv.js
+      - run: node --experimental-vm-modules --test tests/{api_read_compat,csv,store_sync}.test.mjs
+      - run: python tools/check_trip_workload.py
+
+  dependency-review:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit==2.9.0
+      - run: pip-audit --strict -r requirements.txt
