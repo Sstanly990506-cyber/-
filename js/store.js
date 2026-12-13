@@ -1354,7 +1354,11 @@ export function startStoreSync() {
 
 export function saveState() {
   normalizeStateData();
-  localStorage.setItem('uiSettings', JSON.stringify(state.settings));
+  try {
+    localStorage.setItem('uiSettings', JSON.stringify(state.settings));
+  } catch {
+    // The optional preference cache must never interrupt queued record writes.
+  }
   const version = sessionVersion;
   saveQueue = saveQueue.then(() => {
     if (version === sessionVersion) return pushChanges();
@@ -1393,6 +1397,10 @@ export function appendSystemEvent(message, level = 'info', meta = {}) {
 }
 
 export function getIntegrityReport() {
+  const { duplicateNumbers: critical, missingNumbers: warning } = state.dashboardSummary || {};
+  if (Number.isInteger(critical) && Number.isInteger(warning)) {
+    return { total: critical + warning, critical, warning, info: 0, issues: [] };
+  }
   const issues = [];
   const seen = new Set();
 

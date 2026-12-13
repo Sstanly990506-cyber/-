@@ -10,7 +10,7 @@ async function harness(fetch, events = [], hooks = {}) {
     document: hooks.document || { getElementById: () => null },
     window: { dispatchEvent: event => events.push(event.type), alert: hooks.alert },
     Event: class { constructor(type) { this.type = type; } },
-    localStorage: { getItem: () => '{invalid', setItem: () => {} },
+    localStorage: hooks.localStorage || { getItem: () => '{invalid', setItem: () => {} },
   });
   const shared = new vm.SyntheticModule(['formatTs', 'getTodayText', 'getDefaultSettings', 'mergeSettings'], function () {
     this.setExport('formatTs', () => 'now');
@@ -920,4 +920,16 @@ test('confirmed customer save rejects duplicate in flight and releases after fai
   await assert.rejects(first,/conflict/);
   assert.equal(await save(),true);
   assert.equal(writes,2);
+});
+
+test('unavailable settings cache does not block writes or server integrity counts', async () => {
+  let calls = 0;
+  const store = await harness(async () => { calls++; return response({ updatedAt: 30 }); }, [], {
+    localStorage: { getItem: () => null, setItem() { throw new Error('quota'); } },
+  });
+  store.state.customers[0].name = 'changed';
+  await store.saveState();
+  assert.equal(calls, 1);
+  store.state.dashboardSummary = { duplicateNumbers: 2, missingNumbers: 5 };
+  assert.equal(store.getIntegrityReport().total, 7);
 });

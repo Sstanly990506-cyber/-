@@ -898,6 +898,7 @@ class PostgresAuditTests(unittest.TestCase):
         records.upsert_record('receivables','r1',{'amount':100,'received':10})
         summary=service.dashboard_payload('fixture')['summary']
         self.assertEqual((summary['pendingOrders'],summary['lowInventory']),(51,1))
+        self.assertEqual((summary['missingNumbers'],summary['duplicateNumbers']),(150,0))
         self.assertNotIn('pendingReceivables',summary)
         with patch.object(service,'verify_session_token',return_value={'role':'finance','financeUntil':10**12}):
             self.assertEqual(service.dashboard_payload('fixture')['summary']['pendingReceivables'],1)

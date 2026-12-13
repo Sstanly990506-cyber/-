@@ -765,6 +765,10 @@ def dashboard_counts(entities, today):
             with conn.cursor() as cur:
                 cur.execute(f'''SELECT entity, COUNT(*) AS total,
                     COUNT(*) FILTER (WHERE entity='orders' AND COALESCE(data_json->>'status','未完成') NOT IN ('已完成','已送出','已取消')) AS pending,
+                    COUNT(*) FILTER (WHERE entity='orders' AND COALESCE(btrim(data_json->>'orderNumber'),'')='') AS missing,
+                    COUNT(*) FILTER (WHERE entity='orders' AND btrim(data_json->>'orderNumber')<>'')
+                      - COUNT(DISTINCT NULLIF(lower(btrim(data_json->>'orderNumber')), ''))
+                        FILTER (WHERE entity='orders') AS duplicates,
                     COUNT(*) FILTER (WHERE entity='orders' AND app_business_day(data_json->>'orderDate')=%s::date) AS today,
                     COUNT(*) FILTER (WHERE entity='inventory' AND {number('stock')} <= {number('safetyStock')}) AS low,
                     COUNT(*) FILTER (WHERE entity='receivables' AND {number('amount')} > {number('received')}) AS unpaid_receivable,
@@ -779,7 +783,11 @@ def dashboard_counts(entities, today):
         except (TypeError, ValueError):return 0
     for entity in selected:
         rows = [row['data'] for row in source.get(entity, {}).values() if not row.get('deleted')]
+        numbers = [str(row.get('orderNumber') or '').strip().lower() for row in rows] if entity == 'orders' else []
+        present = [n for n in numbers if n]
         result[entity] = {
+            'missing': len(numbers) - len(present),
+            'duplicates': len(present) - len(set(present)),
             'total': len(rows),
             'pending': sum(row.get('status', '未完成') not in {'已完成','已送出','已取消'} for row in rows),
             'today': sum(str(business_day(row.get('orderDate'))) == today for row in rows),

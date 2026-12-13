@@ -137,7 +137,7 @@ def dashboard_summary(account):
     today=datetime.now(TAIPEI).date().isoformat()
     counts=dashboard_counts(entities,today)
     summary={'financeLocked':not finance_is_unlocked(account)}
-    fields={'orders':{'pendingOrders':'pending','todayOrders':'today','ordersTotal':'total'},
+    fields={'orders':{'pendingOrders':'pending','todayOrders':'today','ordersTotal':'total','missingNumbers':'missing','duplicateNumbers':'duplicates'},
             'inventory':{'lowInventory':'low'},'receivables':{'pendingReceivables':'unpaid_receivable'},
             'payables':{'pendingPayables':'unpaid_payable'},'audits':{'auditCount':'total'}}
     for entity in entities:

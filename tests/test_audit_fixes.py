@@ -299,6 +299,8 @@ class AuditFixTests(unittest.TestCase):
             for index in range(150):records.upsert_record('orders',str(index),self.order(str(index),f'WO-{index}',status='未完成' if index == 0 or index >= 100 else '已完成'))
         for status in ['已送出','已取消']:records.upsert_record('orders',status,self.order(status,status,status=status))
         self.assertEqual(service.dashboard_payload('fixture')['summary']['pendingOrders'],51)
+        records.upsert_record('orders','new',self.order('new',' wo-0 '))
+        self.assertEqual(service.dashboard_payload('fixture')['summary']['duplicateNumbers'],1)
         service.list_entity_payload('fixture','orders',page=2)
         self.assertEqual(service.dashboard_payload('fixture')['summary']['pendingOrders'],51)
 
