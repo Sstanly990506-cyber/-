@@ -1,0 +1,23 @@
+name: Isolated backup recovery
+on:
+  push:
+    branches: [engineering/backup-41-48]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install disposable test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql postgresql-client rclone gnupg
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - name: Regression and isolated logical and PITR recovery
+        run: |
+          python3 tests/test_backup_safety.py -v
+          bash tests/backup_recovery_drill.sh logical
+          bash tests/backup_recovery_drill.sh pitr
