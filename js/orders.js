@@ -19,7 +19,7 @@ import { buildOrderFromForm as readOrderForm, fillOrderForm } from './order-form
 import { bindOrderRowInteractions } from './order-row-interactions.js?v=20261203-code-improvements-4';
 import { $, getTodayText } from './shared.js?v=20261203-code-improvements-4';
 import { removeCorrectionRow, renderAiCorrectionCenter, loadAiCorrections, exportAiCorrections } from './orders-ai-corrections.js?v=20261114-ai-corrections-1';
-import { loadEntityPage, saveOrderConfirmed, moveOrder, saveRecordConfirmed } from './store.js?v=20261203-code-improvements-4';
+import { loadEntityPage, saveOrderConfirmed, moveOrder, saveRecordConfirmed, pullServerState } from './store.js?v=20261203-code-improvements-4';
 import { calculateOrderQuote, classifyOrderPricingTier, toTaiInch, coatingTypeCode } from './pricing.js?v=20261203-code-improvements-4';
 import { applySizeNotation } from './size-notation.js?v=20261016-concise-ui-1';
 import { isCustomerPricingConfigRule, isCustomerTierPriceRule, pricingTierLabel } from './orders-pricing.js';
@@ -810,18 +810,32 @@ export function bindOrderEvents(state, saveState, renderAll) {
     if (rows.some(row=> row.status === '已送出' || row.status === status || state.outbox?.has('orders',row.id)))
       return alert('選取的工單包含已送出、狀態相同或等待儲存的工單，請重新選取。');
     if (!confirm('將以下 ' + rows.length + ' 張工單改為「' + status + '」？\n' + rows.map(r=>r.orderNumber).join('、'))) return;
+    if (rows.length > 200) return alert('一次最多更新 200 張工單。');
+    if (rows.some(row => !Number.isSafeInteger(row._updatedAt) || row._updatedAt <= 0))
+      return alert('工單版本不完整，請重新載入。');
     const token = state.authToken;
-    let done = 0;
     run.disabled = batch.disabled = action.disabled = true;
+    report.textContent = '正在確認整批交易…';
     try {
-      for (const order of rows) {
-        if (token !== state.authToken) return;
-        await saveOrderConfirmed({...order,status,updatedAt:new Date().toISOString()},order._updatedAt);
-        if (token !== state.authToken) return;
-        report.textContent = '已確認 ' + (++done) + ' / ' + rows.length;
+      const result = await writeApiJson('/api/orders/batch-status', token, {
+        orderIds: rows.map(row => row.id),
+        expectedVersions: Object.fromEntries(rows.map(row => [row.id, row._updatedAt])),
+        status,
+      }, { timeout: 60000 });
+      if (token !== state.authToken) return;
+      if (result.updated !== rows.length) throw new Error('批次結果不完整，請重新核對工單。');
+      report.textContent = '已確認整批 ' + result.updated + ' 筆。';
+      await pullServerState();
+      if (token === state.authToken) {
+        await loadEntityPage('orders', 1, state.pagination?.orders?.query || '');
       }
     } catch (error) {
-      if (token === state.authToken) report.textContent = '已確認 ' + done + ' 筆，已停止，請核對 ' + rows[done].orderNumber + '。' + error.message;
+      if (token === state.authToken) {
+        report.textContent = error.httpStatus && error.httpStatus < 500
+          ? '批次未更新：' + error.message
+          : '批次結果或清單同步待確認，請重新核對工單，勿直接重試。';
+        await pullServerState();
+      }
     } finally { run.disabled = batch.disabled = action.disabled = false; }
   };
   $('orderHelpers').onclick = () => { $('entryHelpers').hidden = !$('entryHelpers').hidden; };
