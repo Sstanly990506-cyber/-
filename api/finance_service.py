@@ -6,6 +6,7 @@ from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
 from api.finance_payments import LEDGER, apply_payment, payment_request, protect_payment_delete, actual_cashflow
+from api.finance_periods import CLOSURES, validate_month
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
 from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
@@ -34,7 +35,7 @@ def report_payload(start, end, month, pages, export, customer):
     today = datetime.now(TAIPEI).date()
     start_date, end_date = _date_range(start, end, today)
     month = month or today.isoformat()[:7]
-    if month.startswith('0000-') or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or export not in ('', 'a', 'b', 'c', 'month', 'statement', 'actual'):
+    if month.startswith('0000-') or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or export not in ('', 'a', 'b', 'c', 'month', 'statement', 'actual', 'period'):
         raise ApiError('報表月份或匯出類型無效。', 400)
     try:
         parsed_pages = tuple(int(page) for page in pages)
@@ -42,6 +43,10 @@ def report_payload(start, end, month, pages, export, customer):
             raise ValueError
     except (TypeError, ValueError):
         raise ApiError('報表頁碼無效。', 400) from None
+    if export == 'period':
+        current = get_record(CLOSURES, month) or {}
+        return {'ok': True, 'month': month, 'closed': current.get('closed') is True,
+                'version': current.get('_updatedAt', 0), 'history': current.get('history', [])}
     if export == 'actual':
         return {'ok': True, **actual_cashflow(snapshot_entities(('receivables', 'payables')), start_date, end_date)}
     customer_id = customer
@@ -67,9 +72,44 @@ def concerns_payload(start, end):
                                   money_decimal(settings.get('payableWarningDays')) or 14)}
 
 
+def period_action(payload, account):
+    if not account or account.get('role') != 'admin':
+        raise ApiError('僅管理員可以執行月結鎖定或重新開帳。', 403)
+    try:
+        month = validate_month(payload.get('month'))
+        now = datetime.now(TAIPEI)
+        closed = payload['action'] == 'closeMonth'
+        if closed and month >= now.date().isoformat()[:7]:
+            raise ValueError('只能鎖定已結束的月份。')
+        reason = str(payload.get('reason') or '').strip()
+        if not reason or len(reason) > 500:
+            raise ValueError('請提供操作原因（最多 500 字）。')
+        version = payload.get('expectedVersion')
+        if type(version) is not int or version < 0:
+            raise ValueError('請先核對月結版本。')
+        current = get_record(CLOSURES, month) or {}
+        if current.get('_updatedAt', 0) != version:
+            raise RecordConflict('月結狀態已變更，請重新查詢。')
+        if (current.get('closed') is True) == closed:
+            raise ValueError('月結狀態未變更。')
+        history = [*current.get('history', []), {
+            'closed': closed, 'reason': reason, 'actor': account.get('username') or account.get('display') or 'unknown',
+            'recordedAt': now.isoformat(),
+        }]
+        row = {'id': month, 'closed': closed, 'history': history}
+        result = write_record_batch([(CLOSURES, month, row)], expected_versions={(CLOSURES, month): version})
+        return {**result, 'month': month, 'closed': closed}
+    except RecordConflict as err:
+        raise ApiError(str(err), 409, conflict=True) from err
+    except ValueError as err:
+        raise ApiError(str(err), 400) from err
+
+
 def action_payload(payload, account=None):
     if not isinstance(payload, dict):
         raise ApiError('缺少款項資料。', 400)
+    if payload.get('action') in ('closeMonth', 'reopenMonth'):
+        return period_action(payload, account)
     entity, operation = payload.get('entity'), payload.get('action')
     if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link', 'payment') or (operation == 'link' and entity != 'receivables'):
         raise ApiError('款項操作無效。', 400)
