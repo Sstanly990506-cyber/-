@@ -14,6 +14,7 @@ from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number, outstanding_balance
 from api.finance_payments import FIELDS as PAYMENT_FIELDS, protect_payment_fields, protect_payment_delete
 from api.finance_periods import CLOSURES, FINANCE_ENTITIES, period_change
+from api.finance_prices import preserve_price_snapshot
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -1244,9 +1245,12 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                         raise RecordConflict('交易識別碼已用於其他帳款。')
         try:
             for entity, rid, data in prepared:
+                entry = current.get((entity, rid)) or {}
+                previous = entry.get('data') if not entry.get('deleted') else None
+                if entity == 'receivables':
+                    preserve_price_snapshot(previous, data)
                 if entity in PAYMENT_FIELDS and (entity, rid) != payment_event_key:
-                    entry = current.get((entity, rid)) or {}
-                    protect_payment_fields(entity, entry.get('data') if not entry.get('deleted') else None, data)
+                    protect_payment_fields(entity, previous, data)
             for entity, rid in deletes:
                 if entity in PAYMENT_FIELDS:
                     entry = current.get((entity, rid)) or {}
