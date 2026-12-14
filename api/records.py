@@ -1837,17 +1837,35 @@ def changes_since(since, limit=1000):
 
 
 def report_summary():
+    """Aggregate the complete dataset, independent of the list page limit."""
     ensure_record_storage()
-    orders = list_records('orders', 1, 500)['items']
-    receivables = list_records('receivables', 1, 500)['items']
-    payables = list_records('payables', 1, 500)['items']
-    inventory = list_records('inventory', 1, 500)['items']
+    if storage.DATABASE_URL:
+        amount = _numeric_field('amount')
+        received = _numeric_field('received')
+        paid = _numeric_field('paid')
+        stock = _numeric_field('stock')
+        safety = _numeric_field('safetyStock')
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute(f"""SELECT
+                COUNT(*) FILTER (WHERE entity='orders') AS orders_loaded,
+                COUNT(*) FILTER (WHERE entity='orders' AND COALESCE(data_json->>'status','') NOT IN ('已完成','已送出','已取消')) AS pending_orders,
+                COALESCE(SUM(GREATEST(0, {amount}-{received})) FILTER (WHERE entity='receivables'), 0) AS receivable_outstanding,
+                COALESCE(SUM(GREATEST(0, {amount}-{paid})) FILTER (WHERE entity='payables'), 0) AS payable_outstanding,
+                COUNT(*) FILTER (WHERE entity='inventory' AND {stock}<={safety}) AS low_inventory
+                FROM app_records WHERE NOT deleted AND entity IN ('orders','receivables','payables','inventory')""")
+            row = cur.fetchone()
+        return {'ok': True, 'summary': {
+            'ordersLoaded': int(row['orders_loaded']), 'pendingOrders': int(row['pending_orders']),
+            'receivableOutstanding': float(row['receivable_outstanding']),
+            'payableOutstanding': float(row['payable_outstanding']), 'lowInventory': int(row['low_inventory']),
+        }}
+    rows = snapshot_entities(('orders', 'receivables', 'payables', 'inventory'))
     return {'ok': True, 'summary': {
-        'ordersLoaded': len(orders),
-        'pendingOrders': sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),
-        'receivableOutstanding': outstanding_balance(receivables, 'received'),
-        'payableOutstanding': outstanding_balance(payables, 'paid'),
-        'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),
+        'ordersLoaded': len(rows['orders']),
+        'pendingOrders': sum(row.get('status') not in {'已完成','已送出','已取消'} for row in rows['orders']),
+        'receivableOutstanding': outstanding_balance(rows['receivables'], 'received'),
+        'payableOutstanding': outstanding_balance(rows['payables'], 'paid'),
+        'lowInventory': sum(_finite_number(row.get('stock')) <= _finite_number(row.get('safetyStock')) for row in rows['inventory']),
     }}
 
 
