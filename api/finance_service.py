@@ -5,7 +5,7 @@ from datetime import date, datetime
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
-from api.finance_payments import LEDGER, apply_payment, payment_request, protect_payment_delete
+from api.finance_payments import LEDGER, apply_payment, payment_request, protect_payment_delete, actual_cashflow
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
 from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
@@ -34,7 +34,7 @@ def report_payload(start, end, month, pages, export, customer):
     today = datetime.now(TAIPEI).date()
     start_date, end_date = _date_range(start, end, today)
     month = month or today.isoformat()[:7]
-    if month.startswith('0000-') or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or export not in ('', 'a', 'b', 'c', 'month', 'statement'):
+    if month.startswith('0000-') or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or export not in ('', 'a', 'b', 'c', 'month', 'statement', 'actual'):
         raise ApiError('報表月份或匯出類型無效。', 400)
     try:
         parsed_pages = tuple(int(page) for page in pages)
@@ -42,6 +42,8 @@ def report_payload(start, end, month, pages, export, customer):
             raise ValueError
     except (TypeError, ValueError):
         raise ApiError('報表頁碼無效。', 400) from None
+    if export == 'actual':
+        return {'ok': True, **actual_cashflow(snapshot_entities(('receivables', 'payables')), start_date, end_date)}
     customer_id = customer
     customer = ''
     if export == 'statement':
