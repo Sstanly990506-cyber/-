@@ -13,7 +13,7 @@ from api import backup_archive, line_order_choices, line_push_operations, storag
 from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number, outstanding_balance
 from api.finance_payments import FIELDS as PAYMENT_FIELDS, protect_payment_fields, protect_payment_delete
-from api.finance_periods import CLOSURES, FINANCE_ENTITIES, period_change
+from api.finance_periods import CLOSURES, FINANCE_ENTITIES, closure_record_errors, period_change
 from api.finance_prices import preserve_price_snapshot
 
 ENTITY_FIELDS = {
@@ -1643,6 +1643,8 @@ class BackupFieldError(ValueError):
 
 
 def validate_backup_fields(entity, row):
+    if entity == CLOSURES:
+        return closure_record_errors(row)
     numeric_fields = {
         'orders': ('totalPrice', 'actualCost', 'unitPrice', 'sizeLength', 'sizeWidth', 'sheetCount'),
         'receivables': ('amount', 'received'),

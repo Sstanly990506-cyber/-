@@ -1,5 +1,5 @@
 """Accounting-period policy used by the record transaction."""
-from datetime import date
+from datetime import date, datetime
 from api.business_dates import business_day
 
 CLOSURES = 'financeClosures'
@@ -22,6 +22,39 @@ def validate_month(value):
     except ValueError:
         raise ValueError('月份格式無效。') from None
     return value
+
+
+def closure_record_errors(row):
+    """Check the persisted month-closure format before accepting a backup."""
+    errors = []
+    try:
+        validate_month(row.get('id'))
+    except ValueError:
+        errors.append(('id', '月結月份格式無效'))
+    if type(row.get('closed')) is not bool:
+        errors.append(('closed', '月結狀態必須為布林值'))
+    history = row.get('history')
+    if not isinstance(history, list) or not history:
+        errors.append(('history', '月結歷史須為非空清單'))
+        return errors
+    for event in history:
+        if not isinstance(event, dict) or type(event.get('closed')) is not bool:
+            errors.append(('history', '月結歷史含有無效狀態'))
+            return errors
+        if any(not isinstance(event.get(key), str) or not event[key].strip()
+               for key in ('actor', 'reason', 'recordedAt')):
+            errors.append(('history', '月結歷史缺少操作者、原因或時間'))
+            return errors
+        try:
+            recorded_at = datetime.fromisoformat(event['recordedAt'])
+            if recorded_at.utcoffset() is None:
+                raise ValueError()
+        except (ValueError, OverflowError):
+            errors.append(('history', '月結歷史時間格式無效'))
+            return errors
+    if type(row.get('closed')) is bool and history[-1]['closed'] != row['closed']:
+        errors.append(('history', '月結最新歷史與目前狀態不一致'))
+    return errors
 
 
 def period_change(entity, previous, proposed, closed, *, payment=False):
