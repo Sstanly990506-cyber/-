@@ -10,6 +10,7 @@ from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
 from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
 from api.finance_payments import protect_payment_fields, protect_payment_delete
+from api.finance_prices import PRICE_SNAPSHOT, price_snapshot
 from api.operations_summary import summarize_operations
 from api.records import customer_ids_by_name, snapshot_entity
 from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
@@ -325,12 +326,16 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                 validate_finance_amounts(entity, payload, previous)
                 protect_payment_fields(entity, previous, payload)
             if entity == 'receivables':
+                if not previous:
+                    payload.pop(PRICE_SNAPSHOT, None)
                 linked_id = payload.get('orderId')
                 if linked_id and linked_id != (previous or {}).get('orderId'):
                     linked_order = get_record('orders', linked_id)
                     if not linked_order:
                         raise ApiError('找不到要關聯的工單，請重新核對應收款。', 409, conflict=True)
                     guards[('orders', linked_id)] = linked_order['_updatedAt']
+                    if not previous:
+                        payload[PRICE_SNAPSHOT] = price_snapshot(linked_order, datetime.now(timezone.utc).isoformat())
                 name = str(payload.get('customer') or '').strip()
                 matched = customer_ids_by_name([name], include_inactive=True).get(name.lower()) if name else None
                 if matched:
