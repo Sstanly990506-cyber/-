@@ -8,6 +8,8 @@ umask 077
 state=${BACKUP_STATE_DIR:-${STATE_DIRECTORY:-}}
 if [[ -n $state ]]; then
   [[ -d $state && -w $state ]] || exit 2
+  exec 9>"$state/backup.lock"
+  flock -n 9 || { echo "Backup already running" >&2; exit 1; }
 fi
 started=$(date +%s)
 tmp=$(mktemp -d)
@@ -41,13 +43,15 @@ if [[ $stream_ok != 1 || $validation_ok != 1 || ! -s $tmp/$name ]]; then
   echo 'Backup stream, archive validation or encryption failed' >&2
   exit 1
 fi
+digest=$(sha256sum <"$tmp/$name")
+digest=${digest%% *}
 target="${BACKUP_REMOTE%/}/$name"
 rclone copyto --immutable "$tmp/$name" "$target"
 rclone cat "$target" | cmp - "$tmp/$name"
 # Publish success atomically only after verified remote readback.
 if [[ -n $state ]]; then
   marker=$(mktemp "$state/.last-success.XXXXXX")
-  printf '%s %s %s\n' "$started" "$(date +%s)" "$name" >"$marker"
+  printf '%s %s %s %s\n' "$started" "$(date +%s)" "$name" "$digest" >"$marker"
   mv -f -- "$marker" "$state/last-success"
   marker=
 fi
