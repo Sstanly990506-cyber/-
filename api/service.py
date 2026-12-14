@@ -4,7 +4,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from api.inventory_quantities import quantity, unit_key, converted_quantities
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
 from api import backup_service, finance_service, storage
 from api.errors import ApiError
@@ -323,6 +323,20 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         guards={(entity,record_id):int((previous or {}).get('_updatedAt') or 0)}
         if entity != 'orders':
             if entity == 'inventory':
+                convert = payload.pop('_convertUnit', False)
+                if type(convert) is not bool:
+                    raise ApiError('單位換算選項無效。', 400)
+                payload = {**(previous or {}), **payload}
+                payload.pop('_updatedAt', None)
+                if previous and unit_key(payload.get('unit')) != unit_key(previous.get('unit')):
+                    if not convert:
+                        raise ApiError('變更庫存單位必須明確確認換算。', 409, conflict=True)
+                    for field in ('stock', 'safetyStock'):
+                        if quantity(payload.get(field), legacy=True) != quantity(previous.get(field), legacy=True):
+                            raise ApiError('請先換算單位，再另行調整庫存數量。', 400)
+                    payload.update(converted_quantities(previous, payload.get('unit')))
+                elif convert:
+                    raise ApiError('請選擇不同的庫存單位。', 400)
                 validate_inventory_quantities(payload)
             if entity in FINANCE_FIELDS:
                 validate_finance_amounts(entity, payload, previous)
@@ -344,6 +358,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             record_stage('save_prepare', started)
             write_started = time.perf_counter()
             writes = [(entity,record_id,payload)]
+            if entity == 'inventory':
+                writes.extend(inventory_audit_writes(account, record_id, previous, payload, '庫存儲存'))
             if entity == 'priceRules':
                 for key, label in [('unitPrice','客戶單價'), ('tierBounds','尺寸級距')]:
                     if (previous or {}).get(key) == payload.get(key):
@@ -375,20 +391,28 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
     except ValueError as err:raise ApiError(str(err),400) from err
 
 def validate_inventory_quantities(row, *, required=False, label='庫存'):
-    """Validate JSON numeric quantities without changing their storage format."""
     for field in ('stock', 'safetyStock'):
         if not required and field not in row:
             continue
-        value = row.get(field)
         try:
-            if type(value) not in (int, float):
-                raise ValueError()
-            quantity = Decimal(value) if type(value) is int else Decimal(str(value))
-            # Existing reports and clients still consume JSON numbers.
-            if not quantity.is_finite() or quantity < 0 or not math.isfinite(float(quantity)):
-                raise ValueError()
-        except (InvalidOperation, ValueError, OverflowError):
-            raise ApiError(f'{label}：庫存與安全庫存須為有效的非負數字。', 400) from None
+            quantity(row.get(field))
+        except ValueError as err:
+            raise ApiError(f'{label}：{err}', 400) from None
+
+
+def inventory_audit_writes(account, record_id, previous, current, device):
+    """Append stock changes to the existing audit stream in the same transaction."""
+    previous, current = previous or {}, current or {}
+    fields = ('stock', 'safetyStock', 'unit')
+    if all(previous.get(field) == current.get(field) for field in fields):
+        return []
+    rid = str(uuid.uuid4())
+    return [('audits', rid, dict(id=rid, recordId=record_id,
+        orderNumber=current.get('material') or previous.get('material') or previous.get('name'),
+        field='庫存異動', before={key: previous.get(key) for key in fields},
+        after={key: current.get(key) for key in fields},
+        changedAt=datetime.now(timezone.utc).isoformat(),
+        user=account.get('display') or account.get('username'), device=device))]
 
 
 def inventory_export_payload(token, query='', page=1, after_tick='', after_id='', snapshot='', inventory_sort=''):
@@ -402,7 +426,7 @@ def inventory_export_payload(token, query='', page=1, after_tick='', after_id=''
 
 
 def inventory_import_payload(token, payload):
-    require_entity_access(token, 'inventory')
+    account = require_entity_access(token, 'inventory')
     rows = payload.get('items') if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ApiError('請匯入 1 至 10,000 筆庫存資料。', 400)
@@ -436,16 +460,24 @@ def inventory_import_payload(token, payload):
         record_id = previous.get('id') or str(uuid.uuid4())
         guards[('inventory', record_id)] = int(previous.get('_updatedAt') or 0)
         values = {field: str(row.get(field) or '').strip() for field in ('unit', 'category', 'note')}
-        values['unit'] = values['unit'] or 'kg'
+        values['unit'] = values['unit'] or previous.get('unit') or 'kg'
+        if previous and unit_key(previous.get('unit')) != unit_key(values['unit']):
+            try:
+                converted = converted_quantities(previous, values['unit'])
+            except ValueError as err:
+                raise ApiError(f'第 {index} 列：{err}', 400) from None
+            if any(quantity(row[field]) != quantity(converted[field]) for field in converted):
+                raise ApiError(f'第 {index} 列：單位及數量不可同時任意變更，請先完成等量換算。', 400)
         data = {**previous, **values, 'material': name, 'stock': row['stock'],
                 'safetyStock': row['safetyStock'], 'updatedAt': changed_at}
         data.pop('_updatedAt', None)
         writes.append(('inventory', record_id, data))
+        writes.extend(inventory_audit_writes(account, record_id, previous, data, '庫存匯入'))
     try:
         write_record_batch(writes, expected_versions=guards, unique_inventory=True)
     except RecordConflict as err:
         raise ApiError(f'{err} 整份庫存匯入未寫入，請重新核對後再試。', 409, conflict=True) from err
-    return {'ok': True, 'imported': len(writes)}
+    return {'ok': True, 'imported': len(rows)}
 
 
 def reorder_orders_payload(token, payload):
