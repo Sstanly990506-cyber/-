@@ -8,11 +8,11 @@ from api import backup_service, finance_service, storage
 from api.errors import ApiError
 from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
-from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
+from api.finance_amounts import FINANCE_FIELDS, validate_finance_amounts
 from api.finance_payments import protect_payment_fields, protect_payment_delete
 from api.finance_prices import PRICE_SNAPSHOT, price_snapshot
 from api.operations_summary import summarize_operations
-from api.records import customer_ids_by_name, snapshot_entity
+from api.records import customer_ids_by_name, snapshot_entity, report_summary
 from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
 from api.order_service import adjusted_receivable_terms, keep_receivable
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_document_layout, normalize_recognized_order, recognize_order_image, relevant_order_corrections
@@ -687,14 +687,7 @@ def operations_summary_payload(token):
 def report_payload(token):
     account=require_account(token)
     require_finance(account)
-    orders=_all_records('orders');receivables=_all_records('receivables');payables=_all_records('payables');inventory=_all_records('inventory')
-    return {'ok': True, 'summary': {
-        'ordersLoaded': len(orders),
-        'pendingOrders': sum(row.get('status') not in {'已完成', '已送出', '已取消'} for row in orders),
-        'receivableOutstanding': outstanding_balance(receivables, 'received'),
-        'payableOutstanding': outstanding_balance(payables, 'paid'),
-        'lowInventory': sum(_number(row.get('stock')) <= _number(row.get('safetyStock')) for row in inventory),
-    }}
+    return report_summary()
 
 
 def finance_overview_payload(token, start=None, end=None):
