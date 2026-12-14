@@ -13,6 +13,7 @@ from api import backup_archive, line_order_choices, line_push_operations, storag
 from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number
 from api.inventory_quantities import legacy_quantity, difference
+from api.inventory_ledger import install_postgres_ledger, local_movement
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -294,7 +295,7 @@ def ensure_record_storage():
         RECORD_STORAGE_READY = True
 
 
-RECORD_SCHEMA_VERSION = 8
+RECORD_SCHEMA_VERSION = 9
 
 
 def _record_schema_version(cur):
@@ -317,8 +318,9 @@ def migrate_record_schema():
         cur.execute('''CREATE TABLE IF NOT EXISTS app_order_history (
             order_id TEXT NOT NULL, version BIGINT NOT NULL, snapshot JSONB NOT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE,
             PRIMARY KEY(order_id,version))''')
-        if version in (6, 7):
+        if version in (6, 7, 8):
             line_push_operations.ensure_table(cur)
+            install_postgres_ledger(cur)
             cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
             return
         cur.execute('''CREATE TABLE IF NOT EXISTS app_records (
@@ -376,6 +378,7 @@ def migrate_record_schema():
         cur.execute("""CREATE INDEX IF NOT EXISTS app_records_visible_order_number_idx
             ON app_records ((btrim(data_json->>'orderNumber')))
             WHERE entity='orders' AND NOT deleted""")
+        install_postgres_ledger(cur)
         _migrate_postgres_once(cur)
         cur.execute('CREATE TABLE IF NOT EXISTS app_record_schema_versions (version INTEGER PRIMARY KEY)')
         cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
@@ -427,7 +430,8 @@ def _migrate_local_once():
             records[entity] = {}
             for index, row in enumerate(legacy.get(field) or []):
                 record_id = _record_id(entity, row, index)
-                records[entity][record_id] = {'data': row, 'updatedAt': tick, 'deleted': False}
+                saved = {'data': row, 'updatedAt': tick, 'deleted': False}
+                records[entity][record_id] = local_movement(None, saved, 'migration-baseline') if entity == 'inventory' else saved
         _write_local(records)
 
 
@@ -1151,7 +1155,7 @@ def deleted_orders(record_id=None, before=None):
 
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
                        unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
-                       deleting_order_link=None, restore_order=None):
+                       deleting_order_link=None, restore_order=None, inventory_actor=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1282,6 +1286,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 with conn.cursor() as cur:
                     entities = {entity for entity, _, _ in prepared}
                     entities.update(entity for entity, _ in deletes)
+                    if 'inventory' in entities and inventory_actor:
+                        cur.execute("SELECT set_config('sanqing.inventory_actor', %s, true)", (str(inventory_actor),))
                     if deleting_order_link:
                         entities.add('receivables')
                     # Guards without writes need a stable version, but can share
@@ -1375,12 +1381,17 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                     history = saved['history'] = old.get('history', [])
                     if old and not old.get('deleted'):
                         history.append([old['updatedAt'], old['data']])
+                if entity == 'inventory':
+                    saved = local_movement(old or None, saved, inventory_actor)
                 records[entity][record_id] = saved
             for entity, record_id in deletes:
                 row=records.setdefault(entity,{}).setdefault(record_id,{'data':{}})
                 if entity == 'orders' and not row.get('deleted'):
                     row['data']['_recycledAt'] = tick
+                previous = dict(row)
                 row.update({'updatedAt':tick,'deleted':True})
+                if entity == 'inventory':
+                    local_movement(previous, row, inventory_actor)
             _write_local(records)
             from api.realtime import notify
             notify()
@@ -1497,7 +1508,9 @@ def upsert_record(entity, record_id, data):
         with RECORDS_LOCK:
             records = _load_local()
             tick = local_record_tick(records)
-            records.setdefault(entity, {})[record_id] = {'data': payload, 'updatedAt': tick, 'deleted': False}
+            table = records.setdefault(entity, {})
+            saved = {'data': payload, 'updatedAt': tick, 'deleted': False}
+            table[record_id] = local_movement(table.get(record_id), saved) if entity == 'inventory' else saved
             _write_local(records)
     return {'ok': True, 'id': record_id, 'updatedAt': tick}
 
@@ -1516,7 +1529,10 @@ def delete_record(entity, record_id):
             records = _load_local()
             tick = local_record_tick(records)
             value = records.setdefault(entity, {}).setdefault(record_id, {'data': {}})
+            previous = dict(value)
             value.update({'deleted': True, 'updatedAt': tick})
+            if entity == 'inventory':
+                local_movement(previous, value)
             _write_local(records)
     return {'ok': True, 'id': record_id, 'updatedAt': tick}
 
@@ -1546,7 +1562,10 @@ def clear_records(entities=None):
                         continue
                     tick += 1
                     counts[entity] += 1
+                    previous = dict(value)
                     value.update({'deleted': True, 'updatedAt': tick})
+                    if entity == 'inventory':
+                        local_movement(previous, value, 'clear-records')
             _write_local(records)
     return {'ok': True, 'cleared': counts, 'updatedAt': tick}
 
@@ -1718,10 +1737,14 @@ def restore_records(records_by_entity, state_updates=None, request_id=None):
             for entity in selected:
                 for row in records.setdefault(entity, {}).values():
                     tick += 1
+                    previous_row = dict(row)
                     row.update({'deleted': True, 'updatedAt': tick})
+                    if entity == 'inventory':
+                        local_movement(previous_row, row, 'backup-restore')
             for entity, record_id, payload in prepared:
                 tick += 1
-                records[entity][record_id] = {'data': payload, 'deleted': False, 'updatedAt': tick}
+                saved = {'data': payload, 'deleted': False, 'updatedAt': tick}
+                records[entity][record_id] = local_movement(records[entity].get(record_id), saved, 'backup-restore') if entity == 'inventory' else saved
                 restored[entity] += 1
             paths = [backup_archive.archive_path(), RECORDS_PATH] + ([storage.LOCAL_STATE_PATH] if state_updates is not None else [])
             originals = {path: path.read_bytes() if path.exists() else None for path in paths}
@@ -1789,3 +1812,23 @@ def order_history(rid):
             return [(r['version'], r['snapshot']) for r in cur.fetchall()]
     with RECORDS_LOCK:
         return _load_local().get('orders', {}).get(rid, {}).get('history', [])[-30:][::-1]
+
+
+def inventory_movements(record_id, before=None, limit=50):
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT movement_id, version, before_snapshot, after_snapshot, actor, changed_at
+                FROM app_inventory_movements WHERE inventory_id=%s
+                AND (%s::bigint IS NULL OR movement_id < %s::bigint)
+                ORDER BY movement_id DESC LIMIT %s""", (record_id, before, before, limit + 1))
+            rows = [{'movementId': r['movement_id'], 'version': r['version'],
+                     'before': r['before_snapshot'], 'after': r['after_snapshot'],
+                     'actor': r['actor'], 'changedAt': r['changed_at'].isoformat()} for r in cur.fetchall()]
+    else:
+        with RECORDS_LOCK:
+            item = _load_local().get('inventory', {}).get(record_id) or {}
+            rows = [r for r in reversed(item.get('inventoryHistory', []))
+                    if before is None or r['movementId'] < before][:limit + 1]
+    return {'ok': True, 'items': rows[:limit],
+            'nextCursor': rows[limit - 1]['movementId'] if len(rows) > limit else None}
