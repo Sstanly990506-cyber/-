@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
 from api.finance_aging import aging_fields
+from api.finance_anomalies import finance_anomalies
 from api.finance_overview import finance_overview, linked_receivables, range_receivables, within_dates
 from api.errors import ApiError
 from api.records import finance_overview_rows, list_records
@@ -90,6 +91,7 @@ def concerns(start, end, today, receivable_days, payable_days):
         'remaining': float(sum((row['remain'] for row in receivables if not row.get('needsReview')), ZERO)),
         'overdue': list(_amounts(overdue[:50])), 'overdueCount': len(overdue), 'audits': audits, 'dueCount': len(due), 'dueSoon': list(_amounts(due[:50])),
         'reviewReceivables': list(_amounts(review_receivables)),
+        'anomalies': finance_anomalies(rows, start, end),
         'aging': {key: {'count': bucket['count'], 'amount': float(bucket['amount'])} for key, bucket in aging.items()},
         'receivables': list(_amounts(sorted(unpaid_receivables, key=lambda row: row['remain'], reverse=True)[:8])),
         'payables': list(_amounts(sorted(unpaid_payables, key=lambda row: row['unpaid'], reverse=True)[:8])),
