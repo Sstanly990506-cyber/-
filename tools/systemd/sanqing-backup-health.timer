@@ -1,0 +1,7 @@
+[Unit]
+Description=Hourly Sanqing backup freshness check
+[Timer]
+OnCalendar=hourly
+Persistent=true
+[Install]
+WantedBy=timers.target
