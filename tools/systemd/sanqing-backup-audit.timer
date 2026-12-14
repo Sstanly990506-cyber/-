@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily Sanqing remote backup checksum audit
+[Timer]
+OnCalendar=*-*-* 12:00:00 Asia/Taipei
+Persistent=true
+[Install]
+WantedBy=timers.target
