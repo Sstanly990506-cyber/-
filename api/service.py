@@ -26,6 +26,8 @@ STATE_FIELD_VIEW={'glossOptions':'ordersView','customers':'customersView','order
 def require_account(token):
     account=verify_session_token(token)
     if not account:raise ApiError('login required',401)
+    from api import security_audit
+    security_audit.bind(account)
     return account
 def finance_is_unlocked(account):
     return float((account or {}).get('financeUntil') or 0) > time.time()

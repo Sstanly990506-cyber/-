@@ -1,5 +1,6 @@
 """Shared API route table for Flask, Vercel, and the built-in HTTP server."""
 from api.log_service import log_page_payload, import_audits_payload, mark_events_read_payload
+from api.security_audit import list_payload as security_audit_payload
 from api.presence import presence_payload
 from api.order_draft_key import line_push_key_payload, order_draft_key_payload
 
@@ -69,6 +70,7 @@ def log_filters(query):
 
 
 GET_ROUTES = {
+    '/api/logs/security-audit': lambda token, query: (security_audit_payload, (token, query_value(query,'beforeTick'), query_value(query,'beforeId'))),
     '/api/customer-activity': lambda token, query: (customer_activity, (token, query_value(query, 'customerId'))),
     '/api/admin/order-versions': lambda token, query: (order_versions, (token, query_value(query,'number'))),
     '/api/admin/deleted-orders': lambda token, query: (recycle_page, (token,*cursor_values(query))),

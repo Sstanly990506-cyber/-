@@ -15,6 +15,9 @@ class AuthControlsTests(unittest.TestCase):
             item = patch.object(storage, key, value)
             item.start()
             self.addCleanup(item.stop)
+        from api import records
+        for key,value in [('RECORDS_PATH',Path(temporary.name)/'records.json'),('RECORD_STORAGE_READY',True)]:
+            item=patch.object(records,key,value);item.start();self.addCleanup(item.stop)
         self.user = {'id':'u1','username':'operator','usernameKey':'operator','password':storage.hash_password('password123'),
                      'role':'admin','allowedViews':[], 'sessionVersion':'v1'}
         item = patch.object(storage, 'read_users', return_value=[self.user])
@@ -96,3 +99,35 @@ class AdminApprovalTests(AuthControlsTests):
                 with self.assertRaises(ApiError) as caught:
                     service.upsert_entity_payload('token',entity,'record',{})
                 self.assertEqual(caught.exception.status,403)
+
+
+class SecurityAuditTests(AuthControlsTests):
+    def test_atomic_record_evidence_redacts_sensitive_fields_and_is_not_in_feed(self):
+        from api import security_audit,records
+        context=security_audit.begin('test-write')
+        try:
+            security_audit.bind(self.user)
+            records.write_record_batch([('inventory','fixture',{'stock':3,'note':'private-contact'})])
+            records.write_record_batch([('inventory','fixture',{'stock':8,'note':'another-private-contact'})])
+        finally:
+            security_audit.end(context)
+        token=storage.create_session_token(self.user)
+        result=security_audit.list_payload(token)
+        self.assertEqual(len(result['items']),2)
+        latest=result['items'][0]
+        self.assertEqual(latest['before']['stock'],3)
+        self.assertEqual(latest['after']['stock'],8)
+        self.assertEqual(latest['actorId'],'u1')
+        self.assertNotIn('private-contact',str(result))
+        self.assertNotEqual(latest['before']['redactedFieldsDigest'],latest['after']['redactedFieldsDigest'])
+        self.assertNotIn(security_audit.ENTITY,[c['entity'] for c in records.changes_since(0)['changes']])
+        records.clear_records()
+        self.assertEqual(len(security_audit.list_payload(token)['items']),2)
+
+    def test_unprivileged_security_audit_read_is_denied(self):
+        from api import security_audit
+        self.user['role']='viewer'
+        self.user['allowedViews']=['auditView']
+        with self.assertRaises(ApiError) as caught:
+            security_audit.list_payload(storage.create_session_token(self.user))
+        self.assertEqual(caught.exception.status,403)

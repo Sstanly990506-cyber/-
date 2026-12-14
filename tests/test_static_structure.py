@@ -177,7 +177,8 @@ class StaticStructureTests(unittest.TestCase):
         store = (ROOT / 'js' / 'store.js').read_text(encoding='utf-8')
         self.assertIn('pageSize=100', store)
         self.assertIn('/api/changes', store)
-        self.assertIn("localStorage.setItem('uiSettings'", store)
+        self.assertNotIn("localStorage.setItem('uiSettings'", store)
+        self.assertIn("localStorage.removeItem('uiSettings'", store)
         self.assertNotIn("localStorage.setItem('orders'", store)
 
     def test_login_does_not_wait_for_all_entity_pages(self):

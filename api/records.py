@@ -1155,6 +1155,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                        deleting_order_link=None, restore_order=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
+    from api import security_audit
     prepared = []
     for entity, record_id, data in writes:
         if entity not in ENTITY_FIELDS or not record_id or not isinstance(data, dict):
@@ -1331,6 +1332,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                         for row in cur.fetchall():
                             current[('inventory', row['record_id'])] = {'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': False}
                     validate(current)
+                    evidence = security_audit.capture_postgres(cur,prepared,deletes)
                     tick = allocate_record_tick(cur)
                     edited = [rid for entity, rid, _ in prepared if entity == 'orders'
                               and expected_versions.get((entity, rid)) != 0]
@@ -1357,6 +1359,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                                 THEN jsonb_set(data_json,'{_recycledAt}',to_jsonb(%s::bigint))
                                 ELSE data_json END WHERE entity=%s AND record_id=%s""",
                                         ((tick, tick, entity, record_id) for entity, record_id in deletes))
+                    security_audit.append_postgres(cur,evidence,tick)
     else:
         with RECORDS_LOCK:
             records = _load_local()
@@ -1364,6 +1367,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             if auto_order_prefix:
                 assign_number(entry['data'].get('orderNumber') for entry in records.get('orders', {}).values())
             validate({(entity, rid): row for entity, rows in records.items() for rid, row in rows.items()})
+            evidence = security_audit.capture_local(records,prepared,deletes)
             for entity, record_id, data in prepared:
                 if (unique_inventory or customer_writes) and len(prepared) > 1:
                     tick += 1
@@ -1379,6 +1383,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 if entity == 'orders' and not row.get('deleted'):
                     row['data']['_recycledAt'] = tick
                 row.update({'updatedAt':tick,'deleted':True})
+            security_audit.append_local(records,evidence,tick)
             _write_local(records)
             from api.realtime import notify
             notify()
@@ -1746,13 +1751,15 @@ def changes_since(since, limit=1000):
         with storage.get_read_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute('''SELECT entity, record_id, data_json, updated_at, deleted FROM app_records
-                    WHERE updated_at > %s ORDER BY updated_at ASC FETCH FIRST %s ROWS WITH TIES''', (since, limit))
+                    WHERE entity <> '_securityAudit' AND updated_at > %s ORDER BY updated_at ASC FETCH FIRST %s ROWS WITH TIES''', (since, limit))
                 rows = cur.fetchall() or []
         changes = [{'entity': row['entity'], 'id': row['record_id'], 'data': row['data_json'], 'updatedAt': int(row['updated_at']), 'deleted': bool(row['deleted'])} for row in rows]
     else:
         with RECORDS_LOCK:
             records = _load_local()
         for entity, values in records.items():
+            if entity == '_securityAudit':
+                continue
             for rid, value in values.items():
                 if int(value.get('updatedAt') or 0) > since:
                     changes.append({'entity': entity, 'id': rid, 'data': value.get('data') or {}, 'updatedAt': int(value.get('updatedAt') or 0), 'deleted': bool(value.get('deleted'))})

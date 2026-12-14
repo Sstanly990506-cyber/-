@@ -98,6 +98,8 @@ def run_service_operation(operation, error_type, *args):
     status = 500
     stages = []
     context = _request_stages.set(stages)
+    from api import security_audit
+    audit_context = security_audit.begin(getattr(operation, '__name__', 'unknown'))
     try:
         payload = operation(*args)
         status = 200
@@ -107,6 +109,7 @@ def run_service_operation(operation, error_type, *args):
     except Exception:
         payload = unexpected_error_response()
     finally:
+        security_audit.end(audit_context)
         _request_stages.reset(context)
     elapsed = (time.perf_counter() - started) * 1000
     if elapsed >= 500:

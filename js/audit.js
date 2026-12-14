@@ -2,7 +2,7 @@ import { $, downloadCsv, formatBusinessTimestamp, escapeHtml } from './shared.js
 
 import { createLogPages } from './log-pages.js?v=20261203-code-improvements-4';
 import { createBusyAction } from './busy-action.js?v=20261203-code-improvements-4';
-import { writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
+import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
 
 export function parseAuditCsv(text) {
   const rows = [];
@@ -104,4 +104,22 @@ export function bindAuditEvents(state) {
     }
   });
   if (input) input.disabled = state.userRole !== 'admin';
+  const anchor = $('exportAuditBtn');
+  if (anchor && ['admin','audit'].includes(state.userRole) && !$('exportSecurityAuditBtn')) {
+    const button=document.createElement('button');
+    button.id='exportSecurityAuditBtn';
+    button.className=anchor.className;
+    button.type='button';
+    button.textContent='伺服器稽核（最近 100 筆）';
+    anchor.after(button);
+    button.addEventListener('click', async () => {
+      const token=state.authToken;
+      try {
+        const data=await readApiJson('/api/logs/security-audit',token);
+        if (token!==state.authToken) return;
+        downloadCsv('security-audit.csv', [['時間','操作帳號 ID','角色','操作','資料類別','資料識別','修改前','修改後','結果'],
+          ...data.items.map(row=>[new Date(row.changedAt).toISOString(),row.actorId,row.actorRole,row.operation,row.entity,row.recordRef||'',JSON.stringify(row.before??null),JSON.stringify(row.after??null),row.outcome||''])]);
+      } catch(error) { if(token===state.authToken) alert('伺服器稽核讀取失敗：'+error.message); }
+    });
+  }
 }

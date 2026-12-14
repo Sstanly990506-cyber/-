@@ -112,5 +112,17 @@ def require_approval(token, scope, approval):
 
 
 def protected_operation(operation, args, token, scope, approval):
-    require_approval(token, scope, approval)
-    return operation(*args)
+    account = require_approval(token, scope, approval)
+    from api import security_audit
+    import logging
+    security_audit.bind(account)
+    security_audit.admin_event(account,scope,'attempt')
+    try:
+        result=operation(*args)
+    except Exception:
+        try: security_audit.admin_event(account,scope,'failed')
+        except Exception: logging.getLogger(__name__).error('Could not append failed admin operation outcome')
+        raise
+    try: security_audit.admin_event(account,scope,'success')
+    except Exception: logging.getLogger(__name__).error('Could not append committed admin operation outcome')
+    return result
