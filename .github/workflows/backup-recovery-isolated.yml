@@ -10,12 +10,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install disposable test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql postgresql-client rclone gnupg
           echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - name: Syntax checks
+        run: |
+          for script in tools/backup_offsite.sh tools/backup_health.sh tools/backup_alert.sh tests/backup_recovery_drill.sh; do bash -n "$script"; done
+          python3 -m py_compile tools/backup_retention.py tests/test_backup_safety.py
       - name: Regression and isolated logical and PITR recovery
         run: |
           python3 tests/test_backup_safety.py -v
