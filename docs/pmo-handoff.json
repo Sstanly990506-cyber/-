@@ -1,0 +1,87 @@
+{
+  "base": "1fa2f19b5d0c8219b7cc66dc234ba0269c36a0be",
+  "status": "snapshot, not final acceptance",
+  "groups": [
+    {
+      "id": "01",
+      "branch": "engineering/pmo-closure-validation-20261214",
+      "head": "a7089f99f9c893cee459b322012392c543f835ba",
+      "changed": 21,
+      "notes": "Finance original plus two corrective branches; use this descendant only after current CI passes."
+    },
+    {
+      "id": "02",
+      "branch": "security/task-11-20-20261214",
+      "head": "27d3ce63a6e82b6e289d0f53e8b96a008d3655c7",
+      "changed": 32
+    },
+    {
+      "id": "03",
+      "branch": "fix/workorders-inventory-21-30",
+      "head": "1e809d656d8006b036983abb688cefc028ff2b93",
+      "changed": 14
+    },
+    {
+      "id": "04",
+      "branch": "perf/tasks-31-40-20261214",
+      "head": "3e48cba2a38724ad2cc7cc5e05b60c2590aa8711",
+      "changed": 17
+    },
+    {
+      "id": "05",
+      "branch": "engineering/backup-41-48",
+      "head": "ce11393fac51f3e95511807eefd0803c537897e5",
+      "changed": 15
+    },
+    {
+      "id": "06",
+      "branch": "engineering/tasks-49-60",
+      "head": "31bcfc801c49d637eac94708d4b73fe915da2603",
+      "changed": 22
+    }
+  ],
+  "unique_paths": 108,
+  "shared_paths": {
+    "api/records.py": [
+      "01",
+      "02",
+      "03",
+      "04"
+    ],
+    "api/service.py": [
+      "01",
+      "02",
+      "03"
+    ],
+    "api/order_service.py": [
+      "01",
+      "03"
+    ],
+    "api/routes.py": [
+      "02",
+      "03",
+      "06"
+    ],
+    "api/_common.py": [
+      "02",
+      "06"
+    ],
+    "api/http_server.py": [
+      "02",
+      "06"
+    ],
+    "api_server.py": [
+      "02",
+      "06"
+    ],
+    "js/main.js": [
+      "02",
+      "04"
+    ],
+    "js/store.js": [
+      "02",
+      "04"
+    ]
+  },
+  "integration_tested": false
+}
