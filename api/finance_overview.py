@@ -68,7 +68,8 @@ def linked_receivables(rows):
             if receipt.get('amount') is not None:
                 linked['amount'] = money_decimal(receipt['amount'])
             linked.update(key=key, receivableId=receipt['id'], _updatedAt=receipt.get('_updatedAt', 0),
-                          date=receipt.get('date') or linked['date'], customer=receipt.get('customer') or linked['customer'],
+                          date=receipt.get('date') or linked['date'], dueDate=receipt.get('dueDate'),
+                          customer=receipt.get('customer') or linked['customer'],
                           received=money_decimal(receipt.get('received')))
             items[('receipt', receipt['id'])] = linked
     return list(items.values())
