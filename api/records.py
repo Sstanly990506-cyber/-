@@ -13,6 +13,7 @@ from api import backup_archive, line_order_choices, line_push_operations, storag
 from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number, outstanding_balance
 from api.finance_payments import FIELDS as PAYMENT_FIELDS, protect_payment_fields, protect_payment_delete
+from api.finance_periods import CLOSURES, FINANCE_ENTITIES, period_change
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -26,6 +27,7 @@ ENTITY_FIELDS = {
     'aiCorrections': 'aiCorrections',
     'lineDestinations': 'lineDestinations',
     'lineTaskHistory': 'lineTaskHistory',
+    CLOSURES: CLOSURES,
 }
 RECORDS_PATH = storage.DATA_DIR / 'records.json'
 RECORDS_LOCK = Lock()
@@ -1170,7 +1172,9 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
     expected_versions = expected_versions or {}
     finance_keys = {(entity, rid) for entity, rid, _ in prepared if entity in PAYMENT_FIELDS}
     finance_keys.update((entity, rid) for entity, rid in deletes if entity in PAYMENT_FIELDS)
-    wanted_keys = set(expected_versions) | finance_keys
+    period_keys = {(entity, rid) for entity, rid, _ in prepared if entity in FINANCE_ENTITIES}
+    period_keys.update((entity, rid) for entity, rid in deletes if entity in FINANCE_ENTITIES)
+    wanted_keys = set(expected_versions) | finance_keys | period_keys
     payment_id = None
     if payment_event_key is not None:
         if payment_event_key not in finance_keys or payment_event_key not in expected_versions:
@@ -1216,6 +1220,22 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             if actual != expected:
                 raise RecordConflict('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。')
             tick = max(tick, actual + 1)
+        if period_keys:
+            closed = {rid for (entity, rid), entry in current.items()
+                      if entity == CLOSURES and not entry.get('deleted') and entry.get('data', {}).get('closed') is True}
+            try:
+                for entity, rid, data in prepared:
+                    if (entity, rid) in period_keys:
+                        entry = current.get((entity, rid)) or {}
+                        period_change(entity, entry.get('data') if not entry.get('deleted') else None,
+                                      data, closed, payment=(entity, rid) == payment_event_key)
+                for entity, rid in deletes:
+                    if (entity, rid) in period_keys:
+                        entry = current.get((entity, rid)) or {}
+                        if not entry.get('deleted'):
+                            period_change(entity, entry.get('data'), None, closed)
+            except ValueError as err:
+                raise RecordConflict(str(err)) from err
         if payment_id is not None:
             for key, entry in current.items():
                 if key[0] in PAYMENT_FIELDS and key != payment_event_key:
@@ -1317,6 +1337,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                     # Guards without writes need a stable version, but can share
                     # their lock with other readers until this transaction ends.
                     guarded = {entity for entity, _ in expected_versions} - entities
+                    if period_keys and CLOSURES not in entities:
+                        guarded.add(CLOSURES)
                     # Queue locks and version checks in order on one connection. Separate
                     # statements preserve the post-lock READ COMMITTED snapshot.
                     current = {}
@@ -1328,6 +1350,12 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                                 FROM app_records r JOIN unnest(%s::text[], %s::text[]) AS wanted(entity, record_id)
                                 USING (entity, record_id)""", (list(kinds), list(ids)))
                     if wanted_keys:
+                        for row in cur.fetchall():
+                            current[(row['entity'], row['record_id'])] = {
+                                'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
+                    if period_keys:
+                        cur.execute("""SELECT entity, record_id, data_json, updated_at, deleted FROM app_records
+                            WHERE entity=%s AND NOT deleted AND data_json->>'closed'='true'""", (CLOSURES,))
                         for row in cur.fetchall():
                             current[(row['entity'], row['record_id'])] = {
                                 'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
@@ -1633,7 +1661,7 @@ def validate_backup_fields(entity, row):
 
 def validate_backup_records(records_by_entity, *, adjustments=None):
     # Older version 1 backups may predate these categories.
-    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory'}
+    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory', CLOSURES}
     if not isinstance(records_by_entity, dict) or not required.issubset(records_by_entity):
         raise ValueError('備份缺少資料分類，請使用完整匯出的備份檔。')
     if set(records_by_entity) - set(ENTITY_FIELDS):
