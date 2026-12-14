@@ -18,7 +18,7 @@ ROLE_WRITES = {
 }
 # Administrator writes still cannot alter the authoritative audit feed via CRUD.
 ADMIN_WRITES = frozenset({'orders','customers','inventory','priceRules','events',
-                          'aiCorrections','receivables','payables','lineDestinations'})
+                          'aiCorrections','receivables','payables'})
 USER_SCOPES = {
     'create_account': 'accounts.create',
     'update_account_permissions': 'accounts.permissions',

@@ -33,9 +33,9 @@ const ROLE_KEYS = {
 };
 
 function mayWriteEntity(key) {
-  if (key === 'audits') return false;
+  if (key === 'audits' || key === 'lineDestinations') return false;
   if (state.userRole === 'admin') return true;
-  if (key === 'lineDestinations' || state.userRole === 'driver' || state.userRole === 'viewer') return false;
+  if (state.userRole === 'driver' || state.userRole === 'viewer') return false;
   if (!ROLE_KEYS[state.userRole]?.includes(key)) return false;
   return !Array.isArray(state.allowedViews) || state.allowedViews.includes(WRITE_VIEWS[key]);
 }

@@ -17,7 +17,7 @@ def issue(token):
     account = require_account(token)
     if account.get('role') != 'admin':
         raise ApiError('第一版僅開放管理員。', 403)
-    payload = {'username': account['username'], 'display': account.get('display') or account['username'], 'role': 'admin', 'expires': int(time.time()) + 1200, 'session': account['_sessionId'], 'revision': storage._session_revision(storage._session_user(account['username']))}
+    payload = {'username': account['username'], 'display': account.get('display') or account['username'], 'role': 'admin', 'expires': int(time.time()) + 1200, 'session': account['_sessionId'], 'sessionFormat': 2, 'revision': storage._session_revision(storage._session_user(account['username']))}
     body = base64.urlsafe_b64encode(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).decode('ascii')
     return 'sqai1.' + body + '.' + _sign(body)
 
@@ -36,7 +36,7 @@ def verify(ticket):
         if not user or user.get('role') != 'admin' or not hmac.compare_digest(payload.get('revision', ''), storage._session_revision(user)):
             raise ValueError()
         from api.security_controls import revoked
-        if not isinstance(payload.get('session'), str) or revoked(payload['session']):
+        if payload.get('sessionFormat') != 2 or not isinstance(payload.get('session'), str) or revoked(payload['session']):
             raise ValueError()
         return {key: payload[key] for key in ('username', 'display', 'role')}
     except (ValueError, TypeError, KeyError, UnicodeError):

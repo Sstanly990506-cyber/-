@@ -51,3 +51,97 @@ jobs:
         run: python -m pip install 'pip-audit>=2.9,<3'
       - name: Scan application dependencies
         run: python -m pip_audit -r requirements.txt --strict --progress-spinner off
+
+  full-regression:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/security/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: audit_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile Python
+        run: python -m compileall api api_server.py tests
+      - name: Run tests
+        env:
+          AUDIT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          COLD_START_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          TEST_JOIN_LOGIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          TEST_LOGIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          ACCOUNT_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+          LINE_TASK_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/audit_test?sslmode=disable
+        run: python -m unittest discover -s tests -v
+      - name: Frontend behavior tests
+        run: node --experimental-vm-modules --test tests/*.mjs
+      - name: Build fingerprinted frontend
+        run: node tools/build_frontend.mjs
+
+      - name: Install Chromium
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Verify critical browser flows
+        env:
+          CHROMIUM_PATH: ""
+        run: |
+          python tests/order_save_browser_smoke.py
+          python tests/dashboard_sync_browser_smoke.py
+          python tests/order_quote_browser_smoke.py
+          python tests/order_compare_browser_smoke.py
+          python tests/backup_browser_smoke.py
+          python tests/finance_browser_smoke.py
+          python tests/inventory_import_browser_smoke.py
+          python tests/line_browser_smoke.py
+          python tests/log_pages_browser_smoke.py
+          python tests/sync_browser_smoke.py
+          APP_DATA_DIR="$(mktemp -d)" DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret python api_server.py --host 127.0.0.1 --port 4186 &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4186/ -o /dev/null; then break; fi
+            sleep 1
+          done
+          python tests/remember_browser_smoke.py
+          python tests/remember_switch_browser_smoke.py
+      - name: Verify mobile orders, photo upload, and remembered login in WebKit
+        env:
+          SMOKE_BROWSER: webkit
+        run: |
+          python -m playwright install --with-deps webkit
+          python tests/order_compare_browser_smoke.py
+          fixture_dir="$(mktemp -d)"
+          openssl req -new -x509 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "$fixture_dir/fixture.key" -out "$fixture_dir/fixture.crt"
+          export SMOKE_BASE_URL=https://127.0.0.1:4186
+          APP_DATA_DIR="$fixture_dir" DATABASE_URL='' INIT_ADMIN_PASSWORD=temporary-pass-123 APP_SESSION_SECRET=fixture-secret \
+            python -c 'from api_server import app; import sys; app.run(host="127.0.0.1", port=4186, ssl_context=tuple(sys.argv[1:]))' \
+            "$fixture_dir/fixture.crt" "$fixture_dir/fixture.key" &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid"' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fkSs "$SMOKE_BASE_URL/" -o /dev/null; then break; fi
+            sleep 1
+          done
+          python tests/remember_browser_smoke.py
+          python tests/remember_switch_browser_smoke.py

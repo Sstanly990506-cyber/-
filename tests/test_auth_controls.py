@@ -15,7 +15,7 @@ class AuthControlsTests(unittest.TestCase):
             item = patch.object(storage, key, value)
             item.start()
             self.addCleanup(item.stop)
-        self.user = {'id':'u1','username':'operator','password':storage.hash_password('password123'),
+        self.user = {'id':'u1','username':'operator','usernameKey':'operator','password':storage.hash_password('password123'),
                      'role':'admin','allowedViews':[], 'sessionVersion':'v1'}
         item = patch.object(storage, 'read_users', return_value=[self.user])
         item.start()
