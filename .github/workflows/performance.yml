@@ -1,0 +1,38 @@
+name: Isolated performance smoke
+on:
+  pull_request:
+    paths:
+      - 'js/store.js'
+      - 'js/main.js'
+      - 'js/api-timing.js'
+      - 'js/workspace-tools.js'
+      - 'api/records.py'
+      - 'tools/measure_mobile_login.py'
+      - 'tests/performance_four_clients_browser.py'
+      - '.github/workflows/performance.yml'
+permissions:
+  contents: read
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CHROMIUM_PATH: ''
+      DATABASE_URL: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated browser dependencies
+        run: |
+          pip install -r requirements.txt playwright
+          python -m playwright install --with-deps chromium
+      - name: Measure cold mobile navigation and login
+        run: python tools/measure_mobile_login.py --runs 5
+      - name: Verify four isolated accounts writing and synchronizing
+        run: python tests/performance_four_clients_browser.py

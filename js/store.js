@@ -686,6 +686,29 @@ export async function loadServerReport() {
   }
 }
 
+// Keep a large legacy batch from flooding the write pool. Each result retains
+// its original position; a failed record does not silently skip later records.
+async function settleBoundedWrites(jobs, isCurrent, limit = 4) {
+  const results = new Array(jobs.length);
+  let next = 0;
+  async function worker() {
+    while (isCurrent() && next < jobs.length) {
+      const index = next++;
+      try {
+        results[index] = {status:'fulfilled', value:await jobs[index]()};
+      } catch (reason) {
+        results[index] = {status:'rejected', reason};
+      }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(limit, jobs.length)}, worker));
+  return results;
+}
+
+function canBackgroundSync() {
+  return !document.hidden && globalThis.navigator?.onLine !== false;
+}
+
 async function pushChanges() {
   if (!state.authToken) return;
   const version = sessionVersion;
@@ -708,13 +731,11 @@ async function pushChanges() {
       const encoded = JSON.stringify(row);
       if (before.get(row.id) !== encoded) {
         changedEntities.add(entity);
-        jobs.push(jsonRequest(
+        const payload = JSON.stringify({ ...cleanRecord(row), _expectedVersion: JSON.parse(before.get(row.id) || 'null')?._updatedAt || 0 });
+        const requestHeaders = headers(true);
+        jobs.push(() => jsonRequest(
           `/api/data/${entity}/${encodeURIComponent(row.id)}`,
-          {
-            method: 'PUT',
-            headers: headers(true),
-            body: JSON.stringify({ ...cleanRecord(row), _expectedVersion: JSON.parse(before.get(row.id) || 'null')?._updatedAt || 0 }),
-          },
+          { method: 'PUT', headers: requestHeaders, body: payload },
         ).then((result) => {
           if (version === sessionVersion) {
             snapshots[key] ||= new Map();
@@ -752,9 +773,11 @@ async function pushChanges() {
     for (const id of before.keys()) {
       if (!current.has(id)) {
         changedEntities.add(entity);
-        jobs.push(jsonRequest(
-          `/api/data/${entity}/${encodeURIComponent(id)}?expectedVersion=${JSON.parse(before.get(id))._updatedAt || 0}`,
-          { method: 'DELETE', headers: headers() },
+        const expectedVersion = JSON.parse(before.get(id))._updatedAt || 0;
+        const requestHeaders = headers();
+        jobs.push(() => jsonRequest(
+          `/api/data/${entity}/${encodeURIComponent(id)}?expectedVersion=${expectedVersion}`,
+          { method: 'DELETE', headers: requestHeaders },
         ).then(() => {
           if (version === sessionVersion) snapshots[key]?.delete(id);
         }).catch(error => {
@@ -775,7 +798,7 @@ async function pushChanges() {
   if (!jobs.length) return;
 
   setUi('儲存中', '送出變更', false);
-  const results = await Promise.allSettled(jobs);
+  const results = await settleBoundedWrites(jobs, () => version === sessionVersion);
   if (version !== sessionVersion) return;
   const failed = results.find((result) => result.status === 'rejected');
   if (failed) throw failed.reason;
@@ -1251,8 +1274,9 @@ function startLiveUpdates() {
     clearTimeout(retry);
     clearTimeout(pending);
     active?.abort();
+    active = null;
     const token = state.authToken;
-    if (!token || document.hidden || !navigator.onLine) return;
+    if (!token || !canBackgroundSync()) return;
     const controller = active = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 55000);
     let delay = 15000;
@@ -1272,7 +1296,7 @@ function startLiveUpdates() {
         if (events.includes('data: changed') && controller === active) {
           clearTimeout(pending);
           pending = setTimeout(() => {
-            if (controller === active && token === state.authToken) void pullServerState();
+            if (controller === active && token === state.authToken && canBackgroundSync()) void pullServerState();
           }, 100);
         }
       }
@@ -1285,6 +1309,7 @@ function startLiveUpdates() {
   }
   window.addEventListener('app:auth-changed', connect);
   window.addEventListener('online', connect);
+  window.addEventListener('offline', connect);
   document.addEventListener('visibilitychange', connect);
   void connect();
 }
@@ -1299,9 +1324,9 @@ export function startStoreSync() {
       orderChannel = new window.BroadcastChannel('sanqing-orders-v1');
       let timer;
       orderChannel.onmessage = event => {
-        if (event.data !== 'changed' || document.hidden || !state.authToken) return;
+        if (event.data !== 'changed' || !canBackgroundSync() || !state.authToken) return;
         clearTimeout(timer);
-        timer = setTimeout(() => { if (!document.hidden) void pullServerState(); }, 160);
+        timer = setTimeout(() => { if (canBackgroundSync()) void pullServerState(); }, 160);
       };
     } catch { /* private browsing can disable channels */ }
   }
@@ -1315,14 +1340,16 @@ export function startStoreSync() {
   syncTimer = setInterval(() => {
     const now = Date.now();
     const idle = quietPulls && now - lastActivity >= 3000 && !state.collaborating;
-    if (document.hidden) return;
+    if (!canBackgroundSync()) return;
     if (idle && !skippedIdleTick) { skippedIdleTick = true; return; }
     skippedIdleTick = false;
     void pullServerState();
   }, 3000);
-  document.addEventListener?.('visibilitychange', () => {
-    if (!document.hidden) { active(); skippedIdleTick = false; void pullServerState(); }
-  });
+  const catchUp = () => {
+    if (canBackgroundSync()) { active(); skippedIdleTick = false; void pullServerState(); }
+  };
+  document.addEventListener?.('visibilitychange', catchUp);
+  window.addEventListener?.('online', catchUp);
 }
 
 export function saveState() {

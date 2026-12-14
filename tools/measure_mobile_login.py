@@ -7,6 +7,7 @@ benchmark selects the normal orders button immediately, excluding human delay.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -18,7 +19,26 @@ import tempfile
 import time
 import urllib.request
 
-from playwright.sync_api import sync_playwright
+def percentiles(values):
+    ordered = sorted(values)
+    if not ordered:
+        raise ValueError('at least one sample is required')
+    return {name: ordered[math.ceil(p * len(ordered)) - 1]
+            for name, p in [('p50', .50), ('p95', .95), ('p99', .99)]}
+
+
+def resource_counts(page, start, end):
+    # Completed, same-origin resources only; never retain URLs or query strings.
+    return page.evaluate("""([start,end]) => {
+      const resources = performance.getEntriesByType('resource').filter(entry =>
+        new URL(entry.name).origin === location.origin &&
+        entry.startTime >= start && entry.responseEnd > 0 && entry.responseEnd <= end);
+      return {
+        apiRequests: resources.filter(entry => new URL(entry.name).pathname.startsWith('/api/')).length,
+        scriptResources: resources.filter(entry => new URL(entry.name).pathname.endsWith('.js')).length,
+        transferredBytes: resources.reduce((total, entry) => total + entry.transferSize, 0),
+      };
+    }""", [start, end])
 
 
 def seed(path):
@@ -61,7 +81,9 @@ def sample(browser, base, password, remember=False):
         })
         page.goto(base, wait_until='domcontentloaded')
         page.wait_for_function('window.__appBootstrapped')
-        startup = page.evaluate('Math.round(performance.now())')
+        startup_end = page.evaluate('performance.now()')
+        startup = round(startup_end)
+        startup_resources = resource_counts(page, 0, startup_end)
         if remember:
             page.locator('#rememberLogin').check()
         page.locator('#username').fill('admin')
@@ -78,21 +100,25 @@ def sample(browser, base, password, remember=False):
             const selector = '#ordersTbody tr[data-edit] [data-order-menu]:enabled';
             while (!shown(selector)) await frame();
             await frame();
-            window.loginSample = { dashboard: Math.round(dashboard), orders: Math.round(performance.now() - start) };
+            const end = performance.now();
+            window.loginSample = { dashboard: Math.round(dashboard), orders: Math.round(end - start), start, end };
           }, {once: true, capture: true});
         }""")
         page.locator('#loginForm button[type="submit"]').click()
         page.wait_for_function('window.loginSample', timeout=20000)
         assert 'MOBILE-' in page.locator('#ordersTbody tr[data-edit]').first.inner_text()
-        result = {'startup': startup, **page.evaluate('window.loginSample')}
+        login = page.evaluate('window.loginSample')
+        resources = {'startup': startup_resources, 'loginToOrders': resource_counts(page, login.pop('start'), login.pop('end'))}
+        result = {'startup': startup, **login}
         if remember:
             page.reload(wait_until='domcontentloaded')
             page.locator('#dashboardView:not(.hidden)').wait_for(timeout=20000)
             result['restore'] = page.evaluate('Math.round(performance.now())')
-        return result
+        return result, resources
 
 
 def main():
+    from playwright.sync_api import sync_playwright
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--runs', type=int, default=5)
@@ -116,11 +142,18 @@ def main():
             try:
                 wait_for_server(base, server)
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
-                    values = [sample(browser, base, password, args.remember) for _ in range(args.runs)]
+                    executable = os.environ.get('CHROMIUM_PATH') or '/usr/bin/chromium'
+                    browser = p.chromium.launch(**({'executable_path': executable} if Path(executable).is_file() else {}),
+                                                args=['--no-sandbox'])
+                    measurements = [sample(browser, base, password, args.remember) for _ in range(args.runs)]
                     browser.close()
-                print(json.dumps({'unit': 'ms', 'samples': values,
-                                  'median': {k: statistics.median(v[k] for v in values) for k in values[0]}}))
+                values, resources = map(list, zip(*measurements))
+                print(json.dumps({'unit': 'ms', 'samples': values, 'sampleCount': len(values),
+                                  'median': {k: statistics.median(v[k] for v in values) for k in values[0]},
+                                  'percentiles': {k: percentiles([v[k] for v in values]) for k in values[0]},
+                                  'resourceSamples': resources,
+                                  'resourcePercentiles': {phase: {metric: percentiles([v[phase][metric] for v in resources])
+                                      for metric in resources[0][phase]} for phase in resources[0]}}))
             finally:
                 server.terminate()
 

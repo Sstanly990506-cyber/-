@@ -115,8 +115,30 @@ def exercise(browser, base, mobile):
         def sync(event):
             return urlsplit(event.url).path == '/api/changes'
 
-        with page.expect_event('requestfailed', predicate=sync):
-            context.set_offline(True)
+        # A visibility refresh with unchanged state must not rewrite the three cards.
+        mutations = page.evaluate("""() => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          const nodes = document.querySelectorAll('[id^="dashPriorityLabel"],[id^="dashPriorityValue"],[data-dashboard-target]');
+          const observer = new MutationObserver(() => {});
+          for (const node of nodes) observer.observe(node, {attributes:true,childList:true,characterData:true,subtree:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+          const count = observer.takeRecords().length;
+          observer.disconnect();
+          return count;
+        }""")
+        assert mutations == 0, f'unnecessary priority-card DOM mutations: {mutations}'
+
+        context.set_offline(True)
+        page.wait_for_function('navigator.onLine === false')
+        offline_requests = []
+        def track_offline(request):
+            if sync(request):
+                offline_requests.append(request.url)
+        page.on('request', track_offline)
+        # More than the existing six-second quiet polling interval.
+        page.wait_for_timeout(6500)
+        page.remove_listener('request', track_offline)
+        assert not offline_requests, 'offline page continued background polling'
         with page.expect_response(lambda r: sync(r) and r.ok) as recovered:
             context.set_offline(False)
         assert isinstance(recovered.value.json()['changes'], list)

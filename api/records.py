@@ -574,7 +574,10 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                     where += f' AND ({rank_sql}, record_id) > (%s, %s)'
                     params.extend(after)
                 elif after is not None:
-                    where += ' AND (updated_at < %s OR (updated_at = %s AND record_id > %s))'
+                    # An explicit upper bound lets the B-tree start at the cursor
+                    # rather than filtering newer rows. With non-null updated_at,
+                    # this is equivalent to the descending timestamp/ascending ID predicate.
+                    where += ' AND updated_at <= %s AND (updated_at < %s OR record_id > %s)'
                     params.extend((after[0], *after))
                 offset = (page - 1) * page_size if after is None else 0
                 cursor_column = f', {rank_sql} AS cursor_rank' if rank_sql else ''
