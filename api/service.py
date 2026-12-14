@@ -297,8 +297,10 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
     if require_version and previous and expected is None:
         raise ApiError('畫面版本已過期；請先保留修改，再重新登入取得最新資料。',409,conflict=True)
     if expected is not None:
+        if require_version and entity in ('orders','inventory') and (type(expected) is not int or expected < 0):
+            raise ApiError('資料版本必須為非負整數，請重新載入。', 400)
         try:expected=int(expected)
-        except (ValueError,TypeError):raise ApiError('invalid record version',400)
+        except (ValueError,TypeError,OverflowError):raise ApiError('invalid record version',400)
         if expected != int((previous or {}).get('_updatedAt') or 0):
             raise ApiError('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。',409,conflict=True)
     if require_version and entity == 'orders' and previous and 'sortOrder' in payload and payload['sortOrder'] != previous.get('sortOrder'):
@@ -333,6 +335,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                 payload = {**(previous or {}), **payload}
                 payload.pop('_updatedAt', None)
                 payload.pop('replenishQuantity', None)
+                if 'unit' in payload and (not isinstance(payload['unit'], str) or len(payload['unit']) > 64):
+                    raise ApiError('庫存單位格式錯誤。', 400)
                 if not operation:
                     payload.pop('_saveOperation', None)
                 if previous and unit_key(payload.get('unit')) != unit_key(previous.get('unit')):
