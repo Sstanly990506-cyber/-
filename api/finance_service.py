@@ -50,7 +50,9 @@ def report_payload(start, end, month, pages, export, customer):
         name = str(record.get('name') or '').strip()
         if customer_ids_by_name([name], include_inactive=True).get(name.lower()) == customer_id:
             customer = name
-    return {'ok': True, **reports(start_date, end_date, today, month, parsed_pages, export, customer, customer_id)}
+    settings = read_state().get('settings') or {}
+    terms = money_decimal(settings.get('receivableOverdueDays')) or 30
+    return {'ok': True, **reports(start_date, end_date, today, month, parsed_pages, export, customer, customer_id, payment_terms_days=terms)}
 
 
 def concerns_payload(start, end):
