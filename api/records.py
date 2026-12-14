@@ -509,6 +509,7 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
         'aiCorrections': ('orderNumber', 'field', 'note', 'status', 'createdAt'),
         'lineDestinations': ('label', 'customerName', 'type', 'accessMode'),
         'lineTaskHistory': ('taskId', 'action', 'handledBy', 'createdAt'),
+        CLOSURES: ('id', 'closed'),
     }[entity]
     if for_dispatch:
         search_fields = ('orderNumber', 'upstream', 'downstream', 'address', 'status')
