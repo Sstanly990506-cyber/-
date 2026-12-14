@@ -5,7 +5,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from api.inventory_quantities import quantity, unit_key, converted_quantities
+from api.inventory_quantities import quantity, unit_key, converted_quantities, replenish_quantity
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
 from api import backup_service, finance_service, storage
 from api.errors import ApiError
@@ -66,6 +66,8 @@ def bootstrap_entities_for_account(account):
     return [entity for entity in ENTITY_VIEW if account_can_read_entity(account,entity)]
 
 def visible_record(account,entity,row):
+    if entity == 'inventory':
+        return {**row, 'replenishQuantity': replenish_quantity(row)}
     if entity not in {'orders','customers'} or account_can_view(account,ENTITY_VIEW[entity]) or (account_can_view(account,'financeView') and finance_is_unlocked(account)):return row
     fields={'id','name','address','phone','active','role','_updatedAt','updatedAt'} if entity=='customers' else {'id','orderNumber','orderDate','status','upstream','downstream','address','_updatedAt','updatedAt'}
     return {key:value for key,value in row.items() if key in fields}
@@ -330,6 +332,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                 operation = payload.get('_saveOperation')
                 payload = {**(previous or {}), **payload}
                 payload.pop('_updatedAt', None)
+                payload.pop('replenishQuantity', None)
                 if not operation:
                     payload.pop('_saveOperation', None)
                 if previous and unit_key(payload.get('unit')) != unit_key(previous.get('unit')):
