@@ -1,0 +1,127 @@
+{
+  "scope": "49-60",
+  "baseline": "1fa2f19b5d0c8219b7cc66dc234ba0269c36a0be",
+  "policy": "All items require exact-head CI and scope acceptance. No production acceptance implied.",
+  "tasks": [
+    {
+      "id": 49,
+      "priority": "P1",
+      "state": "partial",
+      "files": [
+        "api/routes.py",
+        "api_server.py",
+        "api/http_server.py"
+      ],
+      "remaining": "Identify and review other duplicate logic."
+    },
+    {
+      "id": 50,
+      "priority": "P1",
+      "state": "partial",
+      "files": [
+        "api/routes.py",
+        "docs/ENGINEERING_MAP.md"
+      ],
+      "remaining": "Review and split large shared services with assigned owners."
+    },
+    {
+      "id": 51,
+      "priority": "P1",
+      "state": "partial",
+      "files": [
+        "tests/test_engineering_boundaries.py",
+        "tests/handoff_audit.test.mjs"
+      ],
+      "remaining": "Measure domain coverage and expand missing scenarios."
+    },
+    {
+      "id": 52,
+      "priority": "P1",
+      "state": "pending_ci",
+      "files": [
+        "tools/engineering_check.mjs",
+        ".github/workflows/ci.yml"
+      ],
+      "remaining": "Compare actual wall-clock duration and verify full CI."
+    },
+    {
+      "id": 53,
+      "priority": "P1",
+      "state": "implemented",
+      "files": [
+        "docs/ENGINEERING_MAP.md"
+      ],
+      "remaining": "Review index with controller."
+    },
+    {
+      "id": 54,
+      "priority": "P1",
+      "state": "implemented",
+      "files": [
+        "AGENTS.md"
+      ],
+      "remaining": "Measure token usage; review instruction accuracy."
+    },
+    {
+      "id": 55,
+      "priority": "P1",
+      "state": "partial",
+      "files": [
+        "tools/handoff_audit.mjs",
+        "docs/engineering-tasks-49-60.json"
+      ],
+      "remaining": "Audit actual reports from all groups; maintain a shared owner registry."
+    },
+    {
+      "id": 56,
+      "priority": "P2",
+      "state": "implemented",
+      "files": [
+        "docs/ENGINEERING_49_60.md"
+      ],
+      "remaining": "Controller assigns debt owners and schedules."
+    },
+    {
+      "id": 57,
+      "priority": "P1",
+      "state": "pending_ci",
+      "files": [
+        "tools/engineering_check.mjs",
+        "tools/handoff_audit.mjs",
+        "tests/handoff_audit.test.mjs"
+      ],
+      "remaining": "CI and cross-group report validation; external archive validation excluded."
+    },
+    {
+      "id": 58,
+      "priority": "P1",
+      "state": "partial",
+      "files": [
+        ".github/workflows/ci.yml",
+        "docs/ENGINEERING_49_60.md"
+      ],
+      "remaining": "Enable required checks with approval and rehearse rollback without production changes."
+    },
+    {
+      "id": 59,
+      "priority": "P1",
+      "state": "partial",
+      "files": [
+        "api/_common.py",
+        "tools/engineering_check.mjs"
+      ],
+      "remaining": "Centralized metrics, resource usage and alerts; no production configuration changes."
+    },
+    {
+      "id": 60,
+      "priority": "P2",
+      "state": "partial",
+      "files": [
+        ".python-version",
+        ".nvmrc",
+        "requirements-ci.txt"
+      ],
+      "remaining": "Verify platform parity and full deployment dependency lock."
+    }
+  ]
+}

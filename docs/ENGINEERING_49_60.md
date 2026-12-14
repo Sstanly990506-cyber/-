@@ -70,3 +70,6 @@
 - 59：APP_API_METRICS=1 啟用 service wrapper 結構化事件；正式集中蒐集、告警、資源監控及非 wrapper API 待接入。
 - 60：依成功 CI 49073599077 日誌固定 Python 3.12.16、Node 22.23.5、Playwright 1.66.0 與觀察到的 CI Python 依賴。其他 OS 尚待驗證。
 - 前次 CI 49244071980：Python 491 項整體通過、JS 152/152、建置、Chromium 通過；WebKit 工單儲存等待列表逾時。新增前景切換及診斷，沒有放寬等待或跳過測試，根因與新 CI 待確認。
+
+### 55/57 跨組交接工具（待 CI）
+`node tools/handoff_audit.mjs generate BASE_SHA 49,50,51 > /tmp/group-report.json` 從乾淨 worktree 產生實際 Git metadata，測試一律初始 pending；報告輸出到 repo 外。每組分別執行 verify 並補實際測試證據，再由主控收集各組 JSON：`node tools/handoff_audit.mjs audit /tmp/group1.json /tmp/group2.json`。重複任務編號及無效報告拒絕；共同變更檔案或不同 base 必須人工複查。此檢查不聲稱已讀取所有其他聊天，也不將同檔變更視為必然衝突。docs/engineering-tasks-49-60.json 為機器可讀的本組狀態，尚無全量驗收通過標記。
