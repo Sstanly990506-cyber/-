@@ -1,0 +1,9 @@
+[Unit]
+Description=Notify operator of Sanqing backup %i failure
+[Service]
+Type=oneshot
+User=sanqing-backup
+EnvironmentFile=/etc/sanqing/backup.env
+ExecStart=/bin/bash /opt/sanqing/tools/backup_alert.sh %i
+NoNewPrivileges=true
+TimeoutStartSec=30s
