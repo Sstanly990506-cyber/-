@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
+from api.finance_aging import aging_fields
 from api.finance_overview import finance_overview, linked_receivables, range_receivables, within_dates
 from api.errors import ApiError
 from api.records import finance_overview_rows, list_records
@@ -56,23 +57,29 @@ def _cashflow(rows, start, end):
             for month, (income, expense) in sorted(months.items(), reverse=True)]
 
 
-def _age_receivables(rows, today):
+def _age_receivables(rows, today, payment_terms_days=30):
     for row in rows:
         row['remain'] = max(ZERO, row['amount'] - row['received'])
         day = business_day(row['date'])
         row['age'] = (today - day).days if day else 0
+        row.update(aging_fields(row, today, payment_terms_days))
 
 
 def concerns(start, end, today, receivable_days, payable_days):
     rows = finance_overview_rows(start, end, reports=True, include_linked=True)
     receivables = range_receivables(rows, start, end)
-    _age_receivables(receivables, today)
+    _age_receivables(receivables, today, receivable_days)
     unpaid_receivables = [row for row in receivables if row['remain'] > 0 and not row.get('needsReview')]
     review_receivables = [row for row in receivables if row.get('needsReview')]
     payables = [{**row, 'unpaid': money_decimal(row.get('amount')) - money_decimal(row.get('paid'))} for row in rows['payables']]
     unpaid_payables = [row for row in payables if row['unpaid'] > 0]
     due = sorted((row for row in unpaid_receivables if business_day(row['date']) and 0 <= receivable_days - row['age'] <= 7), key=lambda row: row['date'])
     overdue = sorted((row for row in unpaid_receivables if row['age'] > receivable_days), key=lambda row: row['date'])
+    aging = {key: {'count': 0, 'amount': ZERO} for key in ('not_due', '1_30', '31_60', '61_90', 'over_90', 'unknown')}
+    for row in unpaid_receivables:
+        bucket = aging[row['agingBucket']]
+        bucket['count'] += 1
+        bucket['amount'] += row['remain']
     recent = list_records('audits', 1, 5)['items']
     audit_fields = ('changedAt', 'orderNumber', 'field', 'before', 'after')
     audits = [{key: row.get(key) for key in audit_fields} for row in recent]
@@ -83,6 +90,7 @@ def concerns(start, end, today, receivable_days, payable_days):
         'remaining': float(sum((row['remain'] for row in receivables if not row.get('needsReview')), ZERO)),
         'overdue': list(_amounts(overdue[:50])), 'overdueCount': len(overdue), 'audits': audits, 'dueCount': len(due), 'dueSoon': list(_amounts(due[:50])),
         'reviewReceivables': list(_amounts(review_receivables)),
+        'aging': {key: {'count': bucket['count'], 'amount': float(bucket['amount'])} for key, bucket in aging.items()},
         'receivables': list(_amounts(sorted(unpaid_receivables, key=lambda row: row['remain'], reverse=True)[:8])),
         'payables': list(_amounts(sorted(unpaid_payables, key=lambda row: row['unpaid'], reverse=True)[:8])),
         'payablesToday': list(_amounts([row for row in unpaid_payables if business_day(row.get('date')) == today][:50])),
@@ -94,13 +102,13 @@ def concerns(start, end, today, receivable_days, payable_days):
     }
 
 
-def reports(start, end, today, close_month, pages, export='', customer='', customer_id=''):
+def reports(start, end, today, close_month, pages, export='', customer='', customer_id='', payment_terms_days=30):
     monthly_only = export in ('month', 'statement')
     if not monthly_only:
         rows = finance_overview_rows(start, end, reports=True, include_linked=export in ('', 'a', 'c'))
     if export in ('', 'a'):
         report_a = range_receivables(rows, start, end)
-        _age_receivables(report_a, today)
+        _age_receivables(report_a, today, payment_terms_days)
     if export in ('', 'b'):
         report_b = []
         for row in rows['orders']:
@@ -124,7 +132,7 @@ def reports(start, end, today, close_month, pages, export='', customer='', custo
     month_end = month_start.replace(day=monthrange(month_start.year, month_start.month)[1])
     monthly_rows = finance_overview_rows(month_start, month_end, reports=True, include_linked=True)
     month_receivables = [row for row in linked_receivables(monthly_rows) if _month(row['date']) == close_month]
-    _age_receivables(month_receivables, today)
+    _age_receivables(month_receivables, today, payment_terms_days)
     if export == 'statement':
         matches = [row for row in month_receivables if (row['customerId'] == customer_id if row.get('customerId')
                       else customer and customer.casefold() == row['customer'].strip().casefold())]
