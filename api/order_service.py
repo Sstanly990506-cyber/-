@@ -7,6 +7,7 @@ from api import storage
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal
+from api.finance_prices import price_snapshot
 from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entity
 
 
@@ -144,6 +145,8 @@ def order_receivable_changes(order, record_id, previous=None, receivables=None, 
         'customer': customer, 'orderNumber': key, 'amount': _amount(order.get('totalPrice')),
         'received': _amount((existing or {}).get('received')), **adjusted,
     }
+    if not existing:
+        row['priceSnapshot'] = price_snapshot({**order, 'id': record_id}, datetime.now(timezone.utc).isoformat())
     # If the order catches up to an independent adjustment, comparing the
     # values on the next edit would no longer detect that override.
     next_terms = {'customer': customer, 'date': order.get('orderDate'), 'amount': money_decimal(order.get('totalPrice'))}
