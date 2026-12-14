@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
-from api.finance_aging import aging_fields
+from api.finance_aging import aging_fields, due_delta
 from api.finance_anomalies import finance_anomalies
 from api.finance_overview import finance_overview, linked_receivables, range_receivables, within_dates
 from api.errors import ApiError
@@ -74,8 +74,9 @@ def concerns(start, end, today, receivable_days, payable_days):
     review_receivables = [row for row in receivables if row.get('needsReview')]
     payables = [{**row, 'unpaid': money_decimal(row.get('amount')) - money_decimal(row.get('paid'))} for row in rows['payables']]
     unpaid_payables = [row for row in payables if row['unpaid'] > 0]
-    due = sorted((row for row in unpaid_receivables if business_day(row['date']) and 0 <= receivable_days - row['age'] <= 7), key=lambda row: row['date'])
-    overdue = sorted((row for row in unpaid_receivables if row['age'] > receivable_days), key=lambda row: row['date'])
+    due_by_key = {row['key']: due_delta(row, today, receivable_days) for row in unpaid_receivables}
+    due = sorted((row for row in unpaid_receivables if due_by_key[row['key']] is not None and -7 <= due_by_key[row['key']] <= 0), key=lambda row: -due_by_key[row['key']])
+    overdue = sorted((row for row in unpaid_receivables if row['overdueDays'] is not None and row['overdueDays'] > 0), key=lambda row: -row['overdueDays'])
     aging = {key: {'count': 0, 'amount': ZERO} for key in ('not_due', '1_30', '31_60', '61_90', 'over_90', 'unknown')}
     for row in unpaid_receivables:
         bucket = aging[row['agingBucket']]
@@ -96,7 +97,7 @@ def concerns(start, end, today, receivable_days, payable_days):
         'receivables': list(_amounts(sorted(unpaid_receivables, key=lambda row: row['remain'], reverse=True)[:8])),
         'payables': list(_amounts(sorted(unpaid_payables, key=lambda row: row['unpaid'], reverse=True)[:8])),
         'payablesToday': list(_amounts([row for row in unpaid_payables if business_day(row.get('date')) == today][:50])),
-        'receivablesToday': list(_amounts([row for row in unpaid_receivables if business_day(row['date']) and row['age'] == receivable_days][:50])),
+        'receivablesToday': list(_amounts([row for row in unpaid_receivables if due_by_key[row['key']] == 0][:50])),
         'critical': list(_amounts(overdue[:5])),
         'soon': list(_amounts(due[:5])),
         'unpaid': list(_amounts(unpaid_payables[:5])),
