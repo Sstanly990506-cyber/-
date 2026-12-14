@@ -1066,6 +1066,21 @@ ${differences}
   bindExport('exportReportCBtn', 'c', data => downloadCsv('report-C-cashflow.csv', [
     ['月份', '收入', '支出', '淨額'], ...data.items.map(r => [r.month, r.income, r.expense, r.net]),
   ]));
+  const actualExport = document.createElement('button');
+  actualExport.type = 'button';
+  actualExport.id = 'exportActualCashflowBtn';
+  actualExport.className = 'btn';
+  actualExport.textContent = '匯出實際收付款日期現金流';
+  if ($('exportReportCBtn') && !$('exportActualCashflowBtn')) {
+    $('exportReportCBtn').after(actualExport);
+    $('exportReportCBtn').textContent = '匯出帳款日期統計（非實際現金流）';
+    bindExport('exportActualCashflowBtn', 'actual', data => downloadCsv('actual-cashflow.csv', [
+      ['實際交易月份', '收入', '支出', '淨額'],
+      ...data.months.map(row => [row.month, row.income, row.expense, row.net]),
+      [], ['日期不明之舊帳款（全庫，不計入月份）', data.undatedOpening.income, data.undatedOpening.expense],
+      ['未核對帳款筆數（全庫，不計入月份）', data.unreconciledCount],
+    ]));
+  }
   bindExport('exportMonthCloseBtn', 'month', data => exportMonthClose(data.summary, data.receivables, data.payables));
   bindExport('exportCustomerStatementBtn', 'statement', (_, statement) => exportCustomerStatement(statement));
   bindExport('printCustomerStatementBtn', 'statement', (_, statement, window) => printCustomerStatement(statement, window), true);
