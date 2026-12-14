@@ -3,6 +3,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import time
 import unittest
@@ -47,8 +48,8 @@ class BackupTest(unittest.TestCase):
                         BACKUP_REMOTE=f"fake:{self.root}/remote", BACKUP_STATE_DIR=str(self.root / "state"),
                         UPLOAD_ATTEMPT=str(self.attempt))
 
-    def run_script(self, script, mode="success"):
-        return subprocess.run(["bash", str(ROOT / "tools" / script)], env=dict(self.env, MODE=mode),
+    def run_script(self, script, mode="success", **env):
+        return subprocess.run(["bash", str(ROOT / "tools" / script)], env=dict(self.env, MODE=mode, **env),
                               capture_output=True, text=True, timeout=10)
 
     def test_success_and_health(self):
@@ -56,6 +57,50 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.marker.exists())
         self.assertEqual(self.run_script("backup_health.sh").returncode, 0)
+
+    def test_remote_audit_detects_later_corruption_or_deletion(self):
+        self.assertEqual(self.run_script("backup_offsite.sh").returncode, 0)
+        before = self.marker.read_bytes()
+        self.assertEqual(self.run_script("backup_health.sh", BACKUP_VERIFY_REMOTE="1").returncode, 0)
+        archive = next((self.root / "remote").iterdir())
+        archive.write_bytes(b"damaged")
+        self.assertNotEqual(self.run_script("backup_health.sh", BACKUP_VERIFY_REMOTE="1").returncode, 0)
+        archive.unlink()
+        self.assertNotEqual(self.run_script("backup_health.sh", BACKUP_VERIFY_REMOTE="1").returncode, 0)
+        self.assertEqual(self.marker.read_bytes(), before)
+
+    def test_legacy_marker_is_freshness_only(self):
+        self.assertEqual(self.run_script("backup_offsite.sh").returncode, 0)
+        self.marker.write_text(" ".join(self.marker.read_text().split()[:3]) + "\n")
+        self.assertEqual(self.run_script("backup_health.sh").returncode, 0)
+        self.assertNotEqual(self.run_script("backup_health.sh", BACKUP_VERIFY_REMOTE="1").returncode, 0)
+
+    def test_concurrent_backup_is_rejected(self):
+        import fcntl
+        with (self.root / "state/backup.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertNotEqual(self.run_script("backup_offsite.sh").returncode, 0)
+            self.assertFalse(self.attempt.exists())
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgconf"), "GPG unavailable")
+    def test_real_gpg_roundtrip_with_mock_database_and_remote(self):
+        (self.root / "bin/gpg").unlink()
+        home = self.root / "gpg-home"
+        home.mkdir(mode=0o700)
+        self.env["GNUPGHOME"] = str(home)
+        self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=self.env, capture_output=True)
+        subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+                        "--quick-generate-key", "Backup Fixture <fixture@example.invalid>", "rsa2048", "encr", "1d"],
+                       env=self.env, check=True, capture_output=True, timeout=30)
+        keys = subprocess.check_output(["gpg", "--batch", "--with-colons", "--list-keys"], env=self.env, text=True)
+        self.env["BACKUP_FINGERPRINT"] = next(line.split(":")[9] for line in keys.splitlines() if line.startswith("fpr:"))
+        result = self.run_script("backup_offsite.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive = next((self.root / "remote").iterdir())
+        self.assertNotEqual(archive.read_bytes(), b"PGDMPfixture")
+        decrypted = subprocess.check_output(["gpg", "--batch", "--decrypt", str(archive)], env=self.env, stderr=subprocess.PIPE)
+        self.assertEqual(decrypted, b"PGDMPfixture")
+        self.assertEqual(self.run_script("backup_health.sh", BACKUP_VERIFY_REMOTE="1").returncode, 0)
 
     def test_invalid_or_empty_never_uploads(self):
         for mode in ("empty", "dump_fail", "invalid", "key_missing", "encrypt_fail", "empty_cipher"):
@@ -89,6 +134,18 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(set(keep), {recent, weekly})
         self.assertEqual(set(review), {duplicate, old})
         self.assertEqual(set(ignored), {future, "other"})
+
+    def test_retention_unverified_and_pinned_are_never_candidates(self):
+        now = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
+        recent = "sanqing-20261214T000000Z-012345abcdef.dump.gpg"
+        pinned = "sanqing-20240101T000000Z-012345abcdef.dump.gpg"
+        unknown = "sanqing-20230101T000000Z-012345abcdef.dump.gpg"
+        keep, review, hold, ignored = retention.classify_verified([recent, pinned, unknown], [recent, pinned], [pinned], now)
+        self.assertEqual(set(keep), {recent, pinned})
+        self.assertEqual(review, [])
+        self.assertEqual(hold, [unknown])
+        self.assertEqual(ignored, [])
+        self.assertEqual(retention.classify_verified([recent, pinned], [], [], now)[1], [])
 
 
 if __name__ == "__main__":
