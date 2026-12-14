@@ -78,7 +78,9 @@ def discard_small_rejected_body(handler):
 
 def unexpected_error_response():
     reference = uuid.uuid4().hex[:12]
-    logging.getLogger(__name__).exception('Unhandled API error [%s]', reference)
+    # Exception messages and tracebacks may contain credentials, request data
+    # or database connection strings. Keep only a correlation reference.
+    logging.getLogger(__name__).error('Unhandled API error [%s]', reference)
     return {'ok': False, 'error': '系統暫時無法完成操作。', 'code': 'internal_error', 'reference': reference}
 
 

@@ -562,16 +562,25 @@ def _create_session_token_for_user(user: dict, *, finance_unlocked=False) -> str
 
 
 def verify_session_token(token: str) -> dict | None:
-    value = str(token or '').strip()
-    if not value or '.' not in value:
+    if not isinstance(token, str):
         return None
-    body, signature = value.rsplit('.', 1)
+    value = token.strip()
+    if len(value) > 16384 or value.count('.') != 1:
+        return None
+    body, signature = value.split('.', 1)
+    alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+    if (not body or len(signature) != 43
+            or any(char not in alphabet for char in body)
+            or any(char not in alphabet for char in signature)):
+        return None
     expected = _b64url_encode(hmac.new(SESSION_SECRET.encode('utf-8'), body.encode('ascii'), hashlib.sha256).digest())
     if not hmac.compare_digest(signature, expected):
         return None
     try:
         payload = json.loads(_b64url_decode(body).decode('utf-8'))
     except Exception:
+        return None
+    if not isinstance(payload, dict):
         return None
     try:
         if int(payload.get('exp') or 0) <= int(time.time()):
