@@ -8,7 +8,8 @@ async function harness(fetch, events = [], hooks = {}) {
     fetch, console, setTimeout: hooks.setTimeout || setTimeout, clearTimeout: hooks.clearTimeout || clearTimeout, AbortController, AbortSignal, URLSearchParams, setInterval: hooks.setInterval || setInterval,
     queueMicrotask: () => {},
     document: hooks.document || { getElementById: () => null },
-    window: { dispatchEvent: event => events.push(event.type), alert: hooks.alert },
+    navigator: hooks.navigator || { onLine: true },
+    window: { dispatchEvent: event => events.push(event.type), alert: hooks.alert, addEventListener: hooks.windowListener },
     Event: class { constructor(type) { this.type = type; } },
     localStorage: { getItem: () => '{invalid', setItem: () => {} },
   });
@@ -898,4 +899,78 @@ test('recording login does not trigger another dashboard calculation', async () 
   store.state.systemEvents.push({id:'login',message:'fixture login'});
   await store.saveState();
   assert.deepEqual(requests, ['/api/data/events/login']);
+});
+
+
+test('bulk edits cap concurrent writes at four, preserve captured payloads and attempt all records', async () => {
+  let active = 0, peak = 0;
+  const writes = [];
+  const release = [];
+  const store = await harness(async (url, options) => {
+    if (url === '/api/dashboard') return response({summary:{}});
+    const data = JSON.parse(options.body);
+    writes.push(data);
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise(resolve => release.push(resolve));
+    active--;
+    if (data.id === 'bulk-2') return {ok:false,status:503,json:async()=>({error:'fixture failure'})};
+    return response({updatedAt:300});
+  });
+  for (let i=0; i<12; i++) store.state.customers.push({id:'bulk-'+i,name:'Original '+i});
+  const saving = store.saveState();
+  while (writes.length < 4) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length,4);
+  store.state.customers.find(row => row.id === 'bulk-11').name = 'Later edit';
+  for (let round=0; round<3; round++) {
+    for (const resolve of release.splice(0)) resolve();
+    if (round<2) while (writes.length < (round+2)*4) await new Promise(resolve => setImmediate(resolve));
+  }
+  await saving;
+  assert.equal(peak,4);
+  assert.equal(writes.length,12);
+  assert.equal(writes.find(row => row.id === 'bulk-11').name,'Original 11');
+  assert.equal(store.state.customers.find(row => row.id === 'bulk-11').name,'Later edit');
+});
+
+test('bulk edits never start queued old-account writes after a session switch', async () => {
+  const releases = [], requests = [];
+  const store = await harness(async (url, options) => {
+    requests.push(options.headers.Authorization);
+    await new Promise(resolve => releases.push(resolve));
+    return response({updatedAt:400});
+  });
+  for (let i=0; i<9; i++) store.state.customers.push({id:'bulk-'+i,name:'Fixture '+i});
+  const saving = store.saveState();
+  while (requests.length < 4) await new Promise(resolve => setImmediate(resolve));
+  store.setAuthToken('second-account');
+  for (const release of releases) release();
+  await saving;
+  assert.deepEqual(requests, Array(4).fill('Bearer first-account'));
+});
+
+test('offline and hidden tabs skip periodic sync and reconnect once when visible', async () => {
+  const listeners = {}, windowListeners = {};
+  let tick, pulls = 0;
+  const navigator = {onLine:false};
+  const document = {hidden:false,getElementById:()=>null,addEventListener:(type,fn)=>{listeners[type]=fn;}};
+  const store = await harness(async url => {
+    if (url === '/api/dashboard') return response({summary:{}});
+    pulls++;
+    return response({changes:[],cursor:pulls});
+  },[],{document,navigator,windowListener:(type,fn)=>{windowListeners[type]=fn;},
+    setInterval:fn=>{tick=fn;return 1;}});
+  store.state.dashboardSummary = {};
+  store.startStoreSync();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  tick(); listeners.visibilitychange(); await settle();
+  assert.equal(pulls,0);
+  document.hidden=true; navigator.onLine=true; windowListeners.online(); tick(); await settle();
+  assert.equal(pulls,0);
+  document.hidden=false; listeners.visibilitychange(); windowListeners.online(); await settle();
+  assert.equal(pulls,1);
+  navigator.onLine=false; tick(); await settle();
+  assert.equal(pulls,1);
+  navigator.onLine=true; windowListeners.online(); await settle();
+  assert.equal(pulls,2);
 });

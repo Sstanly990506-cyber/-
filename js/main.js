@@ -442,14 +442,19 @@ function renderDashboard() {
     ['可用功能', moduleCount, null],
     ['工單資訊', '已隱藏', null],
   ];
+  const buttons = document.querySelectorAll('[data-dashboard-target]');
   (summaries[state.userRole] || summaries.viewer).forEach(([label, value, target], index) => {
     const position = index + 1;
-    if ($(`dashPriorityLabel${position}`)) $(`dashPriorityLabel${position}`).textContent = label;
-    if ($(`dashPriorityValue${position}`)) $(`dashPriorityValue${position}`).textContent = String(value);
-    const button = document.querySelectorAll('[data-dashboard-target]')[index];
+    const labelNode = $(`dashPriorityLabel${position}`);
+    const valueNode = $(`dashPriorityValue${position}`);
+    if (labelNode && labelNode.textContent !== label) labelNode.textContent = label;
+    if (valueNode && valueNode.textContent !== String(value)) valueNode.textContent = String(value);
+    const button = buttons[index];
     if (button) {
-      button.dataset.dashboardTarget = target || '';
-      button.disabled = !target || !hasViewPermission(target);
+      const destination = target || '';
+      const disabled = !target || !hasViewPermission(target);
+      if (button.dataset.dashboardTarget !== destination) button.dataset.dashboardTarget = destination;
+      if (button.disabled !== disabled) button.disabled = disabled;
     }
   });
 
@@ -830,10 +835,10 @@ try {
     if (activeViewId === 'dashboardView' && !document.hidden) updateDashboardClock();
   }, 1000);
   document.addEventListener('visibilitychange', () => {
-    if (activeViewId === 'dashboardView' && !document.hidden) updateDashboardClock();
+    if (activeViewId === 'dashboardView' && !document.hidden) renderDashboard();
   });
   setInterval(() => {
-    if (!$('dashboardView')?.classList.contains('hidden')) renderDashboard();
+    if (activeViewId === 'dashboardView' && !document.hidden) renderDashboard();
   }, 60000);
 } catch (err) {
   window.__appBootstrapped = false;
