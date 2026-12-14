@@ -5,13 +5,14 @@ import logging
 import math
 import os
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from threading import Lock
 
 from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number
+from api.inventory_quantities import legacy_quantity, difference
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -436,11 +437,7 @@ def _numeric_field(field):
 
 
 def _finite_number(value):
-    try:
-        result = float(value or 0)
-    except (ValueError, TypeError, OverflowError):
-        return 0
-    return result if math.isfinite(result) else 0
+    return legacy_quantity(value)
 
 
 def _inventory_cursor(after, sort):
@@ -624,20 +621,22 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 if inventory_sort == 'material-asc':
                     return (str(data.get('material') or data.get('name') or ''), rid)
                 if inventory_sort in ('stock-asc', 'stock-desc', 'safety-asc', 'low-stock'):
-                    rank = {'stock-asc': count, 'stock-desc': -count, 'safety-asc': count - safety_count, 'low-stock': count - safety_count}
+                    rank = {'stock-asc': count, 'stock-desc': -count, 'safety-asc': difference(count, safety_count), 'low-stock': difference(count, safety_count)}
                     return (rank[inventory_sort], rid)
                 return (-int(value.get('updatedAt') or 0), rid)
             for _, value in rows:
                 data = value.get('data') or {}
                 unit = str(data.get('unit') or 'kg')
                 count = _finite_number(data.get('stock'))
-                totals[unit] = totals.get(unit, 0) + count
+                with localcontext() as ctx:
+                    ctx.prec = 150
+                    totals[unit] = totals.get(unit, Decimal(0)) + count
                 low += count <= _finite_number(data.get('safetyStock'))
-            summary = {'low': low, 'units': sorted(totals.items())}
+            summary = {'low': low, 'units': [[unit, float(amount)] for unit, amount in sorted(totals.items())]}
             rows.sort(key=order_key)
         total = len(rows)
         if after is not None and rank_sql:
-            boundary = after if inventory_sort == 'material-asc' else (float(after[0]), after[1])
+            boundary = after if inventory_sort == 'material-asc' else (Decimal(after[0]), after[1])
             rows = [item for item in rows if order_key(item) > boundary]
         elif after is not None:
             rows = [item for item in rows if (-int(item[1].get('updatedAt') or 0), item[0]) > (-after[0], after[1])]
@@ -760,7 +759,7 @@ def dashboard_counts(entities, today):
             'total': len(rows),
             'pending': sum(row.get('status', '未完成') not in {'已完成','已送出','已取消'} for row in rows),
             'today': sum(str(business_day(row.get('orderDate'))) == today for row in rows),
-            'low': sum(numeric(row.get('stock')) <= numeric(row.get('safetyStock')) for row in rows),
+            'low': sum(legacy_quantity(row.get('stock')) <= legacy_quantity(row.get('safetyStock')) for row in rows),
             'unpaid_receivable': sum(numeric(row.get('amount')) > numeric(row.get('received')) for row in rows),
             'unpaid_payable': sum(numeric(row.get('amount')) > numeric(row.get('paid')) for row in rows),
         }
@@ -1265,10 +1264,13 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 names[name] = taxes[tax] = rid
 
         if unique_inventory:
+            batch_materials = {}
             for entity, record_id, data in prepared:
                 if entity != 'inventory':
                     continue
                 material = str(data.get('material') or data.get('name') or '').strip()
+                if not material or batch_materials.setdefault(material, record_id) != record_id:
+                    raise RecordConflict('庫存品項空白或在同批次重複，請先核對清單。')
                 if any(key[0] == 'inventory' and key[1] != record_id and not row.get('deleted')
                        and str(row['data'].get('material') or row['data'].get('name') or '').strip() == material
                        for key, row in current.items()):
@@ -1775,7 +1777,7 @@ def report_summary():
         'pendingOrders': sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),
         'receivableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('received') or 0)) for row in receivables),
         'payableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('paid') or 0)) for row in payables),
-        'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),
+        'lowInventory': sum(1 for row in inventory if legacy_quantity(row.get('stock')) <= legacy_quantity(row.get('safetyStock'))),
     }}
 
 
