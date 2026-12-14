@@ -89,9 +89,9 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             try:
                 remember_session.validate_same_origin(self.headers)
                 if path.endswith('/remember'):
-                    result, cookie = remember_session.remember_request(token, body)
+                    result, cookie = remember_session.remember_request(token, body, self.client_address[0])
                 else:
-                    result, cookie = {'ok': True}, remember_session.clear_cookie_header()
+                    result, cookie = remember_session.logout(token, remember_session.read_cookie(self.headers.get('Cookie')))
                 self.session_response(200, result, cookie)
             except ApiError as err:self.session_response(err.status,err.payload)
             except Exception:self.session_response(500,unexpected_error_response())
@@ -102,7 +102,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             except LineBotError as err:json_response(self,err.status,{'ok':False,'error':str(err)})
             except Exception:json_response(self,500,unexpected_error_response())
             return
-        route=resolve_post_route(path,token,read_json_body(self))
+        route=resolve_post_route(path,token,read_json_body(self),self.client_address[0])
         if route:
             op,args=route;self.send_service_response(op,*args)
         else:self.send_error(404)

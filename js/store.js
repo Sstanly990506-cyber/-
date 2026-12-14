@@ -124,7 +124,9 @@ function headers(json = false) {
 async function jsonRequest(url, options = {}) {
   const requestVersion = sessionVersion;
   try {
-    return await requestApiJson(url, options);
+    const result = await requestApiJson(url, options);
+    if (requestVersion !== sessionVersion) throw new Error('登入狀態已變更');
+    return result;
   } catch (error) {
     if (error.httpStatus === 401 && state.authToken && requestVersion === sessionVersion) window.dispatchEvent(new Event('app:session-expired'));
     if (error.financeLocked && requestVersion === sessionVersion) expireFinanceData();
@@ -263,6 +265,19 @@ export function setAuthToken(token, accountId = null) {
       snapshots[key] = new Map();
     }
     state.pagination = {};
+    state.settings = getDefaultSettings();
+    state.settingsVersion = null;
+    state.settingsFieldVersions = null;
+    state.glossOptions = [];
+    state.financeScreen = 'main';
+    state.orderScreen = 'list';
+    state.reportRange = { start: '', end: '' };
+    for (const key of Object.keys(pageRequests)) delete pageRequests[key];
+    financeDataRequest = null;
+    pullRequest = null;
+    dashboardRequest = null;
+    saveQueue = Promise.resolve();
+    try { localStorage.removeItem('uiSettings'); } catch { /* unavailable storage */ }
     initialOrderDeletes = null;
     quietPulls = 0;
     state.customerRevision++;
@@ -1327,7 +1342,7 @@ export function startStoreSync() {
 
 export function saveState() {
   normalizeStateData();
-  localStorage.setItem('uiSettings', JSON.stringify(state.settings));
+  // Settings come from the authenticated bootstrap; do not persist them across accounts.
   const version = sessionVersion;
   saveQueue = saveQueue.then(() => {
     if (version === sessionVersion) return pushChanges();

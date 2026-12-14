@@ -716,6 +716,7 @@ function bindCoreEvents() {
     logoutInFlight = true;
     const wasPending = logoutPending();
     const needsCleanup = rememberedCookiePossible || wasPending;
+    const activeToken = state.authToken;
     const marked = needsCleanup && setLogoutPending(true);
     let draftReady = false;
     try { draftReady = await prepareOrderLogout(); } catch { draftReady = false; }
@@ -725,15 +726,17 @@ function bindCoreEvents() {
       return;
     }
     let pendingCleanup = false;
-    if (needsCleanup) {
-      try { await rememberedSessionRequest('logout'); rememberedCookiePossible = false; setLogoutPending(false); setRememberMarker(false); }
+    if (needsCleanup || activeToken) {
+      try { await rememberedSessionRequest('logout', activeToken || ''); rememberedCookiePossible = false; setLogoutPending(false); setRememberMarker(false); }
       catch {
+        if (activeToken && !needsCleanup) {
+          logoutInFlight = false;
+          return alert('無法撤銷伺服器登入憑證，請確認網路後再登出。');
+        }
         if (!marked) { logoutInFlight = false; return alert('無法清除這台裝置的記住登入，請確認網路後再按登出。'); }
         pendingCleanup = true;
       }
     }
-    appendSystemEvent(`使用者登出：${state.user || 'unknown'}`, 'info', { role: state.userRole || 'viewer' });
-    saveState();
     loginAttemptId += 1;
     loginInFlight = false;
     setLoginBusy(false);

@@ -335,6 +335,13 @@ def ensure_postgres_storage():
                     );
                     ALTER TABLE app_users ADD COLUMN IF NOT EXISTS allowed_views JSONB;
                     ALTER TABLE app_users ADD COLUMN IF NOT EXISTS session_version TEXT NOT NULL DEFAULT '';
+                    CREATE TABLE IF NOT EXISTS app_security_state (
+                        kind TEXT NOT NULL,
+                        key TEXT NOT NULL,
+                        expires BIGINT NOT NULL,
+                        hits BIGINT NOT NULL DEFAULT 0,
+                        PRIMARY KEY(kind, key)
+                    );
                     CREATE TABLE IF NOT EXISTS app_secrets (
                         secret_key TEXT PRIMARY KEY,
                         secret_hash TEXT NOT NULL,
@@ -539,14 +546,16 @@ def create_session_token(account: dict, *, finance_unlocked=False) -> str:
     user = _session_user(account.get('username'))
     if not user:
         raise ValueError('account no longer exists')
-    return _create_session_token_for_user(user, finance_unlocked=finance_unlocked)
+    return _create_session_token_for_user(user, finance_unlocked=finance_unlocked,
+        session_id=account.get('_sessionId'), expires=account.get('_sessionExpires'))
 
 
-def _create_session_token_for_user(user: dict, *, finance_unlocked=False) -> str:
+def _create_session_token_for_user(user: dict, *, finance_unlocked=False, session_id=None, expires=None) -> str:
     """Issue a token using an internally obtained, authenticated user snapshot."""
     now = int(time.time())
     payload = {
         'sub': user.get('username') or '',
+        'sid': session_id or uuid.uuid4().hex,
         'revision': _session_revision(user),
         'financeUntil': now + 15 * 60 if finance_unlocked else 0,
         'financeRevision': _finance_revision() if finance_unlocked else '',
@@ -554,7 +563,7 @@ def _create_session_token_for_user(user: dict, *, finance_unlocked=False) -> str
         'role': user.get('role') or 'viewer',
         'allowedViews': normalize_allowed_views(user.get('allowedViews'), user.get('role') or 'viewer'),
         'iat': now,
-        'exp': now + SESSION_TTL_SECONDS,
+        'exp': min(now + SESSION_TTL_SECONDS, expires) if expires else now + SESSION_TTL_SECONDS,
     }
     body = _b64url_encode(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
     signature = hmac.new(SESSION_SECRET.encode('utf-8'), body.encode('ascii'), hashlib.sha256).digest()
@@ -593,18 +602,34 @@ def verify_session_token(token: str) -> dict | None:
     user = _session_user(username)
     if not user or not hmac.compare_digest(str(payload.get('revision') or ''), _session_revision(user)):
         return None
+    from api import security_controls
+    # Legacy tokens retain their original expiry and can still be revoked.
+    sid = payload.get('sid') or hashlib.sha256(value.encode('ascii')).hexdigest()
+    if not isinstance(sid, str) or len(sid) not in (32, 64) or any(c not in '0123456789abcdef' for c in sid):
+        return None
+    if security_controls.revoked(sid):
+        return None
     finance_until = payload.get('financeUntil') or 0
     if finance_until and payload.get('financeRevision') != _finance_revision():
         finance_until = 0
     return {
         'id': user.get('id') or '',
         'financeUntil': finance_until,
+        '_sessionId': sid,
+        '_sessionExpires': int(payload['exp']),
         'username': username,
         'display': str(payload.get('display') or username),
         'role': str(payload.get('role') or 'viewer'),
         'allowedViews': normalize_allowed_views(payload.get('allowedViews'), payload.get('role') or 'viewer'),
         'createdAt': '',
     }
+
+
+def revoke_session(token):
+    account = verify_session_token(token)
+    if account:
+        from api import security_controls
+        security_controls.revoke(account['_sessionId'], account['_sessionExpires'])
 
 
 def can_access_field(role: str, field: str) -> bool:
@@ -944,6 +969,7 @@ def _existing_installation_ready():
             cur.execute("""SELECT
                 coalesce(state_json->'users', '[]'::jsonb) = '[]'::jsonb AS migrated,
                 to_regclass('app_secrets') IS NOT NULL AS secrets,
+                to_regclass('app_security_state') IS NOT NULL AS security,
                 (SELECT count(*) FROM (SELECT username_key, session_version, allowed_views
                    FROM app_users WHERE username_key = ANY(%s)) AS builtin) AS accounts
                 FROM app_state WHERE id=1""",
@@ -955,7 +981,7 @@ def _existing_installation_ready():
         raise
     logging.getLogger(__name__).info('startup connection_ms=%.1f readiness_ms=%.1f',
         (checked_out-start)*1000, (time.perf_counter()-checked_out)*1000)
-    if not row or not row['migrated'] or not row['secrets'] or row['accounts'] != len(BUILTIN_ACCOUNTS):
+    if not row or not row['migrated'] or not row['secrets'] or not row.get('security') or row['accounts'] != len(BUILTIN_ACCOUNTS):
         return False
     DB_INITIALIZED = True
     return True

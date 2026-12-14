@@ -1,4 +1,6 @@
 import copy
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from api import remember_session, storage
@@ -14,6 +16,10 @@ class RememberSessionTests(unittest.TestCase):
     def setUp(self):
         self.user={'id':'u1','username':'operator','usernameKey':'operator','password':storage.hash_password('password'),'display':'Operator','role':'ops','allowedViews':['ordersView'],'sessionVersion':'v1','createdAt':'','source':'test'}
         self.users=[self.user]
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        for key, value in [('DATA_DIR', Path(temporary.name)), ('DATABASE_URL', '')]:
+            item = patch.object(storage, key, value); item.start(); self.addCleanup(item.stop)
         item=patch.object(storage,'read_users',side_effect=lambda: self.users);item.start();self.addCleanup(item.stop)
         item=patch.object(remember_session,'build_bootstrap_payload',return_value={'settings':None,'settingsVersion':'test'});item.start();self.addCleanup(item.stop)
         self.client=app.test_client()
@@ -79,6 +85,7 @@ class RememberSessionTests(unittest.TestCase):
         self.assertEqual(logout.status_code,200)
         self.assertIn('Max-Age=0',logout.headers['Set-Cookie'])
         self.assertEqual(self.client.get('/api/session/restore').status_code,401)
+        self.assertIsNone(storage.verify_session_token(self.token))
     def test_cross_origin_and_non_json_cookie_changes_are_denied(self):
         for headers in [{**self.headers,'Origin':'https://evil.example'}, {**self.headers,'Sec-Fetch-Site':'cross-site'}, {**self.headers,'Origin':''}]:
             with self.subTest(headers=headers):

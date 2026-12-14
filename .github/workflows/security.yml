@@ -31,6 +31,13 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_security_inputs.py' -v
           python -m unittest discover -s tests -p 'test_ai_orders.py' -v
+          python -m unittest discover -s tests -p 'test_auth_controls.py' -v
+          python -m unittest discover -s tests -p 'test_remember_session.py' -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify account identity isolation
+        run: node --experimental-vm-modules --test tests/account_identity.test.mjs
 
   dependency-audit:
     runs-on: ubuntu-latest

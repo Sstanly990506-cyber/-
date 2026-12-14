@@ -2,7 +2,8 @@
 from urllib.parse import urlsplit
 from http.cookies import SimpleCookie, CookieError
 from api.service import ApiError, require_account, build_bootstrap_payload, user_action_payload
-from api.storage import SESSION_TTL_SECONDS
+from api.storage import SESSION_TTL_SECONDS, revoke_session
+from api.security_controls import guarded_user_action
 
 COOKIE_NAME = '__Secure-sanqing_remember'
 COOKIE_PATH = '/api/session'
@@ -48,10 +49,10 @@ def remember(token):
         raise ApiError('finance-unlocked session cannot be remembered', 403)
     return cookie_header(token)
 
-def remember_request(token, body):
+def remember_request(token, body, peer=None):
     # Only the ordinary login operation may issue a fresh remembered session.
     if isinstance(body, dict) and body.get('action') == 'login' and body.get('remember') is True:
-        result = user_action_payload('', body)
+        result = guarded_user_action(user_action_payload, '', body, peer)
         if result['account'].get('financeUntil'):
             raise ApiError('finance-unlocked session cannot be remembered', 403)
         return result, cookie_header(result['token'])
@@ -64,5 +65,13 @@ def restore(token, *, verify_only=False):
         raise ApiError('invalid remembered session', 403)
     if verify_only:
         return {'ok': True, 'token': token}
-    return {'ok': True, 'account': account, 'token': token,
+    public_account = {key: value for key, value in account.items() if not key.startswith('_')}
+    return {'ok': True, 'account': public_account, 'token': token,
             'bootstrap': build_bootstrap_payload(account, include_pages=False)}
+
+
+def logout(token, cookie_token):
+    # Revoke the active bearer (including finance elevation) and remembered cookie.
+    for credential in set((token, cookie_token)) - {''}:
+        revoke_session(credential)
+    return {'ok': True}, clear_cookie_header()

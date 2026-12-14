@@ -27,8 +27,14 @@ test('authentication events observe only the current account identity', async ()
 
   store.setAuthToken('token-a', 'id-a');
   store.state.orders = [{ id: 'private-order' }];
+  store.state.settings = { privateSetting: 'previous-account' };
+  store.state.settingsVersion = 'previous-version';
+  store.state.financeRecords = { private: true };
   store.setAuthToken('token-b', 'id-b');
   assert.equal(store.state.orders.length, 0);
+  assert.equal(store.state.settings.privateSetting, undefined);
+  assert.equal(store.state.settingsVersion, null);
+  assert.equal(store.state.financeRecords, null);
   store.setAuthToken(null, 'id-b');
   store.setAuthToken('demo-token');
   assert.deepEqual(observed, [

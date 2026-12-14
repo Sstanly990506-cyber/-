@@ -183,6 +183,9 @@ def resolve_get_route(path, token, query):
     return factory(token, query) if factory else None
 
 
-def resolve_post_route(path, token, payload):
+def resolve_post_route(path, token, payload, peer=None):
+    if path in {'/api/users', '/users'}:
+        from api.security_controls import guarded_user_action
+        return guarded_user_action, (user_action_payload, token, payload, peer)
     factory = POST_ROUTES.get(path)
     return factory(token, payload) if factory else None
