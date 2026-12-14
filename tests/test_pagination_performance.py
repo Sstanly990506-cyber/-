@@ -40,6 +40,9 @@ class PaginationPerformanceTests(unittest.TestCase):
                 'keyset': ("SELECT record_id,data_json,updated_at FROM app_records WHERE entity=%s AND deleted=FALSE "
                            "AND (updated_at<%s OR (updated_at=%s AND record_id>%s)) "
                            "ORDER BY updated_at DESC,record_id LIMIT 101 OFFSET 0", ('orders',2500,2500,'o-025005')),
+                'keysetBound': ("SELECT record_id,data_json,updated_at FROM app_records WHERE entity=%s AND deleted=FALSE "
+                                "AND updated_at<=%s AND (updated_at<%s OR record_id>%s) "
+                                "ORDER BY updated_at DESC,record_id LIMIT 101 OFFSET 0", ('orders',2500,2500,'o-025005')),
                 'count': ("SELECT count(*) FROM app_records WHERE entity=%s AND deleted=FALSE", ('orders',)),
             }
 
@@ -59,11 +62,16 @@ class PaginationPerformanceTests(unittest.TestCase):
             conn.execute(script.replace('CREATE INDEX CONCURRENTLY','CREATE INDEX'))
             conn.execute('ANALYZE app_records')
             measure('indexed')
+            old_query, old_params = queries['keyset']
+            new_query, new_params = queries['keysetBound']
+            self.assertEqual(conn.execute(old_query, old_params).fetchall(),
+                             conn.execute(new_query, new_params).fetchall())
 
             with patch.object(storage,'DATABASE_URL',url), patch.object(records,'ensure_record_storage'), \
                     patch.object(storage,'get_read_connection',side_effect=lambda: nullcontext(conn)):
                 first = records.list_records('orders',page_size=100)
                 second = records.list_records('orders',page=2,page_size=100,after=first['nextCursor'])
+                middle = records.list_records('orders',page=251,page_size=100,after=(2500,'o-025005'))
                 last = records.list_records('orders',page=500,page_size=100)
                 pending = records.list_records('orders',page_size=100,order_status='未完成')
                 searched = records.list_records('orders',query='FIX-050000')
@@ -79,6 +87,8 @@ class PaginationPerformanceTests(unittest.TestCase):
                                         "ORDER BY updated_at DESC,record_id LIMIT 200").fetchall()
                 self.assertEqual([r['id'] for r in first['items']+second['items']],
                                  [r['record_id'] for r in expected])
+                self.assertEqual([r['id'] for r in middle['items']],
+                                 [r['record_id'] for r in conn.execute(old_query, old_params).fetchall()[:100]])
 
 
 if __name__ == '__main__':

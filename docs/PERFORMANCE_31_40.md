@@ -17,3 +17,5 @@ Run existing CI (Python, Node, browser smoke), and specifically:
 - python tools/measure_mobile_login.py --runs 5
 
 No speedup percentages are claimed until measured; real four-user network, CDN and iPhone acceptance remain separate.
+
+Follow-up CI: the original offline browser smoke expected a failed request, which conflicts with pausing offline polling. It now checks zero new poll requests over 6.5 seconds and a successful reconnect, plus unchanged dashboard cards producing zero DOM mutations. The explicit timestamp upper bound preserves keyset order and may improve index access; the fixture compares the old and new predicates. A dedicated isolated performance workflow measures five mobile runs and four synthetic browser accounts. No production data or deployment is involved.
