@@ -73,6 +73,15 @@ class RecordStorageTests(unittest.TestCase):
         self.assertEqual(page['total'], 1)
         self.assertEqual(page['items'][0]['orderNumber'], 'WO-1')
 
+    def test_export_includes_finance_closure_history(self):
+        month = '2026-01'
+        history = [{'closed': True, 'actor': 'fixture', 'reason': 'test', 'recordedAt': '2026-02-01T00:00:00+08:00'}]
+        closure = {'id': month, 'closed': True, 'history': history}
+        records.write_record_batch([(records.CLOSURES, month, closure)])
+        self.assertEqual(records.list_records(records.CLOSURES, query=month)['items'][0]['id'], month)
+        self.assertEqual(records.export_records()[records.CLOSURES], [closure])
+        self.assertEqual(records.export_records([records.CLOSURES])[records.CLOSURES], [closure])
+
 
 if __name__ == '__main__':
     unittest.main()
