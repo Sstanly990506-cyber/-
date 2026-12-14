@@ -1,0 +1,12 @@
+[Unit]
+Description=Read back and verify latest Sanqing backup ciphertext
+After=network-online.target
+[Service]
+Type=oneshot
+User=sanqing-backup
+EnvironmentFile=/etc/sanqing/backup.env
+Environment=BACKUP_STATE_DIR=/var/lib/sanqing-backup
+ExecStart=/usr/bin/env BACKUP_VERIFY_REMOTE=1 /bin/bash /opt/sanqing/tools/backup_health.sh
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=2h
