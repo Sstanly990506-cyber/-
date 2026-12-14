@@ -1,6 +1,7 @@
 [Unit]
 Description=Read back and verify latest Sanqing backup ciphertext
 After=network-online.target
+OnFailure=sanqing-backup-alert@audit.service
 [Service]
 Type=oneshot
 User=sanqing-backup
