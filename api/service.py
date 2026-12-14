@@ -487,6 +487,55 @@ def inventory_import_payload(token, payload):
     return {'ok': True, 'imported': len(rows)}
 
 
+def batch_order_status_payload(token, payload):
+    account = require_entity_access(token, 'orders')
+    if not isinstance(payload, dict):
+        raise ApiError('批次資料格式錯誤。', 400)
+    ids, versions, target = payload.get('orderIds'), payload.get('expectedVersions'), payload.get('status')
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 200
+            or any(not isinstance(rid, str) or not rid.strip() or len(rid) > 128 for rid in ids)
+            or len(set(ids)) != len(ids)
+            or not isinstance(versions, dict)
+            or set(versions) != set(ids)
+            or any(type(v) is not int or v <= 0 for v in versions.values())
+            or target not in ('已完成', '已送出')):
+        raise ApiError('批次工單、狀態或版本資料不完整。', 400)
+    rows = {row['id']: row for row in get_records_by_ids('orders', ids)}
+    for rid in ids:
+        source = rows.get(rid)
+        if (not source or source['_updatedAt'] != versions[rid]
+                or (source.get('status') or '未完成') not in ('未完成', '進行中', '已完成')
+                or source.get('status') == target):
+            raise ApiError(f'工單 {str((source or {}).get("orderNumber") or rid)} 狀態或版本已變更，整批未寫入。',
+                           409, conflict=True, failedId=rid)
+    numbers = [str(row.get('orderNumber') or '').strip().lower() for row in rows.values()]
+    if not all(numbers) or len(set(numbers)) != len(numbers):
+        raise ApiError('批次工單有空白或重複工號，整批未寫入。', 409, conflict=True)
+    receipts = _related_receivables(ids, set(numbers))
+    legacy = {str(row.get('orderNumber') or '').strip().lower() for row in receipts if not row.get('orderId')}
+    possible_duplicates = _orders_by_number(legacy) if legacy else []
+    writes, deletes, guards = [], [], {}
+    changed_at = datetime.now(timezone.utc).isoformat()
+    for rid in ids:
+        source = rows[rid]
+        order = {key: value for key, value in source.items() if key not in ('_updatedAt', '_saveOperation')}
+        order.update(status=target, updatedAt=changed_at)
+        try:
+            batch, removals, reasons = prepare_order_write(account, rid, order, source, receipts, possible_duplicates)
+        except ApiError as err:
+            raise ApiError(f'工單 {source.get("orderNumber") or rid}：{err}；整批未寫入。',
+                           err.status, conflict=err.status == 409, failedId=rid) from err
+        writes.extend(batch)
+        deletes.extend(removals)
+        guards.update(reasons)
+    try:
+        result = write_record_batch(writes, deletes, expected_versions=guards,
+                                    unique_orders=True, unique_receivable_links=True)
+    except RecordConflict as err:
+        raise ApiError('工單或帳款已變更，整批未寫入，請重新核對。', 409, conflict=True) from err
+    return {**result, 'updated': len(ids), 'orderIds': ids}
+
+
 def reorder_orders_payload(token, payload):
     require_entity_access(token, 'orders')
     items = payload.get('orders') if isinstance(payload, dict) else None
@@ -1180,7 +1229,7 @@ def revert_version(token, payload):
         linked = [row for row in receipts if not row.get('orderId') or row.get('orderId') == rid]
         if len(linked) > 1 or any(keep_receivable(row, adjusted_receivable_terms(row, current)) for row in linked):
             raise ApiError('此版本會影響已收款或人工調整的帳款，請先請財務核對。',409)
-    writes,deletes,guards = prepare_order_write(account,rid,data,current,receivables=receipts)
+    writes,deletes,guards = prepare_order_write(account,rid,data,current,receivables=receipts,historical_revert=True)
     for field in ('billingCustomerId','upstreamCustomerId','downstreamCustomerId'):
         if old.get(field) and data.get(field) != old[field]:
             raise ApiError('歷史客戶關聯已變動，請人工核對',409)
