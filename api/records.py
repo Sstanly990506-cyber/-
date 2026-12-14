@@ -437,7 +437,8 @@ def _migrate_local_once():
 
 def _numeric_field(field):
     value = f"data_json->>'{field}'"
-    return f"(CASE WHEN length({value}) <= 48 AND {value} ~ '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]{{1,2}})?$' THEN ({value})::numeric ELSE 0 END)"
+    max_length = 128 if field in ('stock', 'safetyStock') else 48
+    return f"(CASE WHEN length({value}) <= {max_length} AND {value} ~ '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]{{1,2}})?$' THEN ({value})::numeric ELSE 0 END)"
 
 
 def _finite_number(value):
@@ -1164,6 +1165,11 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             raise ValueError('invalid record')
         prepared.append((entity, record_id, {**data, 'id': record_id}))
     deletes = tuple(deletes)
+    for entity, enabled in (('orders', unique_orders), ('inventory', unique_inventory)):
+        if enabled:
+            ids = [rid for kind, rid, _ in prepared if kind == entity]
+            if len(ids) != len(set(ids)):
+                raise RecordConflict('同一批次包含重複資料識別碼。')
     customer_writes = {rid: data for entity, rid, data in prepared if entity == 'customers'}
     receipt_writes = {rid: row for entity, rid, row in prepared
                       if entity == 'receivables' and unique_receivable_links}
@@ -1242,7 +1248,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 if entity != 'orders' or not number:
                     continue
                 existing = current.get((entity, record_id))
-                if existing and str(existing['data'].get('orderNumber') or '').strip() == number:
+                if existing and not existing.get('deleted') and str(existing['data'].get('orderNumber') or '').strip() == number:
                     # An unrelated edit to a legacy namesake creates no new collision.
                     continue
                 key = number.lower()
