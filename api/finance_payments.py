@@ -75,3 +75,52 @@ def protect_payment_fields(entity, previous, proposed):
 def protect_payment_delete(item):
     if item and LEDGER in item:
         raise ValueError('已有收付款交易紀錄，不可刪除帳款。')
+
+
+def actual_cashflow(rows, start, end):
+    """Only verified, dated events enter monthly totals; opening balances do not."""
+    months = {}
+    undated = {entity: Decimal(0) for entity in FIELDS}
+    invalid = []
+    seen = {}
+    for entity, field in FIELDS.items():
+        for row in rows[entity]:
+            ledger = row.get(LEDGER)
+            if isinstance(ledger, dict) and isinstance(ledger.get('entries'), list):
+                for event in ledger['entries']:
+                    if isinstance(event, dict) and isinstance(event.get('id'), str) and event['id']:
+                        seen.setdefault(event['id'], []).append((entity, row['id']))
+    for entity, field in FIELDS.items():
+        for row in rows[entity]:
+            try:
+                ledger = row.get(LEDGER)
+                if ledger is None:
+                    undated[entity] += amount(row.get(field) or 0, exact=True)
+                    continue
+                opening = amount(ledger['opening'], exact=True)
+                entries = ledger['entries']
+                parsed = []
+                for event in entries:
+                    day = date.fromisoformat(event['date'])
+                    value = amount(event['amount'], exact=True)
+                    if day.isoformat() != event['date'] or value <= 0 or len(seen[event['id']]) != 1:
+                        raise ValueError()
+                    parsed.append((day, value))
+                if opening + sum((value for _, value in parsed), Decimal(0)) != amount(row.get(field) or 0, exact=True):
+                    raise ValueError()
+                undated[entity] += opening
+                for day, value in parsed:
+                    if start <= day <= end:
+                        bucket = months.setdefault(day.isoformat()[:7], {key: Decimal(0) for key in FIELDS})
+                        bucket[entity] += value
+            except (ValueError, TypeError, KeyError, AttributeError):
+                invalid.append({'entity': entity, 'id': row['id']})
+    return {
+        'months': [{'month': month, 'income': str(values['receivables'].quantize(CENT)),
+                    'expense': str(values['payables'].quantize(CENT)),
+                    'net': str((values['receivables'] - values['payables']).quantize(CENT))}
+                   for month, values in sorted(months.items(), reverse=True)],
+        'undatedOpening': {'income': str(undated['receivables'].quantize(CENT)),
+                           'expense': str(undated['payables'].quantize(CENT))},
+        'unreconciledCount': len(invalid), 'unreconciled': invalid[:100],
+    }
