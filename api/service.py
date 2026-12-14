@@ -8,9 +8,11 @@ from api import backup_service, finance_service, storage
 from api.errors import ApiError
 from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
-from api.finance_amounts import FINANCE_FIELDS, outstanding_balance, validate_finance_amounts
+from api.finance_amounts import FINANCE_FIELDS, validate_finance_amounts
+from api.finance_payments import protect_payment_fields, protect_payment_delete
+from api.finance_prices import PRICE_SNAPSHOT, price_snapshot
 from api.operations_summary import summarize_operations
-from api.records import customer_ids_by_name, snapshot_entity
+from api.records import customer_ids_by_name, snapshot_entity, report_summary
 from api.order_service import find_orders_by_number as _orders_by_number, find_related_receivables as _related_receivables, prepare_order_write
 from api.order_service import adjusted_receivable_terms, keep_receivable
 from api.ai_orders import OrderRecognitionError, add_recognition_review, get_order_recognition_result, get_order_recognition_status, normalize_document_layout, normalize_recognized_order, recognize_order_image, relevant_order_corrections
@@ -322,13 +324,18 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         if entity != 'orders':
             if entity in FINANCE_FIELDS:
                 validate_finance_amounts(entity, payload, previous)
+                protect_payment_fields(entity, previous, payload)
             if entity == 'receivables':
+                if not previous:
+                    payload.pop(PRICE_SNAPSHOT, None)
                 linked_id = payload.get('orderId')
                 if linked_id and linked_id != (previous or {}).get('orderId'):
                     linked_order = get_record('orders', linked_id)
                     if not linked_order:
                         raise ApiError('找不到要關聯的工單，請重新核對應收款。', 409, conflict=True)
                     guards[('orders', linked_id)] = linked_order['_updatedAt']
+                    if not previous:
+                        payload[PRICE_SNAPSHOT] = price_snapshot(linked_order, datetime.now(timezone.utc).isoformat())
                 name = str(payload.get('customer') or '').strip()
                 matched = customer_ids_by_name([name], include_inactive=True).get(name.lower()) if name else None
                 if matched:
@@ -501,6 +508,13 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
                                       expected_versions=guards, deleting_order_link=(record_id, order_number))
         except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
         return {**result,'id':record_id,'deletedLinkedReceivables':len(linked)}
+    if entity in FINANCE_FIELDS:
+        try:
+            protect_payment_delete(get_record(entity, record_id))
+        except ValueError as err:
+            raise ApiError(str(err), 409, conflict=True) from err
+        if expected_version is None:
+            raise ApiError('刪除帳款前必須核對資料版本。', 409, conflict=True)
     if expected_version is None:
         if require_version:
             raise ApiError('刪除前必須核對資料版本，請重新整理後再試。', 409, conflict=True)
@@ -673,14 +687,7 @@ def operations_summary_payload(token):
 def report_payload(token):
     account=require_account(token)
     require_finance(account)
-    orders=_all_records('orders');receivables=_all_records('receivables');payables=_all_records('payables');inventory=_all_records('inventory')
-    return {'ok': True, 'summary': {
-        'ordersLoaded': len(orders),
-        'pendingOrders': sum(row.get('status') not in {'已完成', '已送出', '已取消'} for row in orders),
-        'receivableOutstanding': outstanding_balance(receivables, 'received'),
-        'payableOutstanding': outstanding_balance(payables, 'paid'),
-        'lowInventory': sum(_number(row.get('stock')) <= _number(row.get('safetyStock')) for row in inventory),
-    }}
+    return report_summary()
 
 
 def finance_overview_payload(token, start=None, end=None):
@@ -714,8 +721,9 @@ def finance_concerns_payload(token, start, end):
 
 
 def finance_action_payload(token, payload):
-    require_finance(require_account(token))
-    return finance_service.action_payload(payload)
+    account = require_account(token)
+    require_finance(account)
+    return finance_service.action_payload(payload, account)
 
 
 def finance_statement_orders_payload(token, customer_id, month, include_pending):

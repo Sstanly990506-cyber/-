@@ -11,7 +11,10 @@ from threading import Lock
 
 from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
-from api.finance_amounts import nonnegative_number
+from api.finance_amounts import nonnegative_number, outstanding_balance
+from api.finance_payments import FIELDS as PAYMENT_FIELDS, protect_payment_fields, protect_payment_delete
+from api.finance_periods import CLOSURES, FINANCE_ENTITIES, period_change
+from api.finance_prices import preserve_price_snapshot
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -25,6 +28,7 @@ ENTITY_FIELDS = {
     'aiCorrections': 'aiCorrections',
     'lineDestinations': 'lineDestinations',
     'lineTaskHistory': 'lineTaskHistory',
+    CLOSURES: CLOSURES,
 }
 RECORDS_PATH = storage.DATA_DIR / 'records.json'
 RECORDS_LOCK = Lock()
@@ -137,12 +141,12 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
     ensure_record_storage()
     fields = {
         'orders': ('status', 'orderDate', 'orderNumber', 'totalPrice'),
-        'receivables': ('date', 'orderNumber', 'orderId', 'amount', 'received'),
+        'receivables': ('date', 'orderNumber', 'orderId', 'amount', 'received', 'dueDate'),
         'payables': ('date', 'amount', 'paid'),
     }
     if reports:
         fields['orders'] += ('billingCustomerId', 'billingCustomer', 'upstream', 'downstream', 'actualCost', 'itemName')
-        fields['receivables'] += ('customer', 'customerId')
+        fields['receivables'] += ('customer', 'customerId', 'source', 'financeAdjustedFields')
         fields['payables'] += ('vendor', 'item')
     if not storage.DATABASE_URL:
         with RECORDS_LOCK:
@@ -1152,7 +1156,7 @@ def deleted_orders(record_id=None, before=None):
 
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
                        unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
-                       deleting_order_link=None, restore_order=None):
+                       deleting_order_link=None, restore_order=None, payment_event_key=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1167,6 +1171,19 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
     def receipt_link(row):
         return (row.get('orderId') or '', str(row.get('orderNumber') or '').strip().lower())
     expected_versions = expected_versions or {}
+    finance_keys = {(entity, rid) for entity, rid, _ in prepared if entity in PAYMENT_FIELDS}
+    finance_keys.update((entity, rid) for entity, rid in deletes if entity in PAYMENT_FIELDS)
+    period_keys = {(entity, rid) for entity, rid, _ in prepared if entity in FINANCE_ENTITIES}
+    period_keys.update((entity, rid) for entity, rid in deletes if entity in FINANCE_ENTITIES)
+    wanted_keys = set(expected_versions) | finance_keys | period_keys
+    payment_id = None
+    if payment_event_key is not None:
+        if payment_event_key not in finance_keys or payment_event_key not in expected_versions:
+            raise ValueError('交易必須核對帳款版本。')
+        payment_rows = [row for entity, rid, row in prepared if (entity, rid) == payment_event_key]
+        if len(payment_rows) != 1:
+            raise ValueError('交易必須對應一筆帳款。')
+        payment_id = payment_rows[0]['paymentLedger']['entries'][-1]['id']
     tick = _now()
     assigned_number = None
 
@@ -1204,6 +1221,43 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             if actual != expected:
                 raise RecordConflict('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。')
             tick = max(tick, actual + 1)
+        if period_keys:
+            closed = {rid for (entity, rid), entry in current.items()
+                      if entity == CLOSURES and not entry.get('deleted') and entry.get('data', {}).get('closed') is True}
+            try:
+                for entity, rid, data in prepared:
+                    if (entity, rid) in period_keys:
+                        entry = current.get((entity, rid)) or {}
+                        period_change(entity, entry.get('data') if not entry.get('deleted') else None,
+                                      data, closed, payment=(entity, rid) == payment_event_key)
+                for entity, rid in deletes:
+                    if (entity, rid) in period_keys:
+                        entry = current.get((entity, rid)) or {}
+                        if not entry.get('deleted'):
+                            period_change(entity, entry.get('data'), None, closed)
+            except ValueError as err:
+                raise RecordConflict(str(err)) from err
+        if payment_id is not None:
+            for key, entry in current.items():
+                if key[0] in PAYMENT_FIELDS and key != payment_event_key:
+                    ledger = (entry.get('data') or {}).get('paymentLedger') or {}
+                    if any(event.get('id') == payment_id for event in ledger.get('entries', [])):
+                        raise RecordConflict('交易識別碼已用於其他帳款。')
+        try:
+            for entity, rid, data in prepared:
+                entry = current.get((entity, rid)) or {}
+                previous = entry.get('data') if not entry.get('deleted') else None
+                if entity == 'receivables':
+                    preserve_price_snapshot(previous, data)
+                if entity in PAYMENT_FIELDS and (entity, rid) != payment_event_key:
+                    protect_payment_fields(entity, previous, data)
+            for entity, rid in deletes:
+                if entity in PAYMENT_FIELDS:
+                    entry = current.get((entity, rid)) or {}
+                    if not entry.get('deleted'):
+                        protect_payment_delete(entry.get('data'))
+        except ValueError as err:
+            raise RecordConflict(str(err)) from err
         if deleting_order_link:
             oid, number = deleting_order_link
             for (entity, rid), entry in current.items():
@@ -1280,22 +1334,40 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 with conn.cursor() as cur:
                     entities = {entity for entity, _, _ in prepared}
                     entities.update(entity for entity, _ in deletes)
+                    if payment_id is not None:
+                        entities.add('financePaymentIds')
                     if deleting_order_link:
                         entities.add('receivables')
                     # Guards without writes need a stable version, but can share
                     # their lock with other readers until this transaction ends.
                     guarded = {entity for entity, _ in expected_versions} - entities
+                    if period_keys and CLOSURES not in entities:
+                        guarded.add(CLOSURES)
                     # Queue locks and version checks in order on one connection. Separate
                     # statements preserve the post-lock READ COMMITTED snapshot.
                     current = {}
                     with conn.pipeline() if unique_orders or customer_writes or unique_inventory else nullcontext():
                         lock_record_entities(cur, entities | guarded, guarded)
-                        if expected_versions:
-                            kinds, ids = zip(*expected_versions)
+                        if wanted_keys:
+                            kinds, ids = zip(*sorted(wanted_keys))
                             cur.execute("""SELECT r.entity, r.record_id, r.data_json, r.updated_at, r.deleted
                                 FROM app_records r JOIN unnest(%s::text[], %s::text[]) AS wanted(entity, record_id)
                                 USING (entity, record_id)""", (list(kinds), list(ids)))
-                    if expected_versions:
+                    if wanted_keys:
+                        for row in cur.fetchall():
+                            current[(row['entity'], row['record_id'])] = {
+                                'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
+                    if period_keys:
+                        cur.execute("""SELECT entity, record_id, data_json, updated_at, deleted FROM app_records
+                            WHERE entity=%s AND NOT deleted AND data_json->>'closed'='true'""", (CLOSURES,))
+                        for row in cur.fetchall():
+                            current[(row['entity'], row['record_id'])] = {
+                                'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
+                    if payment_id is not None:
+                        cur.execute("""SELECT entity, record_id, data_json, updated_at, deleted FROM app_records
+                            WHERE entity IN ('receivables','payables')
+                              AND data_json->'paymentLedger'->'entries' @> %s::jsonb""",
+                                    (storage.Jsonb([{'id': payment_id}]),))
                         for row in cur.fetchall():
                             current[(row['entity'], row['record_id'])] = {
                                 'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
@@ -1593,7 +1665,7 @@ def validate_backup_fields(entity, row):
 
 def validate_backup_records(records_by_entity, *, adjustments=None):
     # Older version 1 backups may predate these categories.
-    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory'}
+    required = set(ENTITY_FIELDS) - {'priceRules', 'lineDestinations', 'lineTaskHistory', CLOSURES}
     if not isinstance(records_by_entity, dict) or not required.issubset(records_by_entity):
         raise ValueError('備份缺少資料分類，請使用完整匯出的備份檔。')
     if set(records_by_entity) - set(ENTITY_FIELDS):
@@ -1765,17 +1837,35 @@ def changes_since(since, limit=1000):
 
 
 def report_summary():
+    """Aggregate the complete dataset, independent of the list page limit."""
     ensure_record_storage()
-    orders = list_records('orders', 1, 500)['items']
-    receivables = list_records('receivables', 1, 500)['items']
-    payables = list_records('payables', 1, 500)['items']
-    inventory = list_records('inventory', 1, 500)['items']
+    if storage.DATABASE_URL:
+        amount = _numeric_field('amount')
+        received = _numeric_field('received')
+        paid = _numeric_field('paid')
+        stock = _numeric_field('stock')
+        safety = _numeric_field('safetyStock')
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute(f"""SELECT
+                COUNT(*) FILTER (WHERE entity='orders') AS orders_loaded,
+                COUNT(*) FILTER (WHERE entity='orders' AND COALESCE(data_json->>'status','') NOT IN ('已完成','已送出','已取消')) AS pending_orders,
+                COALESCE(SUM(GREATEST(0, {amount}-{received})) FILTER (WHERE entity='receivables'), 0) AS receivable_outstanding,
+                COALESCE(SUM(GREATEST(0, {amount}-{paid})) FILTER (WHERE entity='payables'), 0) AS payable_outstanding,
+                COUNT(*) FILTER (WHERE entity='inventory' AND {stock}<={safety}) AS low_inventory
+                FROM app_records WHERE NOT deleted AND entity IN ('orders','receivables','payables','inventory')""")
+            row = cur.fetchone()
+        return {'ok': True, 'summary': {
+            'ordersLoaded': int(row['orders_loaded']), 'pendingOrders': int(row['pending_orders']),
+            'receivableOutstanding': float(row['receivable_outstanding']),
+            'payableOutstanding': float(row['payable_outstanding']), 'lowInventory': int(row['low_inventory']),
+        }}
+    rows = snapshot_entities(('orders', 'receivables', 'payables', 'inventory'))
     return {'ok': True, 'summary': {
-        'ordersLoaded': len(orders),
-        'pendingOrders': sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),
-        'receivableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('received') or 0)) for row in receivables),
-        'payableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('paid') or 0)) for row in payables),
-        'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),
+        'ordersLoaded': len(rows['orders']),
+        'pendingOrders': sum(row.get('status') not in {'已完成','已送出','已取消'} for row in rows['orders']),
+        'receivableOutstanding': outstanding_balance(rows['receivables'], 'received'),
+        'payableOutstanding': outstanding_balance(rows['payables'], 'paid'),
+        'lowInventory': sum(_finite_number(row.get('stock')) <= _finite_number(row.get('safetyStock')) for row in rows['inventory']),
     }}
 
 

@@ -452,7 +452,58 @@ function printCustomerStatement(statement, win) {
   win.document.close();
 }
 
+function renderFinanceReconciliation(data) {
+  const anchor = $('financeOverdueList');
+  if (!anchor) return;
+  let section = $('financeReconciliation');
+  if (!section) {
+    section = document.createElement('section');
+    section.id = 'financeReconciliation';
+    section.className = 'card';
+    anchor.after(section);
+  }
+  section.replaceChildren();
+  const heading = document.createElement('h3');
+  heading.textContent = '帳齡與財務核對';
+  section.append(heading);
+  const list = document.createElement('ul');
+  const append = (value) => {
+    const line = document.createElement('li');
+    line.textContent = value;
+    list.append(line);
+  };
+  if (data.aging) {
+    for (const [key, label] of Object.entries({
+      not_due: '尚未逾期', '1_30': '逾期 1–30 天', '31_60': '逾期 31–60 天',
+      '61_90': '逾期 61–90 天', over_90: '逾期超過 90 天', unknown: '日期待核對',
+    })) {
+      const bucket = data.aging[key];
+      if (bucket) append(label + '：' + bucket.count + ' 筆｜未收 ' + money(bucket.amount));
+    }
+  } else append('帳齡資料尚未提供。');
+  const labels = {
+    orphan_receivable: '孤立應收款', ambiguous_order_number: '工單編號有歧義',
+    order_number_mismatch: '工單編號不一致', order_amount_mismatch: '工單金額不一致',
+    duplicate_receivable_link: '重複應收關聯', missing_stored_receivable: '缺少應收紀錄',
+    invalid_amount: '無效金額', overpayment: '溢收或溢付',
+  };
+  const findings = data.anomalies;
+  if (findings) {
+    append('異常核對：' + findings.total + ' 筆疑慮（只供人工核對，不會自動更改帳款）');
+    for (const [key, count] of Object.entries(findings.counts || {})) {
+      append((labels[key] || key) + '：' + count + ' 筆');
+    }
+    for (const row of (findings.items || []).slice(0, 20)) {
+      append((labels[row.code] || row.code) + '｜' + row.entity + '｜' + row.id);
+    }
+    if (findings.total > 20) append('此處僅顯示前 20 筆異常明細。');
+  } else append('異常核對資料尚未提供。');
+  section.append(list);
+  section.classList.remove('hidden');
+}
+
 function renderFinanceInsights(data) {
+  renderFinanceReconciliation(data);
   $('financeRecvSummary').textContent = `${money(data.received)} / ${money(data.remaining)}`;
 
   const recent = data.audits;
@@ -641,6 +692,11 @@ function applyFinanceScreen(state, detailsReady) {
     $('financeReceivableActions')?.closest('.split.finance-split'),
   ].filter(Boolean);
   detailNodes.forEach((node) => node.classList.toggle('hidden', active !== 'concerns' || !detailsReady));
+  const reconciliation = $('financeReconciliation');
+  if (reconciliation && (active !== 'concerns' || !detailsReady)) {
+    reconciliation.replaceChildren();
+    reconciliation.classList.add('hidden');
+  }
   $('financeOverviewIntro')?.classList.toggle('finance-concerns-open', active === 'concerns');
 }
 
@@ -1010,6 +1066,21 @@ ${differences}
   bindExport('exportReportCBtn', 'c', data => downloadCsv('report-C-cashflow.csv', [
     ['月份', '收入', '支出', '淨額'], ...data.items.map(r => [r.month, r.income, r.expense, r.net]),
   ]));
+  const actualExport = document.createElement('button');
+  actualExport.type = 'button';
+  actualExport.id = 'exportActualCashflowBtn';
+  actualExport.className = 'btn';
+  actualExport.textContent = '匯出實際收付款日期現金流';
+  if ($('exportReportCBtn') && !$('exportActualCashflowBtn')) {
+    $('exportReportCBtn').after(actualExport);
+    $('exportReportCBtn').textContent = '匯出帳款日期統計（非實際現金流）';
+    bindExport('exportActualCashflowBtn', 'actual', data => downloadCsv('actual-cashflow.csv', [
+      ['實際交易月份', '收入', '支出', '淨額'],
+      ...data.months.map(row => [row.month, row.income, row.expense, row.net]),
+      [], ['日期不明之舊帳款（全庫，不計入月份）', data.undatedOpening.income, data.undatedOpening.expense],
+      ['未核對帳款筆數（全庫，不計入月份）', data.unreconciledCount],
+    ]));
+  }
   bindExport('exportMonthCloseBtn', 'month', data => exportMonthClose(data.summary, data.receivables, data.payables));
   bindExport('exportCustomerStatementBtn', 'statement', (_, statement) => exportCustomerStatement(statement));
   bindExport('printCustomerStatementBtn', 'statement', (_, statement, window) => printCustomerStatement(statement, window), true);
