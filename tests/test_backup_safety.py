@@ -147,6 +147,36 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(ignored, [])
         self.assertEqual(retention.classify_verified([recent, pinned], [], [], now)[1], [])
 
+    def test_alert_journal_only_and_mock_delivery(self):
+        mail = self.root / "bin/sendmail"
+        out = self.root / "mail"
+        mail.write_text('#!/usr/bin/env bash\nset -eu\ncat >"$MOCK_MAIL"\n')
+        mail.chmod(0o700)
+        env = dict(self.env, MOCK_MAIL=str(out), BACKUP_ALERT_EMAIL="")
+        command = ["bash", str(ROOT / "tools/backup_alert.sh"), "audit"]
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("journal only", result.stderr)
+        self.assertFalse(out.exists())
+        env["BACKUP_ALERT_EMAIL"] = "operator@example.invalid"
+        self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        body = out.read_text()
+        self.assertIn("To: operator@example.invalid", body)
+        self.assertIn("Subject: SANQING-OPS backup failure (audit)", body)
+        self.assertNotIn(self.env["BACKUP_FINGERPRINT"], body)
+
+    def test_alert_rejects_injection_and_propagates_delivery_failure(self):
+        mail = self.root / "bin/sendmail"
+        mail.write_text("#!/bin/sh\nexit 7\n")
+        mail.chmod(0o700)
+        command = ["bash", str(ROOT / "tools/backup_alert.sh"), "backup"]
+        for recipient in ("operator@example.invalid\nBcc: other@example.invalid", "-t", "bad"):
+            with self.subTest(recipient=recipient):
+                result = subprocess.run(command, env=dict(self.env, BACKUP_ALERT_EMAIL=recipient), capture_output=True)
+                self.assertEqual(result.returncode, 2)
+        result = subprocess.run(command, env=dict(self.env, BACKUP_ALERT_EMAIL="operator@example.invalid"), capture_output=True)
+        self.assertEqual(result.returncode, 7)
+
 
 if __name__ == "__main__":
     unittest.main()
