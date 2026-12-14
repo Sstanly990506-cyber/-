@@ -4,6 +4,7 @@ from collections import defaultdict
 from api import records
 from api.business_dates import business_day
 from api.finance_amounts import ZERO, money_decimal
+from api.finance_aging import due_delta
 
 
 def linked_receivables(rows):
@@ -105,7 +106,8 @@ def finance_overview(start, end, today, receivable_days, payable_days, *, rows=N
             continue
         remains = max(ZERO, row['amount'] - row['received'])
         outstanding += remains
-        concerns += remains > 0 and age(row['date']) >= receivable_days
+        delta = due_delta(row, today, receivable_days)
+        concerns += remains > 0 and delta is not None and delta > 0
     for row in rows['receivables']:
         if row.get('id') in duplicate_receipts:
             continue
