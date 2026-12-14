@@ -1,6 +1,7 @@
 [Unit]
 Description=Encrypt and verify Sanqing PostgreSQL archive
 After=network-online.target
+OnFailure=sanqing-backup-alert@backup.service
 [Service]
 Type=oneshot
 User=sanqing-backup
