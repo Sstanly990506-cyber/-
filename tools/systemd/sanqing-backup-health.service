@@ -3,6 +3,7 @@ Description=Check age of last verified Sanqing backup
 [Service]
 Type=oneshot
 User=sanqing-backup
+EnvironmentFile=/etc/sanqing/backup.env
 Environment=BACKUP_STATE_DIR=/var/lib/sanqing-backup
 ExecStart=/bin/bash /opt/sanqing/tools/backup_health.sh
 NoNewPrivileges=true
