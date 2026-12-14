@@ -302,7 +302,7 @@ def _handle_event(event):
             try:
                 selection = line_order_choices.lookup(destination_id, destination_type, quoted_id)
             except Exception:
-                logger.exception('Could not look up LINE order choices')
+                logger.error('Could not look up LINE order choices')
         if not mentioned and not selection:
             return
     phase = time.perf_counter()
@@ -364,7 +364,7 @@ def _publish_event_reply(reply_token, response, destination_id, destination_type
             line_order_choices.remember(destination_id, destination_type, message_id, customer.casefold(), list(order_ids), customer_id=customer_id,
                                         position=getattr(response, 'position', None))
         except Exception:
-            logger.exception('Could not save LINE order choices')
+            logger.error('Could not save LINE order choices')
 
 
 def _source_destination(source):

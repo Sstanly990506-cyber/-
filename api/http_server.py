@@ -3,7 +3,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs,unquote,urlparse
-from api._common import api_response_headers,get_bearer_token,json_response,read_json_body,discard_small_rejected_body,run_service_operation,unexpected_error_response
+from api._common import api_response_headers,body_size_limit,get_bearer_token,json_response,read_json_body,discard_small_rejected_body,run_service_operation,unexpected_error_response
 from api.line_bot import LineBotError,handle_line_webhook
 from api.routes import resolve_get_route,resolve_post_route
 from api.service import ApiError,delete_entity_payload,get_order_payload,list_entity_payload,upsert_entity_payload
@@ -81,8 +81,24 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             if rel.startswith('api/'):self.send_error(404)
             elif is_blocked_static_path(rel):self.send_error(403)
             else:self.serve_file(rel)
+    def body_guard(self):
+        lengths = self.headers.get_all('Content-Length') or ['0']
+        try:
+            if self.headers.get('Transfer-Encoding') or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+                raise ValueError()
+            size = int(lengths[0])
+        except ValueError:
+            self.close_connection = True
+            json_response(self, 400, {'ok': False, 'error': '無效的請求長度。'})
+            return False
+        if size > body_size_limit(urlparse(self.path).path):
+            self.close_connection = True
+            json_response(self, 413, {'ok': False, 'error': '請求資料超過大小限制。'})
+            return False
+        return True
+
     def do_POST(self):
-        if not self.local_ai_guard():return
+        if not self.body_guard() or not self.local_ai_guard():return
         path=urlparse(self.path).path or '/';token=get_bearer_token(self.headers)
         if path in ('/api/session/remember','/api/session/logout'):
             body = read_json_body(self)
@@ -107,7 +123,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             op,args=route;self.send_service_response(op,*args)
         else:self.send_error(404)
     def do_PUT(self):
-        if not self.local_ai_guard():return
+        if not self.body_guard() or not self.local_ai_guard():return
         parts=urlparse(self.path).path.split('/');token=get_bearer_token(self.headers)
         if len(parts)>=5 and parts[1:3]==['api','data']:self.send_service_response(upsert_entity_payload,token,parts[3],unquote('/'.join(parts[4:])),read_json_body(self))
         else:self.send_error(404)

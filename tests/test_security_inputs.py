@@ -40,3 +40,9 @@ class SecurityInputTests(unittest.TestCase):
         self.assertNotIn(marker, '\n'.join(captured.output))
         self.assertNotIn(marker, str(response))
         self.assertIsNone(captured.records[0].exc_info)
+
+    def test_oversized_photo_request_rejected_before_processing(self):
+        from api_server import app
+        response = app.test_client().post('/api/orders/recognize', data=b'x' * (4 * 1024 * 1024 + 1), content_type='application/json')
+        self.assertEqual(response.status_code, 413)
+        self.assertFalse(response.get_json()['ok'])

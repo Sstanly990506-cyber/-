@@ -103,5 +103,5 @@ def record_group_issue(destination_id, issue_type, order_number='', customer_nam
                 records._write_local(all_data)
         return True
     except Exception:
-        logger.exception('Could not record LINE enquiry task')
+        logger.error('Could not record LINE enquiry task')
         return False

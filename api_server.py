@@ -3,7 +3,7 @@ import errno
 import socket
 import os
 
-from api._common import api_response_headers, get_bearer_token, parse_json_body, run_service_operation, unexpected_error_response
+from api._common import api_response_headers, body_size_limit, get_bearer_token, parse_json_body, run_service_operation, unexpected_error_response
 from api.http_server import create_server, is_blocked_static_path
 from api.routes import GET_ROUTES, POST_ROUTES, resolve_get_route, resolve_post_route
 from api.line_bot import LineBotError, handle_line_webhook
@@ -37,6 +37,18 @@ def get_lan_ips():
 
 
 if app is not None:
+    @app.errorhandler(413)
+    def oversized_request(_error):
+        return jsonify({'ok': False, 'error': '請求資料超過大小限制。'}), 413
+
+    @app.before_request
+    def enforce_body_limit():
+        if request.method in {'POST', 'PUT', 'PATCH'}:
+            limit = body_size_limit(request.path)
+            request.max_content_length = limit
+            if request.content_length is not None and request.content_length > limit:
+                return oversized_request(None)
+
     @app.before_request
     def protect_local_assistant():
         if request.path.startswith('/api/local-ai/'):

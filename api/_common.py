@@ -11,6 +11,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+def body_size_limit(path):
+    # Photo recognition has a smaller limit; ordinary imports may be larger.
+    return (4 if path == '/api/orders/recognize' else 32) * 1024 * 1024
+
+
 def parse_json_body(raw, content_type):
     mimetype = (content_type or '').split(';', 1)[0].strip().lower()
     if mimetype != 'application/json' and not (mimetype.startswith('application/') and mimetype.endswith('+json')):

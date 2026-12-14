@@ -801,7 +801,7 @@ def import_customers_payload(token,payload):
     if account.get('role')!='admin':raise ApiError('admin role required',403)
     if not isinstance(payload,dict):raise ApiError('invalid json',400)
     rows=payload.get('customers')
-    if not isinstance(rows,list) or not rows:raise ApiError('missing customers',400)
+    if not isinstance(rows,list) or not rows or len(rows)>10000:raise ApiError('invalid customers',400)
     customers = {row['id']: row for row in _all_records('customers')}
     names = {}
     tax_ids = {}
@@ -864,7 +864,7 @@ def user_action_payload(token,payload):
     if action=='register':raise ApiError('public registration disabled',403)
     if action=='login':
         username=str(payload.get('username') or '').strip();password=str(payload.get('password') or '')
-        if not username or not password:raise ApiError('missing login fields',400)
+        if not username or not password or len(username)>256 or len(password)>4096:raise ApiError('invalid login fields',400)
         result=authenticate_user_with_session(username,password,include_state=True)
         if not result:raise ApiError('invalid credentials',401)
         account,session,source_state=result
