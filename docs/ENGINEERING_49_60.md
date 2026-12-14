@@ -73,3 +73,9 @@
 
 ### 55/57 跨組交接工具（待 CI）
 `node tools/handoff_audit.mjs generate BASE_SHA 49,50,51 > /tmp/group-report.json` 從乾淨 worktree 產生實際 Git metadata，測試一律初始 pending；報告輸出到 repo 外。每組分別執行 verify 並補實際測試證據，再由主控收集各組 JSON：`node tools/handoff_audit.mjs audit /tmp/group1.json /tmp/group2.json`。重複任務編號及無效報告拒絕；共同變更檔案或不同 base 必須人工複查。此檢查不聲稱已讀取所有其他聊天，也不將同檔變更視為必然衝突。docs/engineering-tasks-49-60.json 為機器可讀的本組狀態，尚無全量驗收通過標記。
+
+## 第三輪：修正並行 CI 建置依賴、建立覆蓋率基準
+- 16995a6、5f2221b 的 core 與 WebKit 均成功；Chromium 在 line_browser_smoke.py 的 fingerprint 檢查失敗。原因：不同 CI job 使用隔離的 workspace，原本 core 產出的 dist 未傳到 Chromium。修正：Chromium job 使用相同 Node 版本自行建置，測試增加缺少 dist 的快速診斷，不跳過 fingerprint 驗證。
+- 5f2221b 的 core 日誌：Python 495 項（3 skipped）、JS 155/155，包含新增真實 Git 與 loopback HTTP 整合測試。
+- 新增 CI dependency consistency check 及 Python branch coverage JSON artifact。覆蓋率只代表 CI 測試程序載入的後端程式，未包含瀏覽器子程序與所有外部服務；先收集基準，不設任意通過門檻。新 CI 待確認。
+- 跨組 PR 初步 Git diff 比對（同一基準 1fa2f19）：#124 與 #125 無共同檔案；#124 與 #126 共同 api/routes.py；#125 與 #126 共同 api/records.py。共同檔案不是已證實的合併衝突，須整合分支重新驗證。其他組尚未在此批比對。
