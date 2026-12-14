@@ -59,6 +59,15 @@ def query_value(query, key, default=''):
     return value if value is not None else default
 
 
+def entity_list_query_args(query, *, string_defaults=False):
+    """Normalize list arguments across Flask and the built-in server."""
+    defaults = ('1', '100') if string_defaults else (1, 100)
+    return (query_value(query, 'page', defaults[0]),
+            query_value(query, 'pageSize', defaults[1]),
+            *(query_value(query, key) for key in
+              ('q', 'status', 'sort', 'afterTick', 'afterId', 'customerRole', 'exactName')))
+
+
 def cursor_values(query):
     return query_value(query, 'afterTick'), query_value(query, 'afterId')
 

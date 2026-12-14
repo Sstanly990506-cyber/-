@@ -5,7 +5,7 @@ import os
 
 from api._common import api_response_headers, get_bearer_token, parse_json_body, run_service_operation, unexpected_error_response
 from api.http_server import create_server, is_blocked_static_path
-from api.routes import GET_ROUTES, POST_ROUTES, resolve_get_route, resolve_post_route
+from api.routes import GET_ROUTES, POST_ROUTES, resolve_get_route, resolve_post_route, entity_list_query_args
 from api.line_bot import LineBotError, handle_line_webhook
 from api.service import ApiError, delete_entity_payload, get_order_payload, list_entity_payload, upsert_entity_payload
 from api.storage import BASE_DIR, DATABASE_URL, LOCAL_STATE_PATH, ensure_storage, get_storage_mode
@@ -161,14 +161,7 @@ if app is not None:
             list_entity_payload,
             bearer_token(),
             entity,
-            request.args.get('page', 1),
-            request.args.get('pageSize', 100),
-            request.args.get('q', ''),
-            request.args.get('status', ''),
-            request.args.get('sort', ''),
-            request.args.get('afterTick', ''),
-            request.args.get('afterId', ''),
-            request.args.get('customerRole', ''), request.args.get('exactName', ''),
+            *entity_list_query_args(request.args),
         )
 
     @app.get('/api/data/orders/<record_id>')

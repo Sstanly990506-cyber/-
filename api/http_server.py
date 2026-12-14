@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs,unquote,urlparse
 from api._common import api_response_headers,get_bearer_token,json_response,read_json_body,discard_small_rejected_body,run_service_operation,unexpected_error_response
 from api.line_bot import LineBotError,handle_line_webhook
-from api.routes import resolve_get_route,resolve_post_route
+from api.routes import resolve_get_route,resolve_post_route,entity_list_query_args
 from api.service import ApiError,delete_entity_payload,get_order_payload,list_entity_payload,upsert_entity_payload
 from api.storage import BASE_DIR
 from api import local_ai
@@ -70,11 +70,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             self.send_service_response(get_order_payload,token,unquote(path.split('/')[4]))
         elif path.startswith('/api/data/'):
             entity = path.split('/')[3]
-            self.send_service_response(list_entity_payload, token, entity, q.get('page', ['1'])[0],
-                                       q.get('pageSize', ['100'])[0], q.get('q', [''])[0],
-                                       q.get('status', [''])[0], q.get('sort', [''])[0],
-                                       q.get('afterTick', [''])[0], q.get('afterId', [''])[0],
-                                       q.get('customerRole', [''])[0], q.get('exactName', [''])[0])
+            self.send_service_response(list_entity_payload, token, entity, *entity_list_query_args(q, string_defaults=True))
         elif path=='/':self.serve_file('index.html')
         else:
             rel=unquote(path.lstrip('/'))
