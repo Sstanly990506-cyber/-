@@ -11,7 +11,7 @@ from threading import Lock
 
 from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
-from api.finance_amounts import nonnegative_number
+from api.finance_amounts import nonnegative_number, outstanding_balance
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -137,7 +137,7 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
     ensure_record_storage()
     fields = {
         'orders': ('status', 'orderDate', 'orderNumber', 'totalPrice'),
-        'receivables': ('date', 'orderNumber', 'orderId', 'amount', 'received'),
+        'receivables': ('date', 'orderNumber', 'orderId', 'amount', 'received', 'dueDate'),
         'payables': ('date', 'amount', 'paid'),
     }
     if reports:
@@ -1773,8 +1773,8 @@ def report_summary():
     return {'ok': True, 'summary': {
         'ordersLoaded': len(orders),
         'pendingOrders': sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),
-        'receivableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('received') or 0)) for row in receivables),
-        'payableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('paid') or 0)) for row in payables),
+        'receivableOutstanding': outstanding_balance(receivables, 'received'),
+        'payableOutstanding': outstanding_balance(payables, 'paid'),
         'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),
     }}
 
