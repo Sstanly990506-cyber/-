@@ -12,7 +12,10 @@ class RecordConflict(ValueError):
 
 
 def fingerprint(row):
-    return hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+    # Ledger metadata is stored separately in PostgreSQL; use the same record
+    # projection for local JSON so the optimistic guard is storage-independent.
+    snapshot = {key: row[key] for key in ('data', 'updatedAt', 'deleted')}
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
 def inventory_snapshot(record_id):
@@ -69,7 +72,9 @@ def update_inventory_note(record_id, expected, note, actor):
             all_records = records._load_local()
             data, audit_id, audit = prepare(all_records.get('inventory', {}).get(record_id))
             tick = records.local_record_tick(all_records)
-            all_records['inventory'][record_id] = {'data': data, 'updatedAt': tick, 'deleted': False}
+            previous = all_records['inventory'][record_id]
+            saved = {'data': data, 'updatedAt': tick, 'deleted': False}
+            all_records['inventory'][record_id] = records.local_movement(previous, saved, actor)
             all_records.setdefault('audits', {})[audit_id] = {'data': audit, 'updatedAt': tick, 'deleted': False}
             records._write_local(all_records)
     return {'ok': True, 'id': record_id, 'updatedAt': tick, 'auditId': audit_id}
