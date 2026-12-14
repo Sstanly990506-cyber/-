@@ -7,6 +7,7 @@ from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
 from api.finance_payments import LEDGER, apply_payment, payment_request, protect_payment_delete, actual_cashflow
 from api.finance_periods import CLOSURES, validate_month
+from api.finance_prices import price_snapshot
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
 from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
@@ -161,7 +162,8 @@ def action_payload(payload, account=None):
         item = {'id': rid, 'source': 'auto-order', 'orderId': order_id, 'orderNumber': number,
                 'customer': order.get('billingCustomer') or order.get('downstream') or order.get('upstream') or '-',
                 'date': order.get('orderDate') or datetime.now(TAIPEI).date().isoformat(),
-                'amount': float(money_decimal(order.get('totalPrice')))}
+                'amount': float(money_decimal(order.get('totalPrice'))),
+                'priceSnapshot': price_snapshot(order, datetime.now(TAIPEI).isoformat())}
         guards[('orders', order_id)] = version
         version = 0
     elif not item:
