@@ -62,13 +62,13 @@ def install_postgres_ledger(cur):
                         COALESCE(NULLIF(current_setting('sanqing.inventory_actor',true),''),'system'));
             END IF;
             RETURN NULL;
-        END; $""")
+        END; $$""")
     cur.execute("""CREATE OR REPLACE FUNCTION app_reject_inventory_history_change()
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             RAISE EXCEPTION 'inventory movement history is append-only';
             RETURN NULL;
-        END; $""")
+        END; $$""")
     for name, operation, condition in (
         ('app_inventory_insert_log', 'INSERT', "NEW.entity='inventory'"),
         ('app_inventory_update_log', 'UPDATE', "NEW.entity='inventory'"),
