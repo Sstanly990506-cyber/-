@@ -1,35 +1,33 @@
+import { createApiTimingCollector, formatTimingSummary } from './api-timing.js';
 import { readApiJson, writeApiJson } from './api-read.js?v=20261203-code-improvements-4';
 
 // Retain aggregate durations only. Never store queries, IDs, tokens or request bodies.
 export function bindWorkspaceTools(state, allowed, navigate, pull) {
   const $ = id => document.getElementById(id);
-  const samples = [], timingReport = $('timingReport');
-  const groups = { users:'帳號', dashboard:'首頁', session:'登入裝置', data:'資料讀寫',
-    orders:'工單', finance:'財務', changes:'同步', line:'LINE 管理', inventory:'庫存', trips:'車趟' };
+  const timingReport = $('timingReport');
+  const collector = createApiTimingCollector(location.origin);
+  const resetTiming = () => {
+    collector.reset(state.authToken ? performance.now() : Infinity);
+    timingReport.textContent = '';
+  };
+  resetTiming();
+  window.addEventListener('app:auth-changed', resetTiming);
   if (globalThis.PerformanceObserver) {
     const observer = new PerformanceObserver(entries => {
-      for (const entry of entries.getEntries()) {
-        if (!state.authToken) continue;
-        const url = new URL(entry.name);
-        if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) continue;
-        const [, , group, entity] = url.pathname.split('/');
-        const name = group === 'data' && ['orders','customers','inventory'].includes(entity)
-          ? ({orders:'工單', customers:'客戶', inventory:'庫存'})[entity]
-          : Object.hasOwn(groups,group) ? groups[group] : '其他';
-        const server = entry.serverTiming?.find(metric => metric.name === 'app')?.duration;
-        samples.push({name, ms:Math.round(entry.duration), server});
-        if (samples.length > 200) samples.shift();
-      }
+      if (!state.authToken) return;
+      for (const entry of entries.getEntries()) collector.record(entry);
     });
-    observer.observe({entryTypes:['resource']});
+    try { observer.observe({entryTypes:['resource']}); } catch { /* unsupported resource timing */ }
   }
   $('showTiming').onclick = () => {
+    const samples = collector.snapshot();
     const slow = samples.filter(row => row.ms >= 1000);
     timingReport.textContent = [
       navigator.onLine ? '瀏覽器在線' : '目前離線',
-      '本次登入最近 ' + samples.length + ' 次 API 請求，超過一秒 ' + slow.length + ' 次',
+      '本次授權期間最近 ' + samples.length + ' 次 API 請求，至少一秒 ' + slow.length + ' 次（不含即時串流）',
+      ...formatTimingSummary(samples),
       ...[...samples].sort((a,b) => b.ms-a.ms).slice(0,8).map(({name,ms,server}) =>
-        name + '　' + ms + ' ms' + (server == null ? '' : '　其中伺服器處理 ' + Math.round(server) + ' ms'))
+        name + '　' + Math.round(ms) + ' ms' + (server == null ? '' : '　其中伺服器處理 ' + Math.round(server) + ' ms'))
     ].join('\n');
   };
 

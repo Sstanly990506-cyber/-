@@ -1,6 +1,6 @@
 // Package the public application without sharing the server's source or data.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,6 +23,10 @@ const hash = createHash('sha256');
 hash.update(await readFile(new URL(import.meta.url)));
 for (const [path, contents] of sources) hash.update(path + '\0' + contents + '\0');
 const version = hash.digest('hex').slice(0, 16);
+
+// dist is exclusively generated output. Clear it after reading all source files
+// so renamed or deleted assets cannot survive a subsequent build.
+await rm(root + 'dist', { recursive: true, force: true });
 
 for (const [path, source] of sources) {
   const contents = source
