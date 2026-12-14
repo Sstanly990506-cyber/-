@@ -5,6 +5,7 @@ from datetime import date, datetime
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
 from api.finance_amounts import money_decimal, validate_finance_amounts
+from api.finance_payments import LEDGER, apply_payment, payment_request, protect_payment_delete
 from api.finance_overview import finance_overview
 from api.finance_reports import concerns, reports
 from api.records import customer_ids_by_name, RecordConflict, finance_entry_records, finance_invoice_records, get_record, statement_records, snapshot_entities, write_record_batch
@@ -64,11 +65,11 @@ def concerns_payload(start, end):
                                   money_decimal(settings.get('payableWarningDays')) or 14)}
 
 
-def action_payload(payload):
+def action_payload(payload, account=None):
     if not isinstance(payload, dict):
         raise ApiError('缺少款項資料。', 400)
     entity, operation = payload.get('entity'), payload.get('action')
-    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link') or (operation == 'link' and entity != 'receivables'):
+    if entity not in ('receivables', 'payables') or operation not in ('complete', 'delete', 'link', 'payment') or (operation == 'link' and entity != 'receivables'):
         raise ApiError('款項操作無效。', 400)
     rid = str(payload.get('id') or '')
     try:
@@ -77,6 +78,34 @@ def action_payload(payload):
         raise ApiError('請先核對款項版本。', 400) from None
     item = get_record(entity, rid) if rid else None
     guards = {}
+    if operation == 'payment':
+        if not item:
+            raise ApiError('找不到這筆款項。', 404)
+        try:
+            now = datetime.now(TAIPEI)
+            request = payment_request(payload, now.date())
+            actor = (account or {}).get('username') or (account or {}).get('display') or 'unknown'
+            updated, replay = apply_payment(entity, item, request, actor, now.isoformat())
+            if replay:
+                return {'ok': True, 'replayed': True, 'updatedAt': item['_updatedAt'], 'transactionId': request['id']}
+            if version != item.get('_updatedAt'):
+                raise RecordConflict('款項已更新，請重新核對。')
+            updated.pop('_updatedAt', None)
+            result = write_record_batch([(entity, rid, updated)], expected_versions={(entity, rid): version},
+                                        unique_receivable_links=entity == 'receivables')
+            return {**result, 'transactionId': request['id'], 'replayed': False}
+        except RecordConflict as err:
+            current = get_record(entity, rid)
+            if current:
+                try:
+                    _, replay = apply_payment(entity, current, request, actor, now.isoformat())
+                    if replay:
+                        return {'ok': True, 'replayed': True, 'updatedAt': current['_updatedAt'], 'transactionId': request['id']}
+                except ValueError:
+                    pass
+            raise ApiError(str(err), 409, conflict=True) from err
+        except ValueError as err:
+            raise ApiError(str(err), 400) from err
     if not rid and entity == 'receivables' and operation == 'complete':
         order_id = str(payload.get('orderId') or '')
         order = get_record('orders', order_id) if order_id else None
@@ -108,8 +137,11 @@ def action_payload(payload):
     guards[(entity, rid)] = version
     try:
         if operation == 'delete':
+            protect_payment_delete(item)
             return write_record_batch([], [(entity, rid)], expected_versions=guards)
         if operation == 'complete':
+            if LEDGER in item:
+                raise ValueError('已有交易流水帳，請使用收付款交易操作。')
             field = 'received' if entity == 'receivables' else 'paid'
             item = {**item, field: item.get('amount') or 0}
         validate_finance_amounts(entity, item)
