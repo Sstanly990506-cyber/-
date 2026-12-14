@@ -1,0 +1,10 @@
+-r requirements.txt
+blinker==1.9.0
+click==8.5.1
+itsdangerous==2.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+Werkzeug==3.1.9
+typing-extensions==4.16.0
+playwright==1.66.0
+greenlet==3.5.6

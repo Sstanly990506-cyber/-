@@ -62,3 +62,11 @@
 `node tools/engineering_check.mjs probe http://127.0.0.1:4173 --samples 3` 對既有 /api/health 進行有限次唯讀探測，輸出 JSON（成功率、p95、超時與 HTTP 狀態），任何失敗以非零退出。僅對有權測試的環境執行；正式環境不得高頻輪詢。
 
 既有 api/_common.py 提供 Server-Timing 與慢操作日誌；admin capacity 提供部分容量／查詢資訊。正式監控待接入：Vercel/API 請求量與 5xx、p95、PostgreSQL CPU/記憶體/連線數/儲存空間。初始告警候選：5 分鐘 5xx > 1%（至少 100 次請求）、p95 > 1.5 秒持續 10 分鐘、資源超過 80% 持續 15 分鐘。這些是待基準量測調整的假設，不是已啟用告警。
+
+## 第二輪（待同 commit CI 驗收）
+- 49/50：抽取兩種 HTTP server 重複的列表 query 參數組裝，保留參數順序及預設值型別；大型服務解耦尚未完成。
+- 51：新增 query adapter、多值參數、預設值、服務錯誤及監控隱私邊界測試。
+- 52/58：核心、Chromium、WebKit 並行，保留 test 聚合門檻；主分支保護仍未變更。
+- 59：APP_API_METRICS=1 啟用 service wrapper 結構化事件；正式集中蒐集、告警、資源監控及非 wrapper API 待接入。
+- 60：依成功 CI 49073599077 日誌固定 Python 3.12.16、Node 22.23.5、Playwright 1.66.0 與觀察到的 CI Python 依賴。其他 OS 尚待驗證。
+- 前次 CI 49244071980：Python 491 項整體通過、JS 152/152、建置、Chromium 通過；WebKit 工單儲存等待列表逾時。新增前景切換及診斷，沒有放寬等待或跳過測試，根因與新 CI 待確認。
