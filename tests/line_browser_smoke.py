@@ -16,12 +16,17 @@ from order_save_browser_smoke import PASSWORD, ROOT, wait_for_server
 
 def verify(page, base):
     package = ROOT / 'dist'
+    assert (package / 'index.html').is_file(), 'Missing fingerprinted build: run node tools/build_frontend.mjs first'
+    assert (package / 'js' / 'main.js').is_file(), 'Incomplete fingerprinted build'
     scripts = set()
 
     def assets(route):
         url = urlparse(route.request.url)
         path = (package / (url.path.lstrip('/') or 'index.html')).resolve()
         if not path.is_relative_to(package) or not path.is_file():
+            if url.path.startswith('/js/') and url.path.endswith('.js'):
+                # Never silently fall back to unbuilt JavaScript.
+                scripts.add('missing-built-module')
             route.continue_()
             return
         if path.suffix == '.js':

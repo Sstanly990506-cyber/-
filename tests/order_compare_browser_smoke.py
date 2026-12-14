@@ -17,8 +17,19 @@ NUMBER = 'COMPARE-001'
 
 
 def save(page):
-    page.locator('#saveOrderBtn').click()
-    page.locator('#ordersListScreen:visible').wait_for(timeout=15000)
+    page.bring_to_front()
+    try:
+        page.locator('#saveOrderBtn').click()
+        page.locator('#ordersListScreen:visible').wait_for(timeout=15000)
+    except Exception:
+        print('save diagnostic:', page.evaluate("""() => ({
+            visibility: document.visibilityState,
+            status: document.querySelector('#orderSaveStatus')?.textContent,
+            blocked: document.querySelector('#orderForm')?.dataset.saveBlocked,
+            valid: document.querySelector('#orderForm')?.checkValidity(),
+            requests: window.__saveGate?.requests.length
+        })"""), flush=True)
+        raise
 
 
 def conflict(page):

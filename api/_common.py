@@ -2,6 +2,7 @@ from contextvars import ContextVar
 from pathlib import Path
 import json
 import logging
+import os
 import time
 import uuid
 import sys
@@ -107,6 +108,12 @@ def run_service_operation(operation, error_type, *args):
     finally:
         _request_stages.reset(context)
     elapsed = (time.perf_counter() - started) * 1000
+    # Opt-in, bounded telemetry without URL, payload, token or account identifiers.
+    if os.environ.get('APP_API_METRICS') == '1':
+        event = {'event': 'api_service_result',
+                 'operation': getattr(operation, '__name__', 'unknown'),
+                 'status': status, 'duration_ms': round(elapsed, 1)}
+        logging.getLogger(__name__).warning('API_METRIC %s', json.dumps(event, separators=(',', ':')))
     if elapsed >= 500:
         logging.getLogger(__name__).info('API timing operation=%s status=%d elapsed_ms=%d',
                                          getattr(operation, '__name__', 'unknown'), status, elapsed)
