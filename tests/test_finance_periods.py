@@ -2,7 +2,7 @@ from datetime import date
 import unittest
 
 from api.finance_payments import actual_cashflow, apply_payment, payment_request
-from api.finance_periods import accounting_month, period_change, validate_month
+from api.finance_periods import accounting_month, closure_record_errors, period_change, validate_month
 
 
 class FinancePeriodTests(unittest.TestCase):
@@ -55,6 +55,23 @@ class FinancePeriodTests(unittest.TestCase):
         self.assertEqual(report['unreconciledCount'], 2)
         rows['receivables'] = [{**posted, 'received': 99}]
         self.assertEqual(actual_cashflow(rows, date(2026, 12, 1), self.today)['unreconciledCount'], 1)
+
+    def test_closure_record_accepts_close_and_reopen_history(self):
+        event = {'closed': True, 'actor': 'fixture', 'reason': 'close', 'recordedAt': '2026-12-01T09:00:00+08:00'}
+        row = {'id': '2026-11', 'closed': True, 'history': [event]}
+        self.assertEqual(closure_record_errors(row), [])
+        reopened = {**event, 'closed': False, 'reason': 'reopen'}
+        self.assertEqual(closure_record_errors({**row, 'closed': False, 'history': [event, reopened]}), [])
+
+    def test_closure_record_rejects_malformed_state_and_history(self):
+        event = {'closed': True, 'actor': 'fixture', 'reason': 'close', 'recordedAt': '2026-12-01T09:00:00+08:00'}
+        row = {'id': '2026-11', 'closed': True, 'history': [event]}
+        for patch in ({'id': '2026-13'}, {'closed': 1}, {'closed': False}, {'history': []},
+                      {'history': [None]}, {'history': [{**event, 'actor': ''}]},
+                      {'history': [{**event, 'recordedAt': '2026-12-01'}]},
+                      {'history': [{**event, 'closed': 'true'}]}):
+            with self.subTest(patch=patch):
+                self.assertTrue(closure_record_errors({**row, **patch}))
 
 
 if __name__ == '__main__':
