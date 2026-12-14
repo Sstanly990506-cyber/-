@@ -100,6 +100,56 @@ class PostgresAuditTests(unittest.TestCase):
         with self.assertRaises(service.ApiError):
             service.restore_deleted_order('fixture', item)
 
+    def test_order_delete_audit_and_stale_replay(self):
+        self.save('delete-audit', number='TEST-DELETE', _expectedVersion=0)
+        version = records.get_record('orders', 'delete-audit')['_updatedAt']
+        with self.assertRaises(service.ApiError):
+            service.delete_entity_payload('fixture', 'orders', 'delete-audit', version - 1, True)
+        self.assertIsNotNone(records.get_record('orders', 'delete-audit'))
+        self.assertFalse([r for r in records.all_records('audits') if r.get('field') == '刪除工單'])
+        service.delete_entity_payload('fixture', 'orders', 'delete-audit', version, True)
+        self.assertIsNone(records.get_record('orders', 'delete-audit'))
+        self.assertEqual(records.all_records('receivables'), [])
+        audit, = [r for r in records.all_records('audits') if r.get('field') == '刪除工單']
+        self.assertEqual((audit['recordId'], audit['orderNumber'], audit['user'], audit['after']),
+                         ('delete-audit', 'TEST-DELETE', 'fixture', '已刪除'))
+        for replay_version in (version, 0):
+            with self.assertRaises(service.ApiError):
+                service.delete_entity_payload('fixture', 'orders', 'delete-audit', replay_version, True)
+        self.assertEqual(len([r for r in records.all_records('audits') if r.get('field') == '刪除工單']), 1)
+
+    def test_order_delete_audit_failure_rolls_back_order_and_receivable(self):
+        self.save('audit-fail', number='TEST-ROLLBACK', _expectedVersion=0)
+        version = records.get_record('orders', 'audit-fail')['_updatedAt']
+        with storage.get_db_connection() as conn:
+            conn.execute("ALTER TABLE app_records ADD CONSTRAINT fixture_audit_failure CHECK (entity <> 'audits')")
+        with self.assertRaises(storage.PsycopgError):
+            service.delete_entity_payload('fixture', 'orders', 'audit-fail', version, True)
+        self.assertEqual(records.get_record('orders', 'audit-fail')['_updatedAt'], version)
+        self.assertEqual(len(records.all_records('receivables')), 1)
+        self.assertEqual(service.recycle_page('fixture')['items'], [])
+
+    def test_inventory_invalid_quantities_do_not_write(self):
+        base = {'material': '虛構材料', 'stock': 1.25, 'safetyStock': 0.5}
+        result = service.upsert_entity_payload('fixture', 'inventory', 'quantity', dict(base, _expectedVersion=0))
+        for field in ('stock', 'safetyStock'):
+            for bad in (-1, True, None, '1.25', float('inf'), float('nan'), 10**400):
+                with self.subTest(field=field, bad=bad):
+                    payload = dict(base, _expectedVersion=result['updatedAt'])
+                    payload[field] = bad
+                    with self.assertRaises(service.ApiError) as ctx:
+                        service.upsert_entity_payload('fixture', 'inventory', 'quantity', payload)
+                    self.assertEqual(ctx.exception.status, 400)
+                    self.assertEqual(records.get_record('inventory', 'quantity')['stock'], 1.25)
+                    self.assertEqual(records.get_record('inventory', 'quantity')['_updatedAt'], result['updatedAt'])
+        with self.assertRaises(service.ApiError):
+            service.inventory_import_payload('fixture', {'items': [
+                dict(base, stock=2.5),
+                {'material': 'invalid', 'stock': -1, 'safetyStock': 0},
+            ]})
+        self.assertEqual(records.get_record('inventory', 'quantity')['stock'], 1.25)
+        self.assertEqual(len(records.all_records('inventory')), 1)
+
     def test_legacy_state_writers_cannot_overwrite_each_other(self):
         current = storage.read_state()
         version = current['serverUpdatedAt']
