@@ -150,6 +150,124 @@ class PostgresAuditTests(unittest.TestCase):
         self.assertEqual(records.get_record('inventory', 'quantity')['stock'], 1.25)
         self.assertEqual(len(records.all_records('inventory')), 1)
 
+    def test_duplicate_order_race_and_recovery_number_collision(self):
+        barrier = threading.Barrier(2)
+        def create(rid, number):
+            barrier.wait(timeout=10)
+            try:
+                self.save(rid, number=number, status='未完成', _expectedVersion=0)
+                return rid
+            except service.ApiError as err:
+                self.assertEqual(err.status, 409)
+                return None
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(create, 'dup-a', 'CASE-001'),
+                       executor.submit(create, 'dup-b', ' case-001 ')]
+            ids = [f.result(timeout=20) for f in futures]
+        winner, = [rid for rid in ids if rid]
+        self.assertEqual(len(records.all_records('orders')), 1)
+        row = records.get_record('orders', winner)
+        service.delete_entity_payload('fixture', 'orders', winner, row['_updatedAt'], True)
+        recycled, = service.recycle_page('fixture')['items']
+        self.save('replacement', 'CASE-001', status='未完成', _expectedVersion=0)
+        with self.assertRaises(service.ApiError) as err:
+            service.restore_deleted_order('fixture', recycled)
+        self.assertEqual(err.exception.status, 409)
+        self.assertIsNone(records.get_record('orders', winner))
+
+    def test_same_revision_concurrent_updates_and_noninteger_version(self):
+        result = self.save('race-update', 'RACE-UPDATE', status='未完成', _expectedVersion=0)
+        version = result['updatedAt']
+        barrier = threading.Barrier(2)
+        def update(note):
+            barrier.wait(timeout=10)
+            try:
+                self.save('race-update', 'RACE-UPDATE', status='未完成', note=note, _expectedVersion=version)
+                return True
+            except service.ApiError as err:
+                self.assertEqual(err.status, 409)
+                return False
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(update, note) for note in ('one', 'two')]
+            self.assertEqual(sum(f.result(timeout=20) for f in futures), 1)
+        current = records.get_record('orders', 'race-update')
+        with self.assertRaises(service.ApiError) as err:
+            self.save('race-update', 'RACE-UPDATE', _expectedVersion=float(current['_updatedAt']))
+        self.assertEqual(err.exception.status, 400)
+
+    def test_inventory_conversion_ledger_and_readonly_guard(self):
+        item = {'material':'conversion', 'stock':2.5, 'safetyStock':3, 'unit':'kg', '_expectedVersion':0}
+        result = service.upsert_entity_payload('fixture', 'inventory', 'convert', item)
+        row = records.get_record('inventory', 'convert')
+        self.assertEqual(row['_updatedAt'], result['updatedAt'])
+        self.assertEqual(service.list_entity_payload('fixture','inventory')['items'][0]['replenishQuantity'], '0.5')
+        with self.assertRaises(service.ApiError):
+            service.upsert_entity_payload('fixture','inventory','convert',
+                dict(item, unit='g', _expectedVersion=row['_updatedAt']))
+        result = service.upsert_entity_payload('fixture','inventory','convert',
+            dict(item, unit='g', _convertUnit=True, _expectedVersion=row['_updatedAt']))
+        saved = records.get_record('inventory','convert')
+        self.assertEqual((saved['stock'],saved['safetyStock'],saved['_updatedAt']), (2500,3000,result['updatedAt']))
+        self.assertNotIn('_convertUnit',saved)
+        history = service.inventory_movements_payload('fixture','convert')['items']
+        self.assertEqual(len(history),2)
+        self.assertEqual((history[0]['before']['unit'],history[0]['after']['unit'],history[0]['actor']), ('kg','g','fixture'))
+        for statement in ("UPDATE app_inventory_movements SET actor='fake'",
+                          "DELETE FROM app_inventory_movements", "TRUNCATE app_inventory_movements"):
+            with self.assertRaises(storage.PsycopgError):
+                with storage.get_db_connection() as conn:
+                    conn.execute(statement)
+        self.assertEqual(len(service.inventory_movements_payload('fixture','convert')['items']),2)
+        with patch.object(service,'verify_session_token',return_value={'role':'viewer','username':'viewer'}):
+            with self.assertRaises(service.ApiError):
+                service.inventory_movements_payload('fixture','convert')
+        service.delete_entity_payload('fixture','inventory','convert',saved['_updatedAt'],True)
+        self.assertTrue(service.inventory_movements_payload('fixture','convert')['items'][0]['after']['deleted'])
+
+    def test_batch_inventory_failure_leaves_no_movement(self):
+        service.upsert_entity_payload('fixture','inventory','ledger-fail',
+            {'material':'ledger-fail','stock':1,'safetyStock':2,'_expectedVersion':0})
+        old = records.get_record('inventory','ledger-fail')
+        with storage.get_db_connection() as conn:
+            conn.execute("ALTER TABLE app_inventory_movements ADD CONSTRAINT fixture_bad_stock CHECK (after_snapshot->>'stock' <> '5')")
+        with self.assertRaises(storage.PsycopgError):
+            service.upsert_entity_payload('fixture','inventory','ledger-fail',
+                {'material':'ledger-fail','stock':5,'safetyStock':2,'_expectedVersion':old['_updatedAt']})
+        self.assertEqual(records.get_record('inventory','ledger-fail')['stock'],1)
+        self.assertEqual(len(service.inventory_movements_payload('fixture','ledger-fail')['items']),1)
+
+    def test_customer_diagnostics_find_existing_missing_id_and_duplicates(self):
+        records.upsert_record('customers','customer-a',{'name':'同名','taxId':'12345678'})
+        records.upsert_record('customers','customer-b',{'name':'同名','taxId':'12345678'})
+        records.upsert_record('orders','missing-customer',{'billingCustomer':'舊客戶','billingCustomerId':'missing'})
+        result = service.customer_links_payload('fixture')
+        self.assertIn({'entity':'orders','id':'missing-customer','field':'billingCustomerId','reason':'missingId'}, result['unresolved'])
+        self.assertEqual({r['field'] for r in result['duplicateCustomers']},{'name','taxId'})
+        self.assertEqual(records.get_record('orders','missing-customer')['billingCustomerId'],'missing')
+
+    def test_atomic_order_batch_stale_and_transaction_failure(self):
+        a = self.save('batch-a','BATCH-A',status='未完成',_expectedVersion=0)
+        b = self.save('batch-b','BATCH-B',status='未完成',_expectedVersion=0)
+        body = dict(orderIds=['batch-a','batch-b'],expectedVersions={'batch-a':a['updatedAt'],'batch-b':b['updatedAt']-1},status='已完成')
+        with self.assertRaises(service.ApiError) as err:
+            service.batch_order_status_payload('fixture',body)
+        self.assertEqual(err.exception.payload['failedId'],'batch-b')
+        self.assertEqual(records.get_record('orders','batch-a')['status'],'未完成')
+        body['expectedVersions']['batch-b'] = b['updatedAt']
+        with storage.get_db_connection() as conn:
+            conn.execute("ALTER TABLE app_records ADD CONSTRAINT fixture_batch_failure CHECK (record_id <> 'auto-order-batch-b')")
+        with self.assertRaises(storage.PsycopgError):
+            service.batch_order_status_payload('fixture',body)
+        self.assertEqual(records.get_record('orders','batch-a')['status'],'未完成')
+        self.assertEqual(records.get_record('orders','batch-b')['status'],'未完成')
+        self.assertEqual(records.all_records('receivables'),[])
+        with storage.get_db_connection() as conn:
+            conn.execute('ALTER TABLE app_records DROP CONSTRAINT fixture_batch_failure')
+        self.assertEqual(service.batch_order_status_payload('fixture',body)['updated'],2)
+        self.assertEqual(len(records.all_records('receivables')),2)
+        with self.assertRaises(service.ApiError):
+            service.batch_order_status_payload('fixture',body)
+
     def test_legacy_state_writers_cannot_overwrite_each_other(self):
         current = storage.read_state()
         version = current['serverUpdatedAt']
