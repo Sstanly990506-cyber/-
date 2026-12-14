@@ -148,7 +148,10 @@ class LocalAiTests(unittest.TestCase):
         self.assertEqual(records.list_records('audits')['total'], 0)
 
     def test_confirm_updates_only_note_and_creates_audit(self):
+        history_before = records.inventory_movements('fake-stock')['items']
+        self.assertTrue(history_before)
         result = self.confirm(self.preview())
+        self.assertEqual(records.inventory_movements('fake-stock')['items'], history_before)
         data = local_ai_records.inventory_snapshot('fake-stock')['data']
         self.assertEqual(data['note'], '新測試備註')
         self.assertEqual(data['stock'], 40)
