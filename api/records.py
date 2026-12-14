@@ -1171,8 +1171,14 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
     finance_keys = {(entity, rid) for entity, rid, _ in prepared if entity in PAYMENT_FIELDS}
     finance_keys.update((entity, rid) for entity, rid in deletes if entity in PAYMENT_FIELDS)
     wanted_keys = set(expected_versions) | finance_keys
-    if payment_event_key is not None and (payment_event_key not in finance_keys or payment_event_key not in expected_versions):
-        raise ValueError('交易必須核對帳款版本。')
+    payment_id = None
+    if payment_event_key is not None:
+        if payment_event_key not in finance_keys or payment_event_key not in expected_versions:
+            raise ValueError('交易必須核對帳款版本。')
+        payment_rows = [row for entity, rid, row in prepared if (entity, rid) == payment_event_key]
+        if len(payment_rows) != 1:
+            raise ValueError('交易必須對應一筆帳款。')
+        payment_id = payment_rows[0]['paymentLedger']['entries'][-1]['id']
     tick = _now()
     assigned_number = None
 
@@ -1210,6 +1216,12 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             if actual != expected:
                 raise RecordConflict('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。')
             tick = max(tick, actual + 1)
+        if payment_id is not None:
+            for key, entry in current.items():
+                if key[0] in PAYMENT_FIELDS and key != payment_event_key:
+                    ledger = (entry.get('data') or {}).get('paymentLedger') or {}
+                    if any(event.get('id') == payment_id for event in ledger.get('entries', [])):
+                        raise RecordConflict('交易識別碼已用於其他帳款。')
         try:
             for entity, rid, data in prepared:
                 if entity in PAYMENT_FIELDS and (entity, rid) != payment_event_key:
@@ -1298,6 +1310,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 with conn.cursor() as cur:
                     entities = {entity for entity, _, _ in prepared}
                     entities.update(entity for entity, _ in deletes)
+                    if payment_id is not None:
+                        entities.add('financePaymentIds')
                     if deleting_order_link:
                         entities.add('receivables')
                     # Guards without writes need a stable version, but can share
@@ -1314,6 +1328,14 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                                 FROM app_records r JOIN unnest(%s::text[], %s::text[]) AS wanted(entity, record_id)
                                 USING (entity, record_id)""", (list(kinds), list(ids)))
                     if wanted_keys:
+                        for row in cur.fetchall():
+                            current[(row['entity'], row['record_id'])] = {
+                                'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
+                    if payment_id is not None:
+                        cur.execute("""SELECT entity, record_id, data_json, updated_at, deleted FROM app_records
+                            WHERE entity IN ('receivables','payables')
+                              AND data_json->'paymentLedger'->'entries' @> %s::jsonb""",
+                                    (storage.Jsonb([{'id': payment_id}]),))
                         for row in cur.fetchall():
                             current[(row['entity'], row['record_id'])] = {
                                 'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
