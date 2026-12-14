@@ -1,8 +1,10 @@
 """Transport-independent API operations shared by Flask and the built-in server."""
+import math
 import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
 from api import backup_service, finance_service, storage
 from api.errors import ApiError
@@ -320,6 +322,8 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
         payload={key:value for key,value in payload.items() if key not in {'_updatedAt','_expectedVersion'}}
         guards={(entity,record_id):int((previous or {}).get('_updatedAt') or 0)}
         if entity != 'orders':
+            if entity == 'inventory':
+                validate_inventory_quantities(payload)
             if entity in FINANCE_FIELDS:
                 validate_finance_amounts(entity, payload, previous)
             if entity == 'receivables':
@@ -370,6 +374,23 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
     except ValueError as err:raise ApiError(str(err),400) from err
 
+def validate_inventory_quantities(row, *, required=False, label='庫存'):
+    """Validate JSON numeric quantities without changing their storage format."""
+    for field in ('stock', 'safetyStock'):
+        if not required and field not in row:
+            continue
+        value = row.get(field)
+        try:
+            if type(value) not in (int, float):
+                raise ValueError()
+            quantity = Decimal(value) if type(value) is int else Decimal(str(value))
+            # Existing reports and clients still consume JSON numbers.
+            if not quantity.is_finite() or quantity < 0 or not math.isfinite(float(quantity)):
+                raise ValueError()
+        except (InvalidOperation, ValueError, OverflowError):
+            raise ApiError(f'{label}：庫存與安全庫存須為有效的非負數字。', 400) from None
+
+
 def inventory_export_payload(token, query='', page=1, after_tick='', after_id='', snapshot='', inventory_sort=''):
     require_entity_read_access(token, 'inventory')
     try:
@@ -385,7 +406,6 @@ def inventory_import_payload(token, payload):
     rows = payload.get('items') if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ApiError('請匯入 1 至 10,000 筆庫存資料。', 400)
-    import math
     existing = {}
     for item in _all_records('inventory'):
         existing.setdefault(str(item.get('material') or item.get('name') or '').strip(), []).append(item)
@@ -398,10 +418,7 @@ def inventory_import_payload(token, payload):
         name = row.get('material')
         if not isinstance(name, str) or not (name := name.strip()) or name in seen:
             raise ApiError(f'第 {index} 列品項為空白或重複。', 400)
-        for field in ('stock', 'safetyStock'):
-            value = row.get(field)
-            if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
-                raise ApiError(f'第 {index} 列庫存與安全庫存須為非負數字。', 400)
+        validate_inventory_quantities(row, required=True, label=f'第 {index} 列')
         seen.add(name)
         matches = existing.get(name, [])
         if len(matches) > 1:
@@ -472,7 +489,7 @@ def move_order_payload(token, payload):
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
 
 def delete_entity_payload(token,entity,record_id,expected_version=None,require_version=False):
-    require_entity_access(token,entity)
+    account = require_entity_access(token,entity)
     if entity=='orders':
         order = get_record('orders', record_id)
         if require_version and expected_version is None:
@@ -482,7 +499,9 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
             except (ValueError,TypeError):raise ApiError('invalid record version',400)
             if expected_version != int((order or {}).get('_updatedAt') or 0):
                 raise ApiError('這張工單已被其他人更新，已取消刪除，請先核對最新資料。',409,conflict=True)
-        order_number = str((order or {}).get('orderNumber') or '').strip().lower()
+        if not order:
+            raise ApiError('工單不存在或已刪除，請重新整理。', 409, conflict=True)
+        order_number = str(order.get('orderNumber') or '').strip().lower()
         candidates = _related_receivables([record_id], {order_number})
         exact = [row for row in candidates if row.get('orderId') == record_id]
         legacy = [row for row in candidates if order_number and not row.get('orderId')
@@ -497,7 +516,12 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
             raise ApiError('這張工單已有財務紀錄，請先請財務人員核對帳款。', 409, conflict=True)
         guards={('orders',record_id):int((order or {}).get('_updatedAt') or 0)}
         guards.update({('receivables',row['id']):int(row.get('_updatedAt') or 0) for row in linked})
-        try:result=write_record_batch([], [('orders',record_id),*(('receivables',row['id']) for row in linked)],
+        audit_id = str(uuid.uuid4())
+        audit = dict(id=audit_id, recordId=record_id, orderNumber=order.get('orderNumber'),
+                     field='刪除工單', before=order.get('status'), after='已刪除',
+                     changedAt=datetime.now(timezone.utc).isoformat(),
+                     user=account.get('display') or account.get('username'), device='工單 API')
+        try:result=write_record_batch([('audits',audit_id,audit)], [('orders',record_id),*(('receivables',row['id']) for row in linked)],
                                       expected_versions=guards, deleting_order_link=(record_id, order_number))
         except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
         return {**result,'id':record_id,'deletedLinkedReceivables':len(linked)}
