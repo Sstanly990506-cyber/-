@@ -66,6 +66,8 @@ def protect_payment_fields(entity, previous, proposed):
     if LEDGER in previous:
         if proposed.get(LEDGER) != previous[LEDGER] or amount(proposed.get(field) or 0, exact=True) != amount(previous.get(field) or 0, exact=True):
             raise ValueError('已有交易流水帳，請使用收付款交易操作。')
+        if amount(proposed.get('amount'), exact=True) < amount(previous.get(field) or 0, exact=True):
+            raise ValueError('帳款金額不得低於已入帳金額。')
     elif LEDGER in proposed:
         raise ValueError('不可直接設定交易流水帳。')
 
