@@ -377,7 +377,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                         changedAt=datetime.now(timezone.utc).isoformat(), user=account.get('display') or account.get('username'),
                         device=str(payload.get('machineType') or '')+' '+str(payload.get('glossType') or ''))))
             result=write_record_batch(writes,expected_versions=guards,
-                **({'unique_inventory':True} if entity == 'inventory' else {'unique_receivable_links':True} if entity == 'receivables' else {}))
+                **({'unique_inventory':True, 'inventory_actor':account.get('username') or account.get('display')} if entity == 'inventory' else {'unique_receivable_links':True} if entity == 'receivables' else {}))
             record_stage('save_transaction', write_started)
             return {**result,'id':record_id}
         writes, linked_deletes, guards = prepare_order_write(account, record_id, payload, previous)
@@ -420,6 +420,17 @@ def inventory_audit_writes(account, record_id, previous, current, device):
         after=json.dumps({key: current.get(key) for key in fields}, ensure_ascii=False),
         changedAt=datetime.now(timezone.utc).isoformat(),
         user=account.get('display') or account.get('username'), device=device))]
+
+
+def inventory_movements_payload(token, record_id, before=''):
+    require_entity_read_access(token, 'inventory')
+    if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 128:
+        raise ApiError('缺少庫存品項識別碼。', 400)
+    if before and (not isinstance(before, str) or not before.isascii() or not before.isdecimal()
+                   or len(before) > 19 or not 0 < int(before) <= 2**63 - 1):
+        raise ApiError('異動紀錄分頁位置無效。', 400)
+    from api.records import inventory_movements
+    return inventory_movements(record_id, int(before) if before else None)
 
 
 def inventory_export_payload(token, query='', page=1, after_tick='', after_id='', snapshot='', inventory_sort=''):
@@ -481,7 +492,8 @@ def inventory_import_payload(token, payload):
         writes.append(('inventory', record_id, data))
         writes.extend(inventory_audit_writes(account, record_id, previous, data, '庫存匯入'))
     try:
-        write_record_batch(writes, expected_versions=guards, unique_inventory=True)
+        write_record_batch(writes, expected_versions=guards, unique_inventory=True,
+                           inventory_actor=account.get('username') or account.get('display'))
     except RecordConflict as err:
         raise ApiError(f'{err} 整份庫存匯入未寫入，請重新核對後再試。', 409, conflict=True) from err
     return {'ok': True, 'imported': len(rows)}
@@ -624,7 +636,8 @@ def delete_entity_payload(token,entity,record_id,expected_version=None,require_v
     except (ValueError, TypeError, OverflowError):
         raise ApiError('資料版本無效，請重新整理後再試。', 400) from None
     try:
-        result = write_record_batch([], [(entity, record_id)], expected_versions={(entity, record_id): version})
+        result = write_record_batch([], [(entity, record_id)], expected_versions={(entity, record_id): version},
+                                    **({'inventory_actor': account.get('username') or account.get('display')} if entity == 'inventory' else {}))
     except RecordConflict as err:
         raise ApiError('資料已由其他人更新，已取消刪除，請先核對最新資料。', 409, conflict=True) from err
     return {**result, 'id': record_id}
