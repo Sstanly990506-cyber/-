@@ -142,7 +142,7 @@ def finance_overview_rows(start, end, *, reports=False, include_linked=False):
     }
     if reports:
         fields['orders'] += ('billingCustomerId', 'billingCustomer', 'upstream', 'downstream', 'actualCost', 'itemName')
-        fields['receivables'] += ('customer', 'customerId')
+        fields['receivables'] += ('customer', 'customerId', 'source', 'financeAdjustedFields')
         fields['payables'] += ('vendor', 'item')
     if not storage.DATABASE_URL:
         with RECORDS_LOCK:
