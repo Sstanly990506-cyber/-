@@ -28,7 +28,9 @@ jobs:
       - name: Check security regressions
         env:
           DATABASE_URL: ''
-        run: python -m unittest discover -s tests -p 'test_security_inputs.py' -v
+        run: |
+          python -m unittest discover -s tests -p 'test_security_inputs.py' -v
+          python -m unittest discover -s tests -p 'test_ai_orders.py' -v
 
   dependency-audit:
     runs-on: ubuntu-latest

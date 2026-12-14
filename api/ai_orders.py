@@ -1,4 +1,6 @@
 import base64
+from io import BytesIO
+from PIL import Image, UnidentifiedImageError
 import difflib
 import json
 import os
@@ -12,6 +14,8 @@ from urllib.request import Request, urlopen
 OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 ALLOWED_IMAGE_TYPES = {'image/jpeg', 'image/png', 'image/webp'}
 MAX_IMAGE_BYTES = 2_500_000
+MAX_IMAGE_PIXELS = 16_000_000
+IMAGE_FORMATS = {'image/jpeg': 'JPEG', 'image/png': 'PNG', 'image/webp': 'WEBP'}
 AI_ORDER_RULES_VERSION = '20260715-process-anchor-1'
 BUSINESS_RULES = (
     'This system is used by a coating/varnishing factory. '
@@ -237,20 +241,38 @@ def get_order_recognition_status():
 
 
 def _validate_image_data_url(data_url):
-    value = str(data_url or '')
-    if not value.startswith('data:') or ';base64,' not in value:
+    if not isinstance(data_url, str):
         raise ValueError('invalid image')
-    header, encoded = value.split(',', 1)
-    media_type = header[5:].split(';', 1)[0].lower()
-    if media_type not in ALLOWED_IMAGE_TYPES:
+    max_encoded = 4 * ((MAX_IMAGE_BYTES + 2) // 3)
+    if len(data_url) > max_encoded + 40:
+        raise ValueError('圖片壓縮後仍過大，請改用較小或較清晰的圖片。')
+    header, separator, encoded = data_url.partition(',')
+    media_type = header[5:-7].lower() if header.startswith('data:') and header.endswith(';base64') else ''
+    if not separator or media_type not in ALLOWED_IMAGE_TYPES:
         raise ValueError('image must be JPEG, PNG, or WebP')
+    if len(encoded) > max_encoded:
+        raise ValueError('圖片壓縮後仍過大，請改用較小或較清晰的圖片。')
     try:
         raw = base64.b64decode(encoded, validate=True)
     except ValueError as err:
         raise ValueError('invalid image encoding') from err
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise ValueError('圖片壓縮後仍過大，請改用較小或較清晰的圖片。')
-    return value
+    try:
+        with Image.open(BytesIO(raw), formats=list(IMAGE_FORMATS.values())) as image:
+            if image.format != IMAGE_FORMATS[media_type]:
+                raise ValueError('image content does not match declared format')
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise ValueError('image dimensions too large')
+            if getattr(image, 'n_frames', 1) != 1:
+                raise ValueError('animated images are not supported')
+            image.verify()
+        # Verify the compressed stream as well as the container structure.
+        with Image.open(BytesIO(raw), formats=[IMAGE_FORMATS[media_type]]) as image:
+            image.load()
+    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError) as err:
+        raise ValueError('invalid image content') from err
+    return data_url
 
 
 def _extract_output_text(response):

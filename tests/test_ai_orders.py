@@ -1,9 +1,17 @@
 import base64
+from io import BytesIO
+from PIL import Image
 import json
 import unittest
 from unittest.mock import patch
 
 from api import ai_orders
+
+
+def fixture_image(format='JPEG'):
+    buffer = BytesIO()
+    Image.new('RGB', (16, 16), 'white').save(buffer, format=format)
+    return 'data:image/' + format.lower() + ';base64,' + base64.b64encode(buffer.getvalue()).decode()
 
 
 class FakeResponse:
@@ -71,14 +79,30 @@ class AiOrderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ai_orders.recognize_order_image('not-an-image')
 
+    def test_image_content_validation(self):
+        for format in ('JPEG', 'PNG', 'WEBP'):
+            with self.subTest(format=format):
+                valid = fixture_image(format)
+                self.assertEqual(ai_orders._validate_image_data_url(valid), valid)
+        with self.assertRaises(ValueError):
+            ai_orders._validate_image_data_url('data:image/jpeg;base64,YQ==')
+        with self.assertRaises(ValueError):
+            ai_orders._validate_image_data_url(fixture_image('PNG').replace('image/png', 'image/jpeg'))
+        with patch.object(ai_orders, 'MAX_IMAGE_PIXELS', 10):
+            with self.assertRaises(ValueError):
+                ai_orders._validate_image_data_url(fixture_image())
+        with patch.object(ai_orders, 'MAX_IMAGE_BYTES', 10):
+            with self.assertRaises(ValueError):
+                ai_orders._validate_image_data_url(fixture_image())
+
     def test_requires_api_key(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {}, clear=True):
             with self.assertRaises(ai_orders.OrderRecognitionError):
                 ai_orders.recognize_order_image(image)
 
     def test_returns_structured_order(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}), patch('api.ai_orders.urlopen', return_value=FakeResponse()):
             result = ai_orders.recognize_order_image(image, ['PVA光'])
         self.assertEqual(result['orderNumber'], 'WO-1')
@@ -87,7 +111,7 @@ class AiOrderTests(unittest.TestCase):
         self.assertEqual(result['model'], 'gpt-5.4-mini')
 
     def test_starts_background_recognition(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}), patch('api.ai_orders.urlopen', side_effect=capture_background_request):
             result = ai_orders.recognize_order_image(image, background=True)
         self.assertEqual(result['recognitionId'], 'resp_test12345678')
@@ -109,7 +133,7 @@ class AiOrderTests(unittest.TestCase):
         self.assertIn('輸出額度不足', str(caught.exception))
 
     def test_uses_high_image_detail_for_precision_by_default(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}, clear=True), patch('api.ai_orders.urlopen', side_effect=capture_request):
             ai_orders.recognize_order_image(image, ['PVA光'])
         content = CapturingResponse.payload['input'][0]['content']
@@ -131,7 +155,7 @@ class AiOrderTests(unittest.TestCase):
         self.assertEqual(result['customerCandidates']['billingCustomer'][0], '禹利電子分色有限公')
 
     def test_prompt_includes_known_billing_vendors(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}, clear=True), patch('api.ai_orders.urlopen', side_effect=capture_request):
             ai_orders.recognize_order_image(image, ['PVA光'], customer_names=['富盛'])
         prompt = CapturingResponse.payload['input'][0]['content'][0]['text']
@@ -139,7 +163,7 @@ class AiOrderTests(unittest.TestCase):
         self.assertIn('富盛', prompt)
 
     def test_allows_high_detail_when_configured(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key', 'OPENAI_ORDER_IMAGE_DETAIL': 'high'}, clear=True), patch('api.ai_orders.urlopen', side_effect=capture_request):
             ai_orders.recognize_order_image(image, ['PVA光'])
         content = CapturingResponse.payload['input'][0]['content']
@@ -205,7 +229,7 @@ class AiOrderTests(unittest.TestCase):
         self.assertIn('Skip 裱紙, 糊工, 刀模, 運送, and 其他', ai_orders.BUSINESS_RULES)
 
     def test_prompt_contains_process_anchor_reference_case(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}, clear=True), patch('api.ai_orders.urlopen', side_effect=capture_request):
             ai_orders.recognize_order_image(image)
         prompt = CapturingResponse.payload['input'][0]['content'][0]['text']
@@ -236,7 +260,7 @@ class AiOrderTests(unittest.TestCase):
         self.assertEqual(status['rulesVersion'], '20260715-process-anchor-1')
 
     def test_customer_list_is_only_an_exact_spelling_hint(self):
-        image = 'data:image/jpeg;base64,' + base64.b64encode(b'image').decode()
+        image = fixture_image()
         with patch.dict('os.environ', {'OPENAI_API_KEY': 'test-key'}, clear=True), patch('api.ai_orders.urlopen', side_effect=capture_request):
             ai_orders.recognize_order_image(image, customer_names=['瑪利電子分色有限公司'])
         prompt = CapturingResponse.payload['input'][0]['content'][0]['text']
