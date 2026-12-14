@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from api import storage
 from api.business_dates import TAIPEI, business_day
 from api.errors import ApiError
+from api.order_status import validate_order_status
 from api.finance_amounts import money_decimal
 from api.records import customer_ids_by_name, orders_by_number, related_receivables, snapshot_entity
 
@@ -14,8 +15,12 @@ def _amount(value):
     return float(money_decimal(value))
 
 
-def prepare_order_write(account, record_id, order, previous, receivables=None, orders=None):
+def prepare_order_write(account, record_id, order, previous, receivables=None, orders=None, *, historical_revert=False):
     previous = previous or {}
+    try:
+        validate_order_status(order, previous, historical_revert=historical_revert)
+    except ValueError as err:
+        raise ApiError(str(err), 400) from None
     fields = {'sheetCount': '數量', 'sizeLength': '長度', 'sizeWidth': '寬度',
               'totalPrice': '總價', 'unitPrice': '單價', 'actualCost': '實際成本'}
     for field, label in fields.items():
