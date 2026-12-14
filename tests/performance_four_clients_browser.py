@@ -22,6 +22,35 @@ def post(base, payload, token=None):
     return result
 
 
+def verify_timing_report(page):
+    # Exercise the actual admin UI using only fixture data.
+    page.locator('#ordersView [data-back]').click()
+    page.locator('#settingsBtn').click()
+    page.locator('[data-settings-category-open="maintenance"]').click()
+    report = page.locator('#timingReport')
+    page.evaluate("""async () => {
+        const response = await fetch('/api/health?probe=PERF-PRIVATE-FIXTURE', {cache:'no-store'});
+        if (!response.ok) throw new Error('fixture health request failed');
+        await response.text();
+    }""")
+    page.locator('#showTiming').click()
+    page.wait_for_function("""() => {
+        document.querySelector('#showTiming').click();
+        const text = document.querySelector('#timingReport').textContent;
+        return text.includes('P50') && text.includes('P95') && text.includes('P99')
+            && text.includes('伺服器處理耗時');
+    }""", timeout=5000)
+    assert 'PERF-PRIVATE-FIXTURE' not in report.inner_text()
+    assert '/api/' not in report.inner_text()
+    node = report.element_handle()
+    # Logout removes internal views from the DOM, but must also erase the
+    # retained maintenance report before a later account mounts them again.
+    page.evaluate("document.querySelector('#logoutBtn').click()")
+    page.locator('#loginView:not(.hidden)').wait_for(timeout=15000)
+    assert node.evaluate('(node) => node.textContent') == ''
+    print('PASS latency report UI, aggregate-only output and logout reset')
+
+
 def exercise(browser, base):
     login = post(base, {'action':'login','username':'admin','password':PASSWORD})
     usernames = ['admin'] + [f'perf-user-{i}' for i in range(3)]
@@ -66,6 +95,7 @@ def exercise(browser, base):
             .map(entry => Math.round(entry.duration))""") for page in pages]
         print('Four-client benchmark: '+json.dumps({'accounts':4,'uniqueOrders':4,'allVisibleMs':elapsed,
                     'syncRequestsPerClient':[len(rows) for rows in samples],'syncDurationsMs':samples}))
+        verify_timing_report(pages[0])
     finally:
         for context in contexts:
             context.close()
