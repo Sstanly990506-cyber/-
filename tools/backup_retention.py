@@ -46,11 +46,34 @@ def classify(names, now):
     return keep, candidates, sorted(ignored)
 
 
+def classify_verified(names, verified, protected, now):
+    """Never suggest expiry for an unverified or explicitly protected archive."""
+    names = set(names)
+    verified = set(verified)
+    protected = set(protected)
+    keep, candidates, ignored = classify(names & verified, now)
+    pinned = protected & (set(keep) | set(candidates))
+    keep = sorted(set(keep) | pinned)
+    candidates = [name for name in candidates if name not in pinned]
+    hold = sorted(names - verified)
+    return keep, candidates, hold, ignored
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
-    keep, candidates, ignored = classify(sys.stdin.read().splitlines(), datetime.now(timezone.utc))
-    for label, names in (("KEEP", keep), ("REVIEW", candidates), ("IGNORE", ignored)):
+    parser.add_argument("--verified-inventory", type=argparse.FileType("r"),
+                        help="operator-reviewed inventory of verified archive names, one per line")
+    parser.add_argument("--protect", action="append", default=[], help="archive name to retain regardless of age")
+    args = parser.parse_args()
+    names = sys.stdin.read().splitlines()
+    now = datetime.now(timezone.utc)
+    if args.verified_inventory is None:
+        # No trusted evidence means nothing is eligible for a deletion review.
+        keep, candidates, hold, ignored = classify_verified(names, [], args.protect, now)
+    else:
+        with args.verified_inventory as inventory:
+            keep, candidates, hold, ignored = classify_verified(names, inventory.read().splitlines(), args.protect, now)
+    for label, names in (("KEEP", keep), ("REVIEW", candidates), ("HOLD", hold), ("IGNORE", ignored)):
         for name in names:
             print(label, repr(name))
 
