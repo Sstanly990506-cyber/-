@@ -438,11 +438,9 @@ export function configureStore({ refreshFn, syncUiFn, dashboardRefreshFn = () =>
 }
 
 export function initializeStore() {
-  try {
-    state.settings = mergeSettings(JSON.parse(localStorage.getItem('uiSettings') || 'null') || {});
-  } catch {
-    state.settings = getDefaultSettings();
-  }
+  // Never read legacy settings from a shared device before authentication.
+  state.settings = getDefaultSettings();
+  try { localStorage.removeItem('uiSettings'); } catch { /* unavailable storage */ }
 
   const today = getTodayText();
   state.reportRange.start = today.slice(0, 8) + '01';

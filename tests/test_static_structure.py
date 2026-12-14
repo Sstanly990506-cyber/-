@@ -178,6 +178,7 @@ class StaticStructureTests(unittest.TestCase):
         self.assertIn('pageSize=100', store)
         self.assertIn('/api/changes', store)
         self.assertNotIn("localStorage.setItem('uiSettings'", store)
+        self.assertNotIn("localStorage.getItem('uiSettings'", store)
         self.assertIn("localStorage.removeItem('uiSettings'", store)
         self.assertNotIn("localStorage.setItem('orders'", store)
 
