@@ -58,3 +58,22 @@ def converted_quantities(previous, target_unit):
                 ctx.prec = 100
                 values = {field: value.scaleb(old[1] - new[1]) for field, value in values.items()}
     return {field: json_quantity(value) for field, value in values.items()}
+
+
+def legacy_quantity(value):
+    try:
+        return quantity(value, legacy=True)
+    except ValueError:
+        return Decimal(0)
+
+
+def difference(left, right):
+    with localcontext() as ctx:
+        ctx.prec = 150
+        return left - right
+
+
+def replenish_quantity(row):
+    shortage = max(Decimal(0), difference(legacy_quantity(row.get('safetyStock')),
+                                           legacy_quantity(row.get('stock'))))
+    return format(shortage, 'f')
