@@ -41,6 +41,24 @@ Zero-based base offsets, half-open intervals; equal endpoints indicate insertion
 
 ## Repeatable gate
 
-tools/integration_overlap.py compares pinned Git refs against a common base, reports shared paths and conservative line collisions and can exit nonzero on overlap. Five unit tests passed locally in disposable Git repositories. It has not been run on the full repository checkout because the sandbox cannot resolve github.com; the exact real-repo source comparison above used the GitHub connector independently. Seven other shared files still require line review; even non-overlapping edits may conflict semantically. No branch was merged.
+tools/integration_overlap.py compares pinned Git refs against a common base, reports shared paths and conservative line collisions and can exit nonzero on overlap. Five unit tests passed locally in disposable Git repositories. It has not been run on the full repository checkout because the sandbox cannot resolve github.com; the exact real-repo source comparison above used the GitHub connector independently. All nine shared files have now received line review at the pinned heads; even non-overlapping edits may conflict semantically. No branch was merged.
 
 Before integration: fetch all refs, verify base/heads and CI; run the audit against all six exact SHAs; use a separate integration worktree; preserve stronger write checks and all ledger/audit effects; run full Python/PostgreSQL, JS, browser, payment concurrency, stock movement and backup recovery regression suites using fixtures. Do not promote to main or deploy without explicit approval.
+
+## Follow-up: remaining seven shared files
+
+Complete source comparison with edit reconstruction validation found zero additional direct overlapping edit candidates in the following paths (group: edit count):
+
+| Path | Edit counts | Additional overlap candidates |
+|---|---|---:|
+| api/order_service.py | 01:2, 03:3 | 0 |
+| api/routes.py | 02:5, 03:4, 06:1 | 0 |
+| api/_common.py | 02:4, 06:2 | 0 |
+| api/http_server.py | 02:8, 06:2 | 0 |
+| api_server.py | 02:7, 06:2 | 0 |
+| js/main.js | 02:4, 04:5 | 0 |
+| js/store.js | 02:8, 04:13 | 0 |
+
+Totals: 9/9 shared files reviewed; 8 conservative overlap candidates across records.py and service.py remain. This is not an actual merge or runtime validation. In particular, verify write authorization and session behavior with polling/reconnect changes, route compatibility and error handling, and order completion with payment snapshot plus inventory ledger.
+
+Finance initial CI #127, run 49256074019: 517 tests, 6 errors, 3 skipped. All six reported errors stem from missing financeClosures search mapping during backup export. Separate corrective PR #128 head 1f9875dd4b390c9b811569ea6b8ac29f68ff44e6 adds explicit mapping and populated closure export regression; CI run 49256822297 in progress at this check. No merge approved.
