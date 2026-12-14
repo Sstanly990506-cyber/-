@@ -82,6 +82,18 @@ class RecordStorageTests(unittest.TestCase):
         self.assertEqual(records.export_records()[records.CLOSURES], [closure])
         self.assertEqual(records.export_records([records.CLOSURES])[records.CLOSURES], [closure])
 
+    def test_malformed_closure_backup_is_rejected_without_changing_records(self):
+        month = '2026-01'
+        event = {'closed': True, 'actor': 'fixture', 'reason': 'test', 'recordedAt': '2026-02-01T00:00:00+08:00'}
+        closure = {'id': month, 'closed': True, 'history': [event]}
+        records.write_record_batch([(records.CLOSURES, month, closure)])
+        records.upsert_record('orders', 'o-1', {'id': 'o-1', 'orderNumber': 'WO-1'})
+        original = records.export_records()
+        malformed = {**original, records.CLOSURES: [{**closure, 'closed': False}], 'orders': []}
+        with self.assertRaises(records.BackupFieldError):
+            records.restore_records(malformed)
+        self.assertEqual(records.export_records(), original)
+
 
 if __name__ == '__main__':
     unittest.main()
