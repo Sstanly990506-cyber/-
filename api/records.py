@@ -12,6 +12,7 @@ from threading import Lock
 from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number, outstanding_balance
+from api.finance_payments import FIELDS as PAYMENT_FIELDS, protect_payment_fields, protect_payment_delete
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -1152,7 +1153,7 @@ def deleted_orders(record_id=None, before=None):
 
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
                        unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
-                       deleting_order_link=None, restore_order=None):
+                       deleting_order_link=None, restore_order=None, payment_event_key=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1167,6 +1168,11 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
     def receipt_link(row):
         return (row.get('orderId') or '', str(row.get('orderNumber') or '').strip().lower())
     expected_versions = expected_versions or {}
+    finance_keys = {(entity, rid) for entity, rid, _ in prepared if entity in PAYMENT_FIELDS}
+    finance_keys.update((entity, rid) for entity, rid in deletes if entity in PAYMENT_FIELDS)
+    wanted_keys = set(expected_versions) | finance_keys
+    if payment_event_key is not None and (payment_event_key not in finance_keys or payment_event_key not in expected_versions):
+        raise ValueError('交易必須核對帳款版本。')
     tick = _now()
     assigned_number = None
 
@@ -1204,6 +1210,18 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             if actual != expected:
                 raise RecordConflict('資料已由其他人更新；你的修改已保留，請核對最新資料後再儲存。')
             tick = max(tick, actual + 1)
+        try:
+            for entity, rid, data in prepared:
+                if entity in PAYMENT_FIELDS and (entity, rid) != payment_event_key:
+                    entry = current.get((entity, rid)) or {}
+                    protect_payment_fields(entity, entry.get('data') if not entry.get('deleted') else None, data)
+            for entity, rid in deletes:
+                if entity in PAYMENT_FIELDS:
+                    entry = current.get((entity, rid)) or {}
+                    if not entry.get('deleted'):
+                        protect_payment_delete(entry.get('data'))
+        except ValueError as err:
+            raise RecordConflict(str(err)) from err
         if deleting_order_link:
             oid, number = deleting_order_link
             for (entity, rid), entry in current.items():
@@ -1290,12 +1308,12 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                     current = {}
                     with conn.pipeline() if unique_orders or customer_writes or unique_inventory else nullcontext():
                         lock_record_entities(cur, entities | guarded, guarded)
-                        if expected_versions:
-                            kinds, ids = zip(*expected_versions)
+                        if wanted_keys:
+                            kinds, ids = zip(*sorted(wanted_keys))
                             cur.execute("""SELECT r.entity, r.record_id, r.data_json, r.updated_at, r.deleted
                                 FROM app_records r JOIN unnest(%s::text[], %s::text[]) AS wanted(entity, record_id)
                                 USING (entity, record_id)""", (list(kinds), list(ids)))
-                    if expected_versions:
+                    if wanted_keys:
                         for row in cur.fetchall():
                             current[(row['entity'], row['record_id'])] = {
                                 'data': row['data_json'], 'updatedAt': row['updated_at'], 'deleted': row['deleted']}
