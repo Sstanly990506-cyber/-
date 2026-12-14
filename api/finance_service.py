@@ -92,7 +92,7 @@ def action_payload(payload, account=None):
                 raise RecordConflict('款項已更新，請重新核對。')
             updated.pop('_updatedAt', None)
             result = write_record_batch([(entity, rid, updated)], expected_versions={(entity, rid): version},
-                                        unique_receivable_links=entity == 'receivables')
+                                        unique_receivable_links=entity == 'receivables', payment_event_key=(entity, rid))
             return {**result, 'transactionId': request['id'], 'replayed': False}
         except RecordConflict as err:
             current = get_record(entity, rid)
