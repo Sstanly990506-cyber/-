@@ -18,6 +18,7 @@ from api.service import (
     customer_links_payload,
     execute_trip_payload,
     inventory_export_payload,
+    inventory_movements_payload,
     inventory_import_payload,
     trip_orders_payload,
     get_state_payload,
@@ -83,6 +84,7 @@ GET_ROUTES = {
     '/api/health': lambda token, query: (health_payload, ()),
     '/health': lambda token, query: (health_payload, ()),
     '/api/bootstrap': lambda token, query: (bootstrap_payload, (token,)),
+    '/api/inventory/movements': lambda token, query: (inventory_movements_payload, (token, query_value(query,'id'), query_value(query,'before'))),
     '/api/inventory/export': lambda token, query: (
         inventory_export_payload, (token, query_value(query, 'q'), query_value(query, 'page', '1'), *cursor_values(query),
                                    query_value(query, 'snapshot'), query_value(query, 'sort')),
