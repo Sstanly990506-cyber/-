@@ -1,4 +1,5 @@
 """Transport-independent API operations shared by Flask and the built-in server."""
+import json
 import math
 import re
 import time
@@ -326,8 +327,11 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
                 convert = payload.pop('_convertUnit', False)
                 if type(convert) is not bool:
                     raise ApiError('單位換算選項無效。', 400)
+                operation = payload.get('_saveOperation')
                 payload = {**(previous or {}), **payload}
                 payload.pop('_updatedAt', None)
+                if not operation:
+                    payload.pop('_saveOperation', None)
                 if previous and unit_key(payload.get('unit')) != unit_key(previous.get('unit')):
                     if not convert:
                         raise ApiError('變更庫存單位必須明確確認換算。', 409, conflict=True)
@@ -359,7 +363,7 @@ def save_entity_record(account,entity,record_id,payload,require_version=False):
             write_started = time.perf_counter()
             writes = [(entity,record_id,payload)]
             if entity == 'inventory':
-                writes.extend(inventory_audit_writes(account, record_id, previous, payload, '庫存儲存'))
+                writes = inventory_audit_writes(account, record_id, previous, payload, '庫存儲存') + writes
             if entity == 'priceRules':
                 for key, label in [('unitPrice','客戶單價'), ('tierBounds','尺寸級距')]:
                     if (previous or {}).get(key) == payload.get(key):
@@ -409,8 +413,8 @@ def inventory_audit_writes(account, record_id, previous, current, device):
     rid = str(uuid.uuid4())
     return [('audits', rid, dict(id=rid, recordId=record_id,
         orderNumber=current.get('material') or previous.get('material') or previous.get('name'),
-        field='庫存異動', before={key: previous.get(key) for key in fields},
-        after={key: current.get(key) for key in fields},
+        field='庫存異動', before=json.dumps({key: previous.get(key) for key in fields}, ensure_ascii=False),
+        after=json.dumps({key: current.get(key) for key in fields}, ensure_ascii=False),
         changedAt=datetime.now(timezone.utc).isoformat(),
         user=account.get('display') or account.get('username'), device=device))]
 
