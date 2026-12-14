@@ -63,7 +63,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             except ApiError as err:self.session_response(err.status,err.payload,remember_session.clear_cookie_header())
             except Exception:self.session_response(500,unexpected_error_response())
             return
-        route=resolve_get_route(path,token,q)
+        route=resolve_get_route(path,token,q,self.headers.get('X-Sanqing-Approval',''))
         if route:
             op,args=route;self.send_service_response(op,*args)
         elif path.startswith('/api/data/orders/') and len(path.split('/')) == 5:
@@ -102,7 +102,7 @@ class AppRequestHandler(BaseHTTPRequestHandler):
             except LineBotError as err:json_response(self,err.status,{'ok':False,'error':str(err)})
             except Exception:json_response(self,500,unexpected_error_response())
             return
-        route=resolve_post_route(path,token,read_json_body(self),self.client_address[0])
+        route=resolve_post_route(path,token,read_json_body(self),self.client_address[0],self.headers.get('X-Sanqing-Approval',''))
         if route:
             op,args=route;self.send_service_response(op,*args)
         else:self.send_error(404)

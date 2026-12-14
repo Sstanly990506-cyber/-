@@ -23,9 +23,16 @@ def maintenance(page):
         page.locator('[data-settings-category-open="maintenance"]').click()
 
 
+def approve(page):
+    dialog = page.locator('dialog[data-admin-approval]')
+    dialog.locator('input[type=password]').fill(PASSWORD)
+    dialog.get_by_role('button', name='驗證並繼續').click()
+
+
 def download_json(page, selector, path):
     with page.expect_download() as download:
         page.locator(selector).click()
+        approve(page)
     download.value.save_as(path)
     return json.loads(path.read_text(encoding='utf-8'))
 
@@ -37,8 +44,9 @@ def restore(page, file, require_preview=True):
         preview.wait_for(state='visible')
         page.wait_for_function("document.querySelector('#backupPreview').textContent.includes('客戶')")
     with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
-        with page.expect_response(lambda r: r.url.endswith('/api/admin/restore') and r.request.method == 'POST') as result:
+        with page.expect_response(lambda r: r.url.endswith('/api/admin/restore') and r.request.method == 'POST' and r.ok) as result:
             page.locator('#restoreBackupBtn').click()
+            approve(page)
     assert result.value.ok, result.value.status
     page.wait_for_function('window.__appBootstrapped === true')
 

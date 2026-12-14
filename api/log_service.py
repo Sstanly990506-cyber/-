@@ -231,9 +231,10 @@ def log_page_payload(token, entity, filters):
 
 
 def import_audits_payload(token, payload):
-    require_entity_access(token, 'audits')
+    from api.service import require_backup_admin
+    account = require_backup_admin(token)
     rows = payload.get('rows') if isinstance(payload, dict) else None
-    if not isinstance(rows, list) or not rows:
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ApiError('CSV 沒有可匯入的稽核紀錄。', 400)
     digest = sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
@@ -245,6 +246,10 @@ def import_audits_payload(token, payload):
             raise ApiError(f'CSV 第 {index + 1} 列資料無效，請確認七個欄位及工單、欄位或時間。', 400)
         row = dict(zip(AUDIT_FIELDS, cells))
         row['id'] = f'audit-import-{digest}-{index}'
+        # Imported historical claims are not server-generated evidence.
+        row['source'] = 'external-import'
+        row['importedBy'] = account.get('username') or account.get('id')
+        row['importedAt'] = now
         for key, default in [('orderNumber', '(匯入資料)'), ('field', '匯入欄位'), ('changedAt', now),
                              ('user', 'external'), ('device', 'external-import')]:
             row[key] = row[key] or default
@@ -276,7 +281,8 @@ def import_audits_payload(token, payload):
 
 
 def mark_events_read_payload(token, filters):
-    require_entity_access(token, 'events')
+    from api.service import require_entity_write_access
+    require_entity_write_access(token, 'events')
     if not isinstance(filters, dict) or any(not isinstance(v, str) for v in filters.values()):
         raise ApiError('通知篩選條件無效。', 400)
     _validate_dates(filters)

@@ -32,6 +32,14 @@ const ROLE_KEYS = {
   viewer: [],
 };
 
+function mayWriteEntity(key) {
+  if (key === 'audits') return false;
+  if (state.userRole === 'admin') return true;
+  if (key === 'lineDestinations' || state.userRole === 'driver' || state.userRole === 'viewer') return false;
+  if (!ROLE_KEYS[state.userRole]?.includes(key)) return false;
+  return !Array.isArray(state.allowedViews) || state.allowedViews.includes(WRITE_VIEWS[key]);
+}
+
 const VIEW_KEYS = {
   ordersView: ['customers', 'orders', 'priceRules'],
   customersView: ['customers'],
@@ -159,8 +167,7 @@ function snapshot(key) {
 function hasUnsavedChanges() {
   return Object.keys(ENTITY_MAP).some(key => {
     if (['receivables', 'payables'].includes(key) && Date.now() >= state.financeUntil) return false;
-    if (state.userRole !== 'admin' && (key === 'lineDestinations'
-      || Array.isArray(state.allowedViews) && !state.allowedViews.includes(WRITE_VIEWS[key]))) return false;
+    if (!mayWriteEntity(key)) return false;
     const before = snapshots[key] || new Map();
     const rows = (state[key] || []).filter(row => row?.id);
     return rows.length !== before.size || rows.some(row => before.get(row.id) !== JSON.stringify(row));
@@ -709,10 +716,7 @@ async function pushChanges() {
   const changedEntities = new Set();
   for (const [key, entity] of Object.entries(ENTITY_MAP)) {
     if (['receivables','payables'].includes(key) && Date.now() >= state.financeUntil) continue;
-    if (state.userRole !== 'admin') {
-      if (key === 'lineDestinations') continue;
-      if (Array.isArray(state.allowedViews) && !state.allowedViews.includes(WRITE_VIEWS[key])) continue;
-    }
+    if (!mayWriteEntity(key)) continue;
     const before = snapshots[key] || new Map();
     const current = new Set();
 
@@ -832,10 +836,7 @@ export async function saveRecordConfirmed(key, record, expectedVersion) {
 // mutable state until confirmed. Other saveState() calls cannot replay it.
 function canSaveOrders() {
   if (!state.authToken) return false;
-  if (state.userRole === 'admin') return true;
-  return Array.isArray(state.allowedViews)
-    ? state.allowedViews.includes('ordersView')
-    : state.userRole === 'ops';
+  return mayWriteEntity('orders');
 }
 
 const orderSavesInFlight = new Set();

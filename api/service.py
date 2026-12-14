@@ -4,7 +4,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from api.records import DuplicateOrderNumber, RecordConflict, dashboard_counts, get_record, get_records_by_ids, write_record_batch, changes_since, count_records_by_entity, delete_record, first_pages_for_entities, list_records, upsert_record
-from api import backup_service, finance_service, storage
+from api import backup_service, finance_service, storage, security_policy
 from api.errors import ApiError
 from api._common import record_stage, unexpected_error_response
 from api.business_dates import TAIPEI
@@ -43,6 +43,12 @@ def require_entity_access(token,entity):
     if not account_can_view(account,ENTITY_VIEW[entity]):raise ApiError('permission denied',403)
     if entity in {'receivables', 'payables'}:require_finance(account)
     return account
+def require_entity_write_access(token,entity):
+    account = require_entity_access(token, entity)
+    if not security_policy.may_write(account.get('role'), entity):
+        raise ApiError('permission denied',403)
+    return account
+
 def require_entity_read_access(token,entity):
     account=require_account(token)
     if entity not in ENTITY_VIEW:raise ApiError('unsupported entity',404)
@@ -86,12 +92,10 @@ def merge_state_for_account(current,incoming,account):
     merged=dict(current)
     for field in DEFAULT_APP_STATE:
         if field=='syncTick':continue
-        if field=='settings':
-            if (account or {}).get('role')=='admin' and field in incoming:merged[field]=incoming[field]
-            continue
-        if field=='lineDestinations' and (account or {}).get('role')!='admin':continue
-        if field in incoming and field in STATE_FIELD_VIEW and account_can_view(account,STATE_FIELD_VIEW[field]) and (field not in {'receivables','payables'} or finance_is_unlocked(account)):
-            merged[field]=incoming[field]
+        # Legacy whole-state writes cannot replace records or protected settings.
+        # Business records now have versioned entity APIs; settings have a separate admin API.
+        if field == 'glossOptions' and field in incoming and (account or {}).get('role') == 'admin':
+            merged[field] = incoming[field]
     if 'syncTick' in incoming:merged['syncTick']=incoming['syncTick']
     return merged
 def health_payload():ensure_storage();return {'ok':True,'database':get_storage_mode()}
@@ -235,7 +239,7 @@ def line_task_history_payload(token, task_id, page=1, after_tick='', after_id=''
 
 
 def resolve_line_task_payload(token, payload):
-    account = require_entity_access(token, 'events')
+    account = require_entity_write_access(token, 'events')
     if not isinstance(payload, dict) or not isinstance(payload.get('id'), str) or type(payload.get('expectedVersion')) is not int:
         raise ApiError('LINE 待辦識別碼或版本無效。', 400)
     task_id = payload['id']
@@ -270,7 +274,7 @@ def check_save_payload(token, entity, record_id):
 
 def upsert_entity_payload(token,entity,record_id,payload):
     started = time.perf_counter()
-    account=require_entity_access(token,entity)
+    account=require_entity_write_access(token,entity)
     record_stage('save_auth', started)
     if not isinstance(payload,dict):raise ApiError('invalid record',400)
     if entity in ('orders', 'customers', 'inventory'):
@@ -381,7 +385,7 @@ def inventory_export_payload(token, query='', page=1, after_tick='', after_id=''
 
 
 def inventory_import_payload(token, payload):
-    require_entity_access(token, 'inventory')
+    require_entity_write_access(token, 'inventory')
     rows = payload.get('items') if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not 1 <= len(rows) <= 10000:
         raise ApiError('請匯入 1 至 10,000 筆庫存資料。', 400)
@@ -432,7 +436,7 @@ def inventory_import_payload(token, payload):
 
 
 def reorder_orders_payload(token, payload):
-    require_entity_access(token, 'orders')
+    require_entity_write_access(token, 'orders')
     items = payload.get('orders') if isinstance(payload, dict) else None
     if not isinstance(items, list) or not 2 <= len(items) <= 500:
         raise ApiError('invalid order list', 400)
@@ -464,7 +468,7 @@ def reorder_orders_payload(token, payload):
     return {**result, 'orders':[{'id':item['id'], 'sortOrder':slots[position]} for position,item in enumerate(items)]}
 
 def move_order_payload(token, payload):
-    require_entity_access(token,'orders')
+    require_entity_write_access(token,'orders')
     if not isinstance(payload,dict) or not all(isinstance(payload.get(key),str) and 0<len(payload[key])<=128 for key in ['id','targetId']) or not isinstance(payload.get('after',False),bool):
         raise ApiError('invalid move',400)
     from api.records import move_order_record
@@ -472,7 +476,7 @@ def move_order_payload(token, payload):
     except RecordConflict as err:raise ApiError(str(err),409,conflict=True) from err
 
 def delete_entity_payload(token,entity,record_id,expected_version=None,require_version=False):
-    require_entity_access(token,entity)
+    require_entity_write_access(token,entity)
     if entity=='orders':
         order = get_record('orders', record_id)
         if require_version and expected_version is None:
@@ -714,7 +718,9 @@ def finance_concerns_payload(token, start, end):
 
 
 def finance_action_payload(token, payload):
-    require_finance(require_account(token))
+    account = require_account(token)
+    require_finance(account)
+    if account.get('role') not in {'admin','finance'}:raise ApiError('permission denied',403)
     return finance_service.action_payload(payload)
 
 
@@ -861,6 +867,8 @@ def user_action_payload(token,payload):
         if not result:raise ApiError('invalid credentials',401)
         account,session,source_state=result
         return {'ok':True,'account':account,'token':session,'bootstrap':build_bootstrap_payload(account,include_pages=False,source_state=source_state)}
+    if action=='verify_admin_password':
+        return security_policy.issue_approval(token,payload)
     if action=='verify_finance_password':
         account=require_account(token)
         if not account_can_view(account,'financeView'):raise ApiError('finance role required',403)
@@ -948,7 +956,7 @@ def trip_orders_payload(token, page=1, query='', selected='', after_tick='', aft
 
 def execute_trip_payload(token,payload):
     account=require_account(token)
-    if not account_can_view(account,'tripsView'):raise ApiError('permission denied',403)
+    if account.get('role') not in {'admin','ops','driver'} or not account_can_view(account,'tripsView'):raise ApiError('permission denied',403)
     if not isinstance(payload,dict) or not isinstance(payload.get('orderIds'),list):
         raise ApiError('orderIds required',400)
 
@@ -1045,8 +1053,7 @@ def recognize_order_status_payload(token,recognition_id=''):
     recognized=add_recognition_review(_fill_recognized_customer_address(normalize_recognized_order(result.get('order') or {})),customers)
     return {'ok':True,**result,'order':recognized}
 def report_order_correction_payload(token,payload):
-    account=require_account(token)
-    if not account_can_view(account,'ordersView'):raise ApiError('permission denied',403)
+    account=require_entity_write_access(token,'aiCorrections')
     if not isinstance(payload,dict) or not isinstance(payload.get('changes'),dict):raise ApiError('invalid correction',400)
     allowed={'orderNumber','itemName','orderDate','billingCustomer','upstream','downstream','address','sheetCountText','sheetCount','sizeLength','sizeWidth','sizeUnit','glossType','totalPrice'}
     changes={}

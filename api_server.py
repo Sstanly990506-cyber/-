@@ -142,7 +142,7 @@ if app is not None:
             route_path,
             route_endpoint('get', route_path),
             lambda route_path=route_path: route_response(
-                resolve_get_route(route_path, bearer_token(), request.args)
+                resolve_get_route(route_path, bearer_token(), request.args, request.headers.get('X-Sanqing-Approval', ''))
             ),
         )
 
@@ -151,7 +151,7 @@ if app is not None:
             route_path,
             route_endpoint('post', route_path),
             lambda route_path=route_path: route_response(
-                resolve_post_route(route_path, bearer_token(), json_body(), request.remote_addr or 'unknown')
+                resolve_post_route(route_path, bearer_token(), json_body(), request.remote_addr or 'unknown', request.headers.get('X-Sanqing-Approval', ''))
             ),
             methods=['POST'],
         )

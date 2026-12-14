@@ -858,8 +858,12 @@ class ServiceTests(unittest.TestCase):
 
         payload = {'action': 'change_finance_password', 'password': 'password123'}
         operation, args = resolve_post_route('/api/users', 'token', payload)
-        self.assertIs(operation, user_action_payload)
-        self.assertEqual(args, ('token', payload))
+        from api.security_policy import protected_operation
+        from api.security_controls import guarded_user_action
+        self.assertIs(operation, protected_operation)
+        self.assertIs(args[0], guarded_user_action)
+        self.assertEqual(args[1][0:3], (user_action_payload, 'token', payload))
+        self.assertEqual(args[3], 'finance.password')
 
     def test_admin_can_import_customers_with_token(self):
         payload = {'username': 'admin', 'password': 'secret', 'customers': [{'name': '佳德印刷有限公司', 'role': '上游', 'taxId': '27595356', 'phone': '02-22269858', 'address': '新北市中和區'}]}

@@ -12,6 +12,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 from order_save_browser_smoke import PASSWORD, ROOT, wait_for_server
+from backup_browser_smoke import approve
 
 
 def download_rows(page, button):
@@ -40,10 +41,12 @@ def check_audits(page):
     dialogs = []
     page.on('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
     page.locator('#auditImportFile').set_input_files(upload)
+    approve(page)
     expect(page.locator('#auditPage')).to_contain_text('第 1 / 6 頁，共 501 筆')
     expect(page.locator('#auditImportFile')).to_be_enabled()
     assert any('新增 501 筆' in message for message in dialogs), dialogs
     page.locator('#auditImportFile').set_input_files(upload)
+    approve(page)
     expect(page.locator('#auditImportFile')).to_be_enabled()
     assert any('先前已匯入 501 筆' in message for message in dialogs), dialogs
 

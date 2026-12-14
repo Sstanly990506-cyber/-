@@ -178,14 +178,27 @@ POST_ROUTES = {
 }
 
 
-def resolve_get_route(path, token, query):
+def _protect_route(route, token, scope, approval):
+    if route and scope:
+        from api.security_policy import protected_operation
+        operation, args = route
+        return protected_operation, (operation, args, token, scope, approval)
+    return route
+
+
+def resolve_get_route(path, token, query, approval=''):
+    from api.security_policy import get_scope
     factory = GET_ROUTES.get(path)
-    return factory(token, query) if factory else None
+    route = factory(token, query) if factory else None
+    return _protect_route(route, token, get_scope(path, query), approval)
 
 
-def resolve_post_route(path, token, payload, peer=None):
+def resolve_post_route(path, token, payload, peer=None, approval=''):
+    from api.security_policy import post_scope
     if path in {'/api/users', '/users'}:
         from api.security_controls import guarded_user_action
-        return guarded_user_action, (user_action_payload, token, payload, peer)
-    factory = POST_ROUTES.get(path)
-    return factory(token, payload) if factory else None
+        route = (guarded_user_action, (user_action_payload, token, payload, peer))
+    else:
+        factory = POST_ROUTES.get(path)
+        route = factory(token, payload) if factory else None
+    return _protect_route(route, token, post_scope(path, payload), approval)
