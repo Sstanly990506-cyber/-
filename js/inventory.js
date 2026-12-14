@@ -63,15 +63,16 @@ export function renderInventory(state) {
   body.innerHTML = [...pending.map(job => job.row), ...visible.filter(item => !byId.has(item.id))].map((item) => {
     const low = Number(item.stock || 0) <= Number(item.safetyStock || 0);
     const danger = Number(item.stock || 0) <= Number(item.safetyStock || 0) * 0.5;
+    const restock = item.replenishQuantity != null ? String(item.replenishQuantity) : '';
     return `<tr>
       <td><span class="${danger ? 'stock-danger' : low ? 'stock-warning' : ''}">${escapeHtml(item.material || item.name || '-')}</span></td>
       <td>${escapeHtml(item.category || '-')}</td>
       <td>${money(item.stock)} ${escapeHtml(item.unit || '')}</td>
       <td>${money(item.safetyStock)} ${escapeHtml(item.unit || '')}</td>
-      <td><span class="tag ${danger ? 'danger' : low ? 'warn' : ''}">${danger ? '危險' : low ? '偏低' : '正常'}</span></td>
+      <td><span class="tag ${danger ? 'danger' : low ? 'warn' : ''}">${danger ? '危險' : low ? '偏低' : '正常'}</span>${low && restock ? `<small> 補貨差額 ${escapeHtml(restock)} ${escapeHtml(item.unit || 'kg')}</small>` : ''}</td>
       <td>${escapeHtml(item.note || '-')}</td>
       <td>${escapeHtml(formatBusinessTimestamp(item.updatedAt) || '-')}</td>
-      <td>${byId.has(item.id) ? escapeHtml(byId.get(item.id).status) : `<button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button>`}</td>
+      <td>${byId.has(item.id) ? escapeHtml(byId.get(item.id).status) : `<button class="btn" data-edit-inventory="${escapeHtml(item.id)}">編輯</button> <button class="btn" data-inventory-history="${escapeHtml(item.id)}">異動</button>`}</td>
     </tr>`;
   }).join('');
 }
@@ -163,6 +164,7 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
   const fileInput = $('inventoryImportFile');
   const busy = createBusyAction();
   let editVersion = 0;
+  let editOriginal = null;
   let newId;
   let working = false;
   let accountId = state.accountId;
@@ -178,6 +180,7 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
   function clearForm() {
     clearInventoryForm();
     editVersion = 0;
+    editOriginal = null;
     newId = null;
   }
   let reloadTimer;
@@ -215,6 +218,14 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     if (working) return;
     const item = buildItem(state);
     if (!item.material) return alert('請輸入材料名稱。');
+    const unitKey = value => (String(value || 'kg').trim().toLowerCase() || 'kg');
+    if (editOriginal && unitKey(item.unit) !== unitKey(editOriginal.unit)) {
+      if (item.stock !== Number(editOriginal.stock ?? 0) || item.safetyStock !== Number(editOriginal.safetyStock ?? 0)) {
+        return alert('請先保持原庫存與安全庫存數量，完成單位換算後再調整數量。');
+      }
+      if (!confirm(`確認將「${editOriginal.unit || 'kg'}」換算為「${item.unit}」？伺服器將等量換算庫存與安全庫存。`)) return;
+      item._convertUnit = true;
+    }
     if (!$('inventoryItemId').value) {
       newId ||= item.id;
       item.id = newId;
@@ -287,6 +298,64 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     }, '正在檢查庫存檔案…');
   });
 
+  $('inventoryTbody')?.addEventListener('click', async event => {
+    const history = event.target.closest('button[data-inventory-history]');
+    if (!history || working) return;
+    const token = state.authToken, owner = state.accountId;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'order-actions-dialog';
+    dialog.setAttribute('aria-label', '庫存異動紀錄');
+    dialog.style.maxWidth = '90vw';
+    dialog.style.maxHeight = '80vh';
+    dialog.style.overflow = 'auto';
+    const title = document.createElement('h2');
+    title.textContent = '庫存異動紀錄';
+    const info = document.createElement('p');
+    const entries = document.createElement('div');
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.textContent = '載入更多';
+    more.hidden = true;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = '關閉';
+    close.onclick = () => dialog.close();
+    dialog.append(title, info, entries, more, close);
+    document.body.append(dialog);
+    const current = () => dialog.open && state.authToken === token && state.accountId === owner;
+    const onAccount = () => { if (!current() && dialog.open) dialog.close(); };
+    window.addEventListener('app:auth-changed', onAccount);
+    dialog.addEventListener('close', () => {
+      window.removeEventListener('app:auth-changed', onAccount);
+      dialog.remove();
+    }, {once:true});
+    dialog.showModal();
+    let before = '';
+    const snapshot = value => value
+      ? `${value.material || '—'}：${value.stock ?? '—'} ${value.unit || '—'} / 安全庫存 ${value.safetyStock ?? '—'}${value.deleted ? '（已刪除）' : ''}`
+      : '（無）';
+    async function load() {
+      more.disabled = true;
+      info.textContent = '讀取中…';
+      try {
+        const result = await request('/api/inventory/movements?id=' + encodeURIComponent(history.dataset.inventoryHistory)
+          + (before ? '&before=' + encodeURIComponent(before) : ''), token);
+        if (!current()) return;
+        for (const row of result.items || []) {
+          const line = document.createElement('p');
+          line.textContent = `${formatBusinessTimestamp(row.changedAt) || row.changedAt}｜${row.actor}｜${snapshot(row.before)} → ${snapshot(row.after)}`;
+          entries.append(line);
+        }
+        before = result.nextCursor || '';
+        info.textContent = entries.childElementCount ? '紀錄自系統開始追蹤時起保存。' : '目前沒有異動紀錄。';
+        more.hidden = !before;
+      } catch (error) {
+        if (current()) info.textContent = error.message;
+      } finally { more.disabled = false; }
+    }
+    more.onclick = load;
+    await load();
+  });
   $('inventoryTbody')?.addEventListener('click', event => {
     if (working) return;
     const btn = event.target.closest('button[data-edit-inventory]');
@@ -294,6 +363,7 @@ export function bindInventoryEvents(state, saveRecord, reloadInventory) {
     if (!item) return;
     $('inventoryItemId').value = item.id;
     editVersion = item._updatedAt;
+    editOriginal = { unit: item.unit, stock: item.stock, safetyStock: item.safetyStock };
     $('inventoryMaterial').value = item.material || item.name || '';
     $('inventoryCategory').value = item.category || '';
     $('inventoryStock').value = item.stock ?? '';

@@ -5,13 +5,15 @@ import logging
 import math
 import os
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from threading import Lock
 
 from api import backup_archive, line_order_choices, line_push_operations, storage
 from api.business_dates import business_day
 from api.finance_amounts import nonnegative_number
+from api.inventory_quantities import legacy_quantity, difference
+from api.inventory_ledger import install_postgres_ledger, local_movement
 
 ENTITY_FIELDS = {
     'customers': 'customers',
@@ -293,7 +295,7 @@ def ensure_record_storage():
         RECORD_STORAGE_READY = True
 
 
-RECORD_SCHEMA_VERSION = 8
+RECORD_SCHEMA_VERSION = 9
 
 
 def _record_schema_version(cur):
@@ -316,8 +318,9 @@ def migrate_record_schema():
         cur.execute('''CREATE TABLE IF NOT EXISTS app_order_history (
             order_id TEXT NOT NULL, version BIGINT NOT NULL, snapshot JSONB NOT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE,
             PRIMARY KEY(order_id,version))''')
-        if version in (6, 7):
+        if version in (6, 7, 8):
             line_push_operations.ensure_table(cur)
+            install_postgres_ledger(cur)
             cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
             return
         cur.execute('''CREATE TABLE IF NOT EXISTS app_records (
@@ -375,6 +378,7 @@ def migrate_record_schema():
         cur.execute("""CREATE INDEX IF NOT EXISTS app_records_visible_order_number_idx
             ON app_records ((btrim(data_json->>'orderNumber')))
             WHERE entity='orders' AND NOT deleted""")
+        install_postgres_ledger(cur)
         _migrate_postgres_once(cur)
         cur.execute('CREATE TABLE IF NOT EXISTS app_record_schema_versions (version INTEGER PRIMARY KEY)')
         cur.execute('INSERT INTO app_record_schema_versions (version) VALUES (%s)', (RECORD_SCHEMA_VERSION,))
@@ -426,21 +430,19 @@ def _migrate_local_once():
             records[entity] = {}
             for index, row in enumerate(legacy.get(field) or []):
                 record_id = _record_id(entity, row, index)
-                records[entity][record_id] = {'data': row, 'updatedAt': tick, 'deleted': False}
+                saved = {'data': row, 'updatedAt': tick, 'deleted': False}
+                records[entity][record_id] = local_movement(None, saved, 'migration-baseline') if entity == 'inventory' else saved
         _write_local(records)
 
 
 def _numeric_field(field):
     value = f"data_json->>'{field}'"
-    return f"(CASE WHEN length({value}) <= 48 AND {value} ~ '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]{{1,2}})?$' THEN ({value})::numeric ELSE 0 END)"
+    max_length = 128 if field in ('stock', 'safetyStock') else 48
+    return f"(CASE WHEN length({value}) <= {max_length} AND {value} ~ '^[+-]?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]{{1,2}})?$' THEN ({value})::numeric ELSE 0 END)"
 
 
 def _finite_number(value):
-    try:
-        result = float(value or 0)
-    except (ValueError, TypeError, OverflowError):
-        return 0
-    return result if math.isfinite(result) else 0
+    return legacy_quantity(value)
 
 
 def _inventory_cursor(after, sort):
@@ -624,20 +626,22 @@ def list_records(entity, page=1, page_size=100, query='', *, for_dispatch=False,
                 if inventory_sort == 'material-asc':
                     return (str(data.get('material') or data.get('name') or ''), rid)
                 if inventory_sort in ('stock-asc', 'stock-desc', 'safety-asc', 'low-stock'):
-                    rank = {'stock-asc': count, 'stock-desc': -count, 'safety-asc': count - safety_count, 'low-stock': count - safety_count}
+                    rank = {'stock-asc': count, 'stock-desc': -count, 'safety-asc': difference(count, safety_count), 'low-stock': difference(count, safety_count)}
                     return (rank[inventory_sort], rid)
                 return (-int(value.get('updatedAt') or 0), rid)
             for _, value in rows:
                 data = value.get('data') or {}
                 unit = str(data.get('unit') or 'kg')
                 count = _finite_number(data.get('stock'))
-                totals[unit] = totals.get(unit, 0) + count
+                with localcontext() as ctx:
+                    ctx.prec = 150
+                    totals[unit] = totals.get(unit, Decimal(0)) + count
                 low += count <= _finite_number(data.get('safetyStock'))
-            summary = {'low': low, 'units': sorted(totals.items())}
+            summary = {'low': low, 'units': [[unit, float(amount)] for unit, amount in sorted(totals.items())]}
             rows.sort(key=order_key)
         total = len(rows)
         if after is not None and rank_sql:
-            boundary = after if inventory_sort == 'material-asc' else (float(after[0]), after[1])
+            boundary = after if inventory_sort == 'material-asc' else (Decimal(after[0]), after[1])
             rows = [item for item in rows if order_key(item) > boundary]
         elif after is not None:
             rows = [item for item in rows if (-int(item[1].get('updatedAt') or 0), item[0]) > (-after[0], after[1])]
@@ -760,7 +764,7 @@ def dashboard_counts(entities, today):
             'total': len(rows),
             'pending': sum(row.get('status', '未完成') not in {'已完成','已送出','已取消'} for row in rows),
             'today': sum(str(business_day(row.get('orderDate'))) == today for row in rows),
-            'low': sum(numeric(row.get('stock')) <= numeric(row.get('safetyStock')) for row in rows),
+            'low': sum(legacy_quantity(row.get('stock')) <= legacy_quantity(row.get('safetyStock')) for row in rows),
             'unpaid_receivable': sum(numeric(row.get('amount')) > numeric(row.get('received')) for row in rows),
             'unpaid_payable': sum(numeric(row.get('amount')) > numeric(row.get('paid')) for row in rows),
         }
@@ -1152,7 +1156,7 @@ def deleted_orders(record_id=None, before=None):
 
 def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders=False,
                        unique_inventory=False, auto_order_prefix=None, unique_receivable_links=False,
-                       deleting_order_link=None, restore_order=None):
+                       deleting_order_link=None, restore_order=None, inventory_actor=None):
     """Commit related writes together, checking versions and order uniqueness."""
     ensure_record_storage()
     prepared = []
@@ -1161,6 +1165,11 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
             raise ValueError('invalid record')
         prepared.append((entity, record_id, {**data, 'id': record_id}))
     deletes = tuple(deletes)
+    for entity, enabled in (('orders', unique_orders), ('inventory', unique_inventory)):
+        if enabled:
+            ids = [rid for kind, rid, _ in prepared if kind == entity]
+            if len(ids) != len(set(ids)):
+                raise RecordConflict('同一批次包含重複資料識別碼。')
     customer_writes = {rid: data for entity, rid, data in prepared if entity == 'customers'}
     receipt_writes = {rid: row for entity, rid, row in prepared
                       if entity == 'receivables' and unique_receivable_links}
@@ -1239,7 +1248,7 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 if entity != 'orders' or not number:
                     continue
                 existing = current.get((entity, record_id))
-                if existing and str(existing['data'].get('orderNumber') or '').strip() == number:
+                if existing and not existing.get('deleted') and str(existing['data'].get('orderNumber') or '').strip() == number:
                     # An unrelated edit to a legacy namesake creates no new collision.
                     continue
                 key = number.lower()
@@ -1265,10 +1274,13 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 names[name] = taxes[tax] = rid
 
         if unique_inventory:
+            batch_materials = {}
             for entity, record_id, data in prepared:
                 if entity != 'inventory':
                     continue
                 material = str(data.get('material') or data.get('name') or '').strip()
+                if not material or batch_materials.setdefault(material, record_id) != record_id:
+                    raise RecordConflict('庫存品項空白或在同批次重複，請先核對清單。')
                 if any(key[0] == 'inventory' and key[1] != record_id and not row.get('deleted')
                        and str(row['data'].get('material') or row['data'].get('name') or '').strip() == material
                        for key, row in current.items()):
@@ -1280,6 +1292,8 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                 with conn.cursor() as cur:
                     entities = {entity for entity, _, _ in prepared}
                     entities.update(entity for entity, _ in deletes)
+                    if 'inventory' in entities and inventory_actor:
+                        cur.execute("SELECT set_config('sanqing.inventory_actor', %s, true)", (str(inventory_actor),))
                     if deleting_order_link:
                         entities.add('receivables')
                     # Guards without writes need a stable version, but can share
@@ -1373,12 +1387,17 @@ def write_record_batch(writes, deletes=(), expected_versions=None, unique_orders
                     history = saved['history'] = old.get('history', [])
                     if old and not old.get('deleted'):
                         history.append([old['updatedAt'], old['data']])
+                if entity == 'inventory':
+                    saved = local_movement(old or None, saved, inventory_actor)
                 records[entity][record_id] = saved
             for entity, record_id in deletes:
                 row=records.setdefault(entity,{}).setdefault(record_id,{'data':{}})
                 if entity == 'orders' and not row.get('deleted'):
                     row['data']['_recycledAt'] = tick
+                previous = dict(row)
                 row.update({'updatedAt':tick,'deleted':True})
+                if entity == 'inventory':
+                    local_movement(previous, row, inventory_actor)
             _write_local(records)
             from api.realtime import notify
             notify()
@@ -1495,7 +1514,9 @@ def upsert_record(entity, record_id, data):
         with RECORDS_LOCK:
             records = _load_local()
             tick = local_record_tick(records)
-            records.setdefault(entity, {})[record_id] = {'data': payload, 'updatedAt': tick, 'deleted': False}
+            table = records.setdefault(entity, {})
+            saved = {'data': payload, 'updatedAt': tick, 'deleted': False}
+            table[record_id] = local_movement(table.get(record_id), saved) if entity == 'inventory' else saved
             _write_local(records)
     return {'ok': True, 'id': record_id, 'updatedAt': tick}
 
@@ -1514,7 +1535,10 @@ def delete_record(entity, record_id):
             records = _load_local()
             tick = local_record_tick(records)
             value = records.setdefault(entity, {}).setdefault(record_id, {'data': {}})
+            previous = dict(value)
             value.update({'deleted': True, 'updatedAt': tick})
+            if entity == 'inventory':
+                local_movement(previous, value)
             _write_local(records)
     return {'ok': True, 'id': record_id, 'updatedAt': tick}
 
@@ -1544,7 +1568,10 @@ def clear_records(entities=None):
                         continue
                     tick += 1
                     counts[entity] += 1
+                    previous = dict(value)
                     value.update({'deleted': True, 'updatedAt': tick})
+                    if entity == 'inventory':
+                        local_movement(previous, value, 'clear-records')
             _write_local(records)
     return {'ok': True, 'cleared': counts, 'updatedAt': tick}
 
@@ -1716,10 +1743,14 @@ def restore_records(records_by_entity, state_updates=None, request_id=None):
             for entity in selected:
                 for row in records.setdefault(entity, {}).values():
                     tick += 1
+                    previous_row = dict(row)
                     row.update({'deleted': True, 'updatedAt': tick})
+                    if entity == 'inventory':
+                        local_movement(previous_row, row, 'backup-restore')
             for entity, record_id, payload in prepared:
                 tick += 1
-                records[entity][record_id] = {'data': payload, 'deleted': False, 'updatedAt': tick}
+                saved = {'data': payload, 'deleted': False, 'updatedAt': tick}
+                records[entity][record_id] = local_movement(records[entity].get(record_id), saved, 'backup-restore') if entity == 'inventory' else saved
                 restored[entity] += 1
             paths = [backup_archive.archive_path(), RECORDS_PATH] + ([storage.LOCAL_STATE_PATH] if state_updates is not None else [])
             originals = {path: path.read_bytes() if path.exists() else None for path in paths}
@@ -1775,7 +1806,7 @@ def report_summary():
         'pendingOrders': sum(1 for row in orders if row.get('status') not in {'已完成','已送出','已取消'}),
         'receivableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('received') or 0)) for row in receivables),
         'payableOutstanding': sum(max(0, float(row.get('amount') or 0) - float(row.get('paid') or 0)) for row in payables),
-        'lowInventory': sum(1 for row in inventory if float(row.get('stock') or 0) <= float(row.get('safetyStock') or 0)),
+        'lowInventory': sum(1 for row in inventory if legacy_quantity(row.get('stock')) <= legacy_quantity(row.get('safetyStock'))),
     }}
 
 
@@ -1787,3 +1818,23 @@ def order_history(rid):
             return [(r['version'], r['snapshot']) for r in cur.fetchall()]
     with RECORDS_LOCK:
         return _load_local().get('orders', {}).get(rid, {}).get('history', [])[-30:][::-1]
+
+
+def inventory_movements(record_id, before=None, limit=50):
+    ensure_record_storage()
+    if storage.DATABASE_URL:
+        with storage.get_read_connection() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT movement_id, version, before_snapshot, after_snapshot, actor, changed_at
+                FROM app_inventory_movements WHERE inventory_id=%s
+                AND (%s::bigint IS NULL OR movement_id < %s::bigint)
+                ORDER BY movement_id DESC LIMIT %s""", (record_id, before, before, limit + 1))
+            rows = [{'movementId': r['movement_id'], 'version': r['version'],
+                     'before': r['before_snapshot'], 'after': r['after_snapshot'],
+                     'actor': r['actor'], 'changedAt': r['changed_at'].isoformat()} for r in cur.fetchall()]
+    else:
+        with RECORDS_LOCK:
+            item = _load_local().get('inventory', {}).get(record_id) or {}
+            rows = [r for r in reversed(item.get('inventoryHistory', []))
+                    if before is None or r['movementId'] < before][:limit + 1]
+    return {'ok': True, 'items': rows[:limit],
+            'nextCursor': rows[limit - 1]['movementId'] if len(rows) > limit else None}

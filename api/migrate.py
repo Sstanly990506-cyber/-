@@ -16,11 +16,22 @@ def migrate_customer_links(apply=False, *, expected_preview=None):
 
     def plan(source):
         source = list(source)
-        candidates = {}
+        candidates, all_customers, name_groups, tax_groups = {}, set(), {}, {}
         for entity, rid, data in source:
+            if entity != 'customers':
+                continue
+            all_customers.add(rid)
             name = str(data.get('name') or '').strip().casefold()
-            if entity == 'customers' and name and data.get('active') is not False:
-                candidates.setdefault(name, []).append(rid)
+            tax = str(data.get('taxId') or '').strip()
+            if name:
+                name_groups.setdefault(name, []).append(rid)
+                if data.get('active') is not False:
+                    candidates.setdefault(name, []).append(rid)
+            if tax:
+                tax_groups.setdefault(tax, []).append(rid)
+        duplicates = [{'field': field, 'value': value, 'ids': sorted(ids)}
+                      for field, groups in (('name', name_groups), ('taxId', tax_groups))
+                      for value, ids in sorted(groups.items()) if len(ids) > 1]
         writes = []
         matches = []
         unresolved = []
@@ -38,7 +49,12 @@ def migrate_customer_links(apply=False, *, expected_preview=None):
             additions = {}
             for field, label in fields.items():
                 name = str(label or '').strip().casefold()
-                if not name or data.get(field):
+                existing_id = data.get(field)
+                if existing_id:
+                    if not isinstance(existing_id, str) or existing_id not in all_customers:
+                        unresolved.append({'entity': entity, 'id': rid, 'field': field, 'reason': 'missingId'})
+                    continue
+                if not name:
                     continue
                 ids = candidates.get(name, ())
                 if len(ids) == 1:
@@ -51,11 +67,11 @@ def migrate_customer_links(apply=False, *, expected_preview=None):
                 matches.append((entity, rid, additions))
         unresolved.sort(key=lambda row: (row['entity'], row['id'], row['field']))
         match_fields = sum(len(fields) for _, _, fields in matches)
-        plan_json = json.dumps([sorted(matches), unresolved], sort_keys=True).encode()
+        plan_json = json.dumps([sorted(matches), unresolved, duplicates], sort_keys=True).encode()
         preview = hashlib.sha256(plan_json).hexdigest()
         if expected_preview is not None and not hmac.compare_digest(preview, expected_preview):
             raise ApiError('客戶配對結果已變更，請重新預覽。', 409)
-        return writes, unresolved, match_fields, preview
+        return writes, unresolved, match_fields, preview, duplicates
 
     entities = ('customers', 'orders', 'lineDestinations')
     if storage.DATABASE_URL:
@@ -64,7 +80,7 @@ def migrate_customer_links(apply=False, *, expected_preview=None):
                 records.lock_record_entities(cur, entities)
             cur.execute('SELECT entity, record_id, data_json FROM app_records WHERE entity=ANY(%s) AND NOT deleted',
                         (list(entities),))
-            writes, unresolved, fields, preview = plan((row['entity'], row['record_id'], row['data_json']) for row in cur.fetchall())
+            writes, unresolved, fields, preview, duplicates = plan((row['entity'], row['record_id'], row['data_json']) for row in cur.fetchall())
             if apply and writes:
                 tick = records.allocate_record_tick(cur)
                 cur.executemany('UPDATE app_records SET data_json=%s, updated_at=%s WHERE entity=%s AND record_id=%s',
@@ -73,7 +89,7 @@ def migrate_customer_links(apply=False, *, expected_preview=None):
     else:
         with records.RECORDS_LOCK:
             source = records._load_local()
-            writes, unresolved, fields, preview = plan((entity, rid, entry['data']) for entity in entities
+            writes, unresolved, fields, preview, duplicates = plan((entity, rid, entry['data']) for entity in entities
                                                        for rid, entry in source.get(entity, {}).items() if not entry.get('deleted'))
             if apply and writes:
                 tick = records.local_record_tick(source)
@@ -81,7 +97,7 @@ def migrate_customer_links(apply=False, *, expected_preview=None):
                     source[entity][rid] = {'data': data, 'updatedAt': tick + i, 'deleted': False}
                 records._write_local(source)
     return {'applied': apply, 'recordsWithMatches': len(writes), 'fieldsWithMatches': fields,
-            'unresolved': unresolved, 'preview': preview}
+            'unresolved': unresolved, 'duplicateCustomers': duplicates, 'preview': preview}
 
 
 def main():
