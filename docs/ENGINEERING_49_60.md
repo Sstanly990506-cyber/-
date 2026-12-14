@@ -79,3 +79,6 @@
 - 5f2221b 的 core 日誌：Python 495 項（3 skipped）、JS 155/155，包含新增真實 Git 與 loopback HTTP 整合測試。
 - 新增 CI dependency consistency check 及 Python branch coverage JSON artifact。覆蓋率只代表 CI 測試程序載入的後端程式，未包含瀏覽器子程序與所有外部服務；先收集基準，不設任意通過門檻。新 CI 待確認。
 - 跨組 PR 初步 Git diff 比對（同一基準 1fa2f19）：#124 與 #125 無共同檔案；#124 與 #126 共同 api/routes.py；#125 與 #126 共同 api/records.py。共同檔案不是已證實的合併衝突，須整合分支重新驗證。其他組尚未在此批比對。
+
+### 59 離線監控統計
+以具授權的日誌匯出指定時間窗，執行 `python tools/summarize_api_metrics.py /path/to/exported.log`，輸出整體及分操作請求數、5xx 錯誤率、nearest-rank p95；拒絕無效事件、不輸出原始行、空樣本不視為健康。此工具只統計已匯出的 service-wrapper 事件，不能替代正式日誌收集、資源使用、即時告警或完整 HTTP 觀測。
